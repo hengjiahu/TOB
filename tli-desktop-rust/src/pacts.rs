@@ -1,0 +1,667 @@
+use crate::models::ParsedAffix;
+use crate::ocr::parse_affix_block;
+use crate::tlidb_pacts::{
+    DestinyDef, DestinyType, PactspiritDef, RingNodeDef, DESTINY_DEFS, PACTSPIRIT_DEFS,
+    RING_NODE_DEFS, UNDETERMINED_FATE_DEFAULT_AFFIX,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+pub const BASE_MICRO_DESTINY_LIMIT: usize = 9;
+pub const BASE_MEDIUM_DESTINY_LIMIT: usize = 4;
+pub const MAX_UNDETERMINED_CHILD_SLOTS: usize = 5;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UndeterminedChildKind {
+    Micro,
+    Medium,
+}
+
+impl UndeterminedChildKind {
+    pub fn is_medium(self) -> bool {
+        matches!(self, UndeterminedChildKind::Medium)
+    }
+
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            UndeterminedChildKind::Micro => "小型槽位",
+            UndeterminedChildKind::Medium => "中型槽位",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UndeterminedChildSlot {
+    pub kind: UndeterminedChildKind,
+    #[serde(default)]
+    pub destiny_id: Option<String>,
+}
+
+/// 單一契靈扇區（遊戲內三扇區之一：0=左上、1=右上、2=正下）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PactSector {
+    #[serde(default)]
+    pub pact_slug: Option<String>,
+    #[serde(default = "default_pact_level")]
+    pub level: u8,
+    /// 9 個契靈環節點的命運覆蓋（None = 維持該契靈本身的默認天賦）
+    /// 順序對應 91TOB ring_slot_order：
+    /// Branch 0: [0(小), 1(小), 2(中)]
+    /// Branch 1: [3(小), 4(小), 5(中)]
+    /// Branch 2: [6(小), 7(小), 8(中)]
+    #[serde(default = "default_ring_overrides")]
+    pub ring_overrides: [Option<String>; 9],
+    /// 是否安裝「未定宿命」展開額外命運子槽位（false 時為默認 +6% 傷害 / +6% 召喚物傷害）
+    #[serde(default)]
+    pub undetermined_enabled: bool,
+    /// 未定宿命展開的子槽位（每扇區至多 5 個，每個可為小型或中型）
+    #[serde(default)]
+    pub undetermined_children: Vec<UndeterminedChildSlot>,
+}
+
+fn default_pact_level() -> u8 {
+    6
+}
+
+fn default_ring_overrides() -> [Option<String>; 9] {
+    std::array::from_fn(|_| None)
+}
+
+impl Default for PactSector {
+    fn default() -> Self {
+        Self {
+            pact_slug: None,
+            level: 6,
+            ring_overrides: default_ring_overrides(),
+            undetermined_enabled: false,
+            undetermined_children: Vec::new(),
+        }
+    }
+}
+
+impl PactSector {
+    pub fn pact_def(&self) -> Option<&'static PactspiritDef> {
+        let slug = self.pact_slug.as_deref()?;
+        find_pactspirit(slug)
+    }
+
+    /// 切換契靈（保留已覆蓋的命運與未定宿命配置，與遊戲內換契靈邏輯一致）
+    pub fn set_pact(&mut self, slug: Option<String>) {
+        self.pact_slug = slug;
+        self.level = self.level.clamp(1, 6);
+    }
+
+    /// 重置本扇區所有命運覆蓋為默認契靈天賦，並收合未定宿命
+    pub fn reset_destinies(&mut self) {
+        self.ring_overrides = default_ring_overrides();
+        self.undetermined_enabled = false;
+        self.undetermined_children.clear();
+    }
+
+    /// 預設套用未定宿命配置（例如 2小+1中、3小、5小 等）
+    pub fn apply_undetermined_layout(&mut self, kinds: &[UndeterminedChildKind]) {
+        self.undetermined_enabled = !kinds.is_empty();
+        let mut next = Vec::with_capacity(kinds.len().min(MAX_UNDETERMINED_CHILD_SLOTS));
+        for (i, &k) in kinds.iter().take(MAX_UNDETERMINED_CHILD_SLOTS).enumerate() {
+            let keep_id = self
+                .undetermined_children
+                .get(i)
+                .filter(|old| old.kind == k)
+                .and_then(|old| old.destiny_id.clone());
+            next.push(UndeterminedChildSlot {
+                kind: k,
+                destiny_id: keep_id,
+            });
+        }
+        self.undetermined_children = next;
+    }
+
+    pub fn add_undetermined_child(&mut self, kind: UndeterminedChildKind) -> bool {
+        if self.undetermined_children.len() >= MAX_UNDETERMINED_CHILD_SLOTS {
+            return false;
+        }
+        self.undetermined_enabled = true;
+        self.undetermined_children.push(UndeterminedChildSlot {
+            kind,
+            destiny_id: None,
+        });
+        true
+    }
+
+    pub fn remove_undetermined_child(&mut self, idx: usize) {
+        if idx < self.undetermined_children.len() {
+            self.undetermined_children.remove(idx);
+            if self.undetermined_children.is_empty() {
+                self.undetermined_enabled = false;
+            }
+        }
+    }
+
+    pub fn set_undetermined_child_kind(&mut self, idx: usize, kind: UndeterminedChildKind) {
+        if let Some(slot) = self.undetermined_children.get_mut(idx) {
+            if slot.kind != kind {
+                slot.kind = kind;
+                slot.destiny_id = None; // 型別改變時清空不匹配的命運
+            }
+        }
+    }
+}
+
+/// 完整的三扇區契約天命盤（對應遊戲內「契約」介面）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PactBoard {
+    #[serde(default)]
+    pub sectors: [PactSector; 3],
+}
+
+impl Default for PactBoard {
+    fn default() -> Self {
+        Self {
+            sectors: [
+                PactSector::default(),
+                PactSector::default(),
+                PactSector::default(),
+            ],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PactNodeRef {
+    /// 契靈本體頭像 / 核心大節點
+    Core(usize),
+    /// 9 個環節點之一 (sector 0..3, ring_idx 0..9)
+    Ring(usize, usize),
+    /// 未定宿命主節點 (sector 0..3)
+    UndeterminedRoot(usize),
+    /// 未定宿命展開的子槽位 (sector 0..3, child_idx 0..5)
+    UndeterminedChild(usize, usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DualKismetStatus {
+    NotDual,
+    ActivePaired,
+    Unpaired,
+    OverLimit,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PactBoardLimits {
+    pub used_micro: usize,
+    pub max_micro: usize,
+    pub used_medium: usize,
+    pub max_medium: usize,
+    pub expanded_micro: usize,
+    pub expanded_medium: usize,
+    pub total_expanded_slots: usize,
+    pub max_expanded_slots: usize,
+}
+
+#[allow(dead_code)]
+impl PactBoardLimits {
+    pub fn micro_full(&self) -> bool {
+        self.used_micro >= self.max_micro
+    }
+    pub fn medium_full(&self) -> bool {
+        self.used_medium >= self.max_medium
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub struct PactActiveEffect {
+    pub sector_idx: usize,
+    pub source_label: String,
+    pub title: String,
+    pub raw_text: String,
+    pub is_overridden: bool,
+    pub dual_status: DualKismetStatus,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PactBoardEval {
+    pub limits: PactBoardLimits,
+    pub effects: Vec<PactActiveEffect>,
+    pub dual_status_by_node: HashMap<(usize, usize, bool), DualKismetStatus>,
+    pub warnings: Vec<String>,
+}
+
+impl PactBoardEval {
+    /// 轉換成 DPS 引擎可用的 ParsedAffix 列表（僅納入 active=true 的效果）
+    pub fn to_parsed_affixes(&self) -> Vec<(String, ParsedAffix)> {
+        let mut out = Vec::new();
+        for eff in &self.effects {
+            if !eff.active {
+                continue;
+            }
+            let normalized = normalize_range_affix_to_max(&eff.raw_text);
+            let parsed = parse_affix_block(&normalized, 0.96, 0.85);
+            for a in parsed {
+                out.push((eff.source_label.clone(), a));
+            }
+        }
+        out
+    }
+}
+
+pub fn is_ring_slot_medium(ring_idx: usize) -> bool {
+    ring_idx % 3 == 2
+}
+
+pub fn find_pactspirit(slug: &str) -> Option<&'static PactspiritDef> {
+    PACTSPIRIT_DEFS.iter().find(|p| p.slug == slug)
+}
+
+pub fn find_destiny(id: &str) -> Option<&'static DestinyDef> {
+    DESTINY_DEFS.iter().find(|d| d.id == id)
+}
+
+pub fn ring_node_def_for(pact: &PactspiritDef, ring_idx: usize) -> &'static RingNodeDef {
+    let idx = *pact.ring_indices.get(ring_idx).unwrap_or(&0) as usize;
+    RING_NODE_DEFS.get(idx).unwrap_or(&RING_NODE_DEFS[0])
+}
+
+pub fn destiny_fits_slot(destiny: &DestinyDef, is_medium_slot: bool) -> bool {
+    match destiny.destiny_type {
+        DestinyType::MicroFate => !is_medium_slot,
+        DestinyType::MediumFate | DestinyType::Kismet | DestinyType::DualKismet => is_medium_slot,
+        DestinyType::UndeterminedFate => false,
+    }
+}
+
+/// 計算目前天命盤的小型／中型命運使用量與上限（含未定宿命擴充）
+pub fn compute_board_limits(board: &PactBoard) -> PactBoardLimits {
+    let mut used_micro = 0usize;
+    let mut used_medium = 0usize;
+    let mut expanded_micro = 0usize;
+    let mut expanded_medium = 0usize;
+
+    for sec in &board.sectors {
+        for (i, ov) in sec.ring_overrides.iter().enumerate() {
+            if ov.is_some() {
+                if is_ring_slot_medium(i) {
+                    used_medium += 1;
+                } else {
+                    used_micro += 1;
+                }
+            }
+        }
+        if sec.undetermined_enabled {
+            for ch in sec.undetermined_children.iter().take(MAX_UNDETERMINED_CHILD_SLOTS) {
+                if ch.kind.is_medium() {
+                    expanded_medium += 1;
+                    if ch.destiny_id.is_some() {
+                        used_medium += 1;
+                    }
+                } else {
+                    expanded_micro += 1;
+                    if ch.destiny_id.is_some() {
+                        used_micro += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    PactBoardLimits {
+        used_micro,
+        max_micro: BASE_MICRO_DESTINY_LIMIT + expanded_micro,
+        used_medium,
+        max_medium: BASE_MEDIUM_DESTINY_LIMIT + expanded_medium,
+        expanded_micro,
+        expanded_medium,
+        total_expanded_slots: expanded_micro + expanded_medium,
+        max_expanded_slots: MAX_UNDETERMINED_CHILD_SLOTS * 3,
+    }
+}
+
+impl PactBoard {
+    /// 嘗試在指定環節點安裝/覆蓋命運（會檢查型別相容與小型 9 / 中型 4 + 未定擴充上限）
+    pub fn try_set_ring_destiny(
+        &mut self,
+        sector_idx: usize,
+        ring_idx: usize,
+        destiny_id: Option<String>,
+    ) -> Result<(), String> {
+        if sector_idx >= 3 || ring_idx >= 9 {
+            return Err("節點索引超出範圍".into());
+        }
+        let Some(id) = destiny_id else {
+            self.sectors[sector_idx].ring_overrides[ring_idx] = None;
+            return Ok(());
+        };
+        let Some(def) = find_destiny(&id) else {
+            return Err(format!("找不到命運 ID: {}", id));
+        };
+        let is_med = is_ring_slot_medium(ring_idx);
+        if !destiny_fits_slot(def, is_med) {
+            return Err(if is_med {
+                "中型節點僅能安裝中型宿命／天命／雙生天命".into()
+            } else {
+                "小型節點僅能安裝小型宿命".into()
+            });
+        }
+        let already_occupied = self.sectors[sector_idx].ring_overrides[ring_idx].is_some();
+        let limits = compute_board_limits(self);
+        if !already_occupied {
+            if is_med && limits.used_medium >= limits.max_medium {
+                return Err(format!(
+                    "已達中型命運上限 ({}/{})，請透過「未定宿命」展開更多中型子槽位",
+                    limits.used_medium, limits.max_medium
+                ));
+            }
+            if !is_med && limits.used_micro >= limits.max_micro {
+                return Err(format!(
+                    "已達小型命運上限 ({}/{})，請透過「未定宿命」展開更多小型子槽位",
+                    limits.used_micro, limits.max_micro
+                ));
+            }
+        }
+        self.sectors[sector_idx].ring_overrides[ring_idx] = Some(id);
+        Ok(())
+    }
+
+    /// 嘗試在未定宿命子槽位安裝命運
+    pub fn try_set_undetermined_child_destiny(
+        &mut self,
+        sector_idx: usize,
+        child_idx: usize,
+        destiny_id: Option<String>,
+    ) -> Result<(), String> {
+        if sector_idx >= 3 || child_idx >= self.sectors[sector_idx].undetermined_children.len() {
+            return Err("未定宿命子槽位索引超出範圍".into());
+        }
+        let Some(id) = destiny_id else {
+            self.sectors[sector_idx].undetermined_children[child_idx].destiny_id = None;
+            return Ok(());
+        };
+        let Some(def) = find_destiny(&id) else {
+            return Err(format!("找不到命運 ID: {}", id));
+        };
+        let is_med = self.sectors[sector_idx].undetermined_children[child_idx]
+            .kind
+            .is_medium();
+        if !destiny_fits_slot(def, is_med) {
+            return Err(if is_med {
+                "中型子槽位僅能安裝中型宿命／天命／雙生天命".into()
+            } else {
+                "小型子槽位僅能安裝小型宿命".into()
+            });
+        }
+        let already_occupied = self.sectors[sector_idx].undetermined_children[child_idx]
+            .destiny_id
+            .is_some();
+        let limits = compute_board_limits(self);
+        if !already_occupied {
+            if is_med && limits.used_medium >= limits.max_medium {
+                return Err(format!(
+                    "已達中型命運上限 ({}/{})",
+                    limits.used_medium, limits.max_medium
+                ));
+            }
+            if !is_med && limits.used_micro >= limits.max_micro {
+                return Err(format!(
+                    "已達小型命運上限 ({}/{})",
+                    limits.used_micro, limits.max_micro
+                ));
+            }
+        }
+        self.sectors[sector_idx].undetermined_children[child_idx].destiny_id = Some(id);
+        Ok(())
+    }
+
+    pub fn reset_all(&mut self) {
+        for sec in &mut self.sectors {
+            sec.reset_destinies();
+        }
+    }
+}
+
+/// 將區間寫法如 `+(14–18)% 攻擊傷害` 或 `+(5–7.5)%` 正規化為最大值 `+18% 攻擊傷害` 供 DPS 解析器計算
+pub fn normalize_range_affix_to_max(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '(' {
+            // Find matching ')'
+            if let Some(close_rel) = chars[i + 1..].iter().position(|&c| c == ')') {
+                let inner: String = chars[i + 1..i + 1 + close_rel].iter().collect();
+                // Check if inner looks like "num–num" or "num-num"
+                let sep = if inner.contains('–') {
+                    Some('–')
+                } else if inner.contains('-') {
+                    Some('-')
+                } else {
+                    None
+                };
+                if let Some(s) = sep {
+                    let parts: Vec<&str> = inner.split(s).collect();
+                    if parts.len() == 2
+                        && parts[0].trim().parse::<f64>().is_ok()
+                        && parts[1].trim().parse::<f64>().is_ok()
+                    {
+                        out.push_str(parts[1].trim());
+                        i = i + 2 + close_rel;
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// 完整評估整個三扇區契約天命盤：
+/// - 各契靈 1~6 級核心大節點
+/// - 9 個環節點（默認契靈天賦 / 覆蓋命運）
+/// - 未定宿命（未展開默認 +6% 傷 / 展開子槽位命運）
+/// - 雙生天命全盤配對判定（滿 2 個生效 1 次、單個未配對不生效、第 3 個以上超出上限不生效）
+pub fn evaluate_pact_board(board: &PactBoard) -> PactBoardEval {
+    let mut eval = PactBoardEval {
+        limits: compute_board_limits(board),
+        ..Default::default()
+    };
+
+    // Pass 1: count Dual Kismet occurrences across the entire 3-sector board
+    let mut dual_total_counts: HashMap<&'static str, usize> = HashMap::new();
+    for sec in &board.sectors {
+        for ov in &sec.ring_overrides {
+            if let Some(id) = ov {
+                if let Some(d) = find_destiny(id) {
+                    if d.destiny_type == DestinyType::DualKismet && !d.pair_key.is_empty() {
+                        *dual_total_counts.entry(d.pair_key).or_insert(0) += 1;
+                    }
+                }
+            }
+        }
+        if sec.undetermined_enabled {
+            for ch in sec.undetermined_children.iter().take(MAX_UNDETERMINED_CHILD_SLOTS) {
+                if let Some(id) = &ch.destiny_id {
+                    if let Some(d) = find_destiny(id) {
+                        if d.destiny_type == DestinyType::DualKismet && !d.pair_key.is_empty() {
+                            *dual_total_counts.entry(d.pair_key).or_insert(0) += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut dual_seen_counts: HashMap<&'static str, usize> = HashMap::new();
+    let mut dual_applied_once: HashMap<&'static str, bool> = HashMap::new();
+
+    // Helper closure to evaluate a destiny installation and its Dual Kismet status
+    let mut classify_dual = |def: &'static DestinyDef,
+                             sector_idx: usize,
+                             slot_idx: usize,
+                             is_child: bool|
+     -> (DualKismetStatus, bool) {
+        if def.destiny_type != DestinyType::DualKismet || def.pair_key.is_empty() {
+            return (DualKismetStatus::NotDual, true);
+        }
+        let total = *dual_total_counts.get(def.pair_key).unwrap_or(&0);
+        let seen = dual_seen_counts.entry(def.pair_key).or_insert(0);
+        *seen += 1;
+        let (status, should_apply) = if total < 2 {
+            (DualKismetStatus::Unpaired, false)
+        } else if *seen <= 2 {
+            // Pair is active, but its effect applies ONCE for the pair (not doubled!)
+            let already = *dual_applied_once.get(def.pair_key).unwrap_or(&false);
+            if !already {
+                dual_applied_once.insert(def.pair_key, true);
+                (DualKismetStatus::ActivePaired, true)
+            } else {
+                (DualKismetStatus::ActivePaired, false)
+            }
+        } else {
+            (DualKismetStatus::OverLimit, false)
+        };
+        eval.dual_status_by_node
+            .insert((sector_idx, slot_idx, is_child), status);
+        (status, should_apply)
+    };
+
+    // Pass 2: collect all active effects
+    let sector_names = ["扇區①", "扇區②", "扇區③"];
+    for (s_idx, sec) in board.sectors.iter().enumerate() {
+        let pact_opt = sec.pact_def();
+        let pact_label = pact_opt
+            .map(|p| format!("{} Lv.{}", p.name, sec.level.clamp(1, 6)))
+            .unwrap_or_else(|| format!("{} (未選契靈)", sector_names[s_idx]));
+
+        // 1. Core node (if pact selected)
+        if let Some(pact) = pact_opt {
+            let lv_idx = (sec.level.clamp(1, 6) - 1) as usize;
+            let core_text = pact.core_levels[lv_idx];
+            if !core_text.trim().is_empty() {
+                eval.effects.push(PactActiveEffect {
+                    sector_idx: s_idx,
+                    source_label: format!("契靈核心:{}", pact.name),
+                    title: format!("{} · {}", pact.name, pact.core_name),
+                    raw_text: core_text.to_string(),
+                    is_overridden: false,
+                    dual_status: DualKismetStatus::NotDual,
+                    active: true,
+                });
+            }
+        }
+
+        // 2. 9 ring nodes
+        for (r_idx, ov) in sec.ring_overrides.iter().enumerate() {
+            if let Some(dest_id) = ov {
+                if let Some(def) = find_destiny(dest_id) {
+                    let (dual_status, apply) = classify_dual(def, s_idx, r_idx, false);
+                    // Strip the "如果契約板上存在兩個該天命，啟動以下效果：" prefix for cleaner DPS parsing
+                    let clean_text = def
+                        .affix_text
+                        .replace("如果契約板上存在兩個該天命，啟動以下效果：\n", "")
+                        .replace("如果契約板上存在兩個該天命，啟動以下效果：", "");
+                    eval.effects.push(PactActiveEffect {
+                        sector_idx: s_idx,
+                        source_label: format!("命運:{}", def.name),
+                        title: def.name.to_string(),
+                        raw_text: clean_text,
+                        is_overridden: true,
+                        dual_status,
+                        active: apply,
+                    });
+                }
+            } else if let Some(pact) = pact_opt {
+                // Default pactspirit ring talent
+                let rdef = ring_node_def_for(pact, r_idx);
+                eval.effects.push(PactActiveEffect {
+                    sector_idx: s_idx,
+                    source_label: format!("契靈天賦:{}", pact.name),
+                    title: format!("{} · {}", pact_label, rdef.name),
+                    raw_text: rdef.affix_text.to_string(),
+                    is_overridden: false,
+                    dual_status: DualKismetStatus::NotDual,
+                    active: true,
+                });
+            }
+        }
+
+        // 3. Undetermined Fate node
+        if !sec.undetermined_enabled {
+            // Only grant default undetermined node bonus if a pactspirit is equipped in this sector
+            if pact_opt.is_some() {
+                eval.effects.push(PactActiveEffect {
+                    sector_idx: s_idx,
+                    source_label: format!("未定宿命(默認):{}", sector_names[s_idx]),
+                    title: format!("{} · 未定宿命（未展開）", sector_names[s_idx]),
+                    raw_text: UNDETERMINED_FATE_DEFAULT_AFFIX.to_string(),
+                    is_overridden: false,
+                    dual_status: DualKismetStatus::NotDual,
+                    active: true,
+                });
+            }
+        } else {
+            for (c_idx, ch) in sec
+                .undetermined_children
+                .iter()
+                .take(MAX_UNDETERMINED_CHILD_SLOTS)
+                .enumerate()
+            {
+                if let Some(dest_id) = &ch.destiny_id {
+                    if let Some(def) = find_destiny(dest_id) {
+                        let (dual_status, apply) = classify_dual(def, s_idx, c_idx, true);
+                        let clean_text = def
+                            .affix_text
+                            .replace("如果契約板上存在兩個該天命，啟動以下效果：\n", "")
+                            .replace("如果契約板上存在兩個該天命，啟動以下效果：", "");
+                        eval.effects.push(PactActiveEffect {
+                            sector_idx: s_idx,
+                            source_label: format!("未定擴充:{}", def.name),
+                            title: format!("{} [擴充]", def.name),
+                            raw_text: clean_text,
+                            is_overridden: true,
+                            dual_status,
+                            active: apply,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // Collect human-readable warnings
+    if eval.limits.used_micro > eval.limits.max_micro {
+        eval.warnings.push(format!(
+            "小型命運超出上限 ({}/{})",
+            eval.limits.used_micro, eval.limits.max_micro
+        ));
+    }
+    if eval.limits.used_medium > eval.limits.max_medium {
+        eval.warnings.push(format!(
+            "中型命運超出上限 ({}/{})",
+            eval.limits.used_medium, eval.limits.max_medium
+        ));
+    }
+    for (pk, cnt) in &dual_total_counts {
+        if *cnt == 1 {
+            let name = DESTINY_DEFS
+                .iter()
+                .find(|d| d.pair_key == *pk)
+                .map(|d| d.name)
+                .unwrap_or(pk);
+            eval.warnings
+                .push(format!("「{}」僅安裝 1 個，需成對（2 個）才會生效", name));
+        } else if *cnt > 2 {
+            let name = DESTINY_DEFS
+                .iter()
+                .find(|d| d.pair_key == *pk)
+                .map(|d| d.name)
+                .unwrap_or(pk);
+            eval.warnings
+                .push(format!("「{}」安裝了 {} 個，超過 2 個的部分不會生效", name, cnt));
+        }
+    }
+
+    eval
+}
