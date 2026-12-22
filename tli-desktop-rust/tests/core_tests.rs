@@ -87,3 +87,40 @@ fn test_custom_mods_conditions_and_marginal_gains() {
     assert!(gains[0].delta_pct >= gains.last().unwrap().delta_pct);
     assert!(with_custom.survival.ehp_fire > with_custom.survival.total_pool);
 }
+
+#[test]
+fn test_skill_link_slots_sync_and_passive_aura_dps() {
+    let mut ctx = BuildContext::default();
+    ctx.main_skill.verification_status = VerificationStatus::Verified;
+
+    assert_eq!(ctx.active_skills.len(), 5);
+    assert_eq!(ctx.passive_skills.len(), 4);
+    assert_eq!(ctx.active_skills[0].name, "裂變火球");
+    assert_eq!(
+        ctx.active_skills[0]
+            .supports
+            .iter()
+            .flatten()
+            .count(),
+        3
+    );
+
+    ctx.sync_main_skill_from_active_slot0();
+    assert_eq!(ctx.main_skill.name, "裂變火球");
+    assert_eq!(
+        ctx.main_skill.support_names,
+        vec!["法術集中", "過載", "提高暴擊傷害"]
+    );
+    assert_eq!(
+        ctx.main_skill.support_more_multipliers_pct,
+        vec![30.0, 32.0, 28.0]
+    );
+
+    // Passive aura raw text should apply to DPS calculation
+    let base = calculate_build_dps(&ctx, false);
+    ctx.passive_skills[2].name = "增傷光環".to_string();
+    ctx.passive_skills[2].passive_raw_text = "額外 +25% 傷害".to_string();
+    let with_aura = calculate_build_dps(&ctx, false);
+    let ratio = with_aura.estimated_dps / base.estimated_dps;
+    assert!((ratio - 1.25).abs() < 0.01);
+}

@@ -235,7 +235,19 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         }
     }
 
-    // 6. Custom Modifiers (one per line)
+    // 6. Passive / Aura Skills
+    for passive in &ctx.passive_skills {
+        if !passive.passive_raw_text.trim().is_empty() {
+            let label = if passive.name.trim().is_empty() {
+                "被動光環".to_string()
+            } else {
+                format!("被動:{}", passive.name)
+            };
+            collect_text_block(&mut agg, &passive.passive_raw_text, &label, include_unverified);
+        }
+    }
+
+    // 7. Custom Modifiers (one per line)
     collect_text_block(&mut agg, &ctx.custom_mods_text, "自訂詞條", include_unverified);
 
     // --- Standard Torchlight: Infinite Multiplier Pipeline ---

@@ -1,4 +1,5 @@
 use crate::assets::IconCache;
+use crate::models::SupportGem;
 use eframe::egui;
 
 // Style C Steampunk-Arcane Gunmetal & Bronze Palette
@@ -496,4 +497,276 @@ pub fn paint_image_contain(
     egui::Image::new(tex)
         .rounding(egui::Rounding::same(rounding))
         .paint_at(ui, fitted);
+}
+
+fn hex_points(center: egui::Pos2, radius: f32) -> Vec<egui::Pos2> {
+    (0..6)
+        .map(|i| {
+            let angle = std::f32::consts::FRAC_PI_3 * (i as f32) - std::f32::consts::FRAC_PI_2;
+            egui::pos2(center.x + radius * angle.cos(), center.y + radius * angle.sin())
+        })
+        .collect()
+}
+
+/// 繪製遊戲風格六角技能槽（用於左側直排主動/被動技能欄與中央核心槽）
+#[allow(dead_code)]
+#[allow(clippy::too_many_arguments)]
+pub fn paint_skill_hex_slot(
+    ui: &mut egui::Ui,
+    cache: &mut IconCache,
+    url: &str,
+    fallback: &str,
+    radius: f32,
+    border_col: egui::Color32,
+    selected: bool,
+    badge_text: Option<&str>,
+) -> egui::Response {
+    let size = egui::vec2(radius * 2.25, radius * 2.25);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let center = rect.center();
+    let hovered = response.hovered();
+    let active_col = if selected {
+        border_col
+    } else if hovered {
+        lerp_color(border_col, TEXT_LIGHT, 0.25)
+    } else {
+        border_col.gamma_multiply(0.75)
+    };
+
+    // 1. Soft outer arcane/ember glow when selected or hovered
+    if selected || hovered {
+        ui.painter().add(egui::Shape::convex_polygon(
+            hex_points(center, radius * 1.09),
+            border_col.gamma_multiply(if selected { 0.28 } else { 0.15 }),
+            egui::Stroke::NONE,
+        ));
+    }
+
+    // 2. Dark hexagon body
+    ui.painter().add(egui::Shape::convex_polygon(
+        hex_points(center, radius * 0.97),
+        BG_INNER_CARD,
+        egui::Stroke::new(if selected { 2.4_f32 } else { 1.6_f32 }, active_col),
+    ));
+
+    // 3. Skill icon fitted inside hexagon or fallback label
+    let img_rect = egui::Rect::from_center_size(center, egui::vec2(radius * 1.26, radius * 1.26));
+    if !url.is_empty() {
+        if let Some(tex) = cache.get_or_request(ui.ctx(), url) {
+            paint_image_cover(ui, tex, img_rect, radius * 0.28, 0.5);
+        } else {
+            ui.painter().text(
+                center,
+                egui::Align2::CENTER_CENTER,
+                fallback,
+                egui::FontId::proportional((radius * 0.34).clamp(10.0, 14.0)),
+                TEXT_LIGHT,
+            );
+        }
+    } else {
+        let is_plus = fallback.trim() == "+";
+        ui.painter().text(
+            center,
+            egui::Align2::CENTER_CENTER,
+            fallback,
+            egui::FontId::proportional(if is_plus {
+                (radius * 0.62).clamp(14.0, 22.0)
+            } else {
+                (radius * 0.34).clamp(10.0, 14.0)
+            }),
+            if is_plus {
+                if hovered { ARCANE_CYAN } else { TEXT_MUTED }
+            } else {
+                TEXT_LIGHT
+            },
+        );
+    }
+
+    // 4. Crisp inner bevel + outer border overlay so icon never bleeds over frame
+    ui.painter().add(egui::Shape::convex_polygon(
+        hex_points(center, radius * 0.87),
+        egui::Color32::TRANSPARENT,
+        egui::Stroke::new(1.0_f32, active_col.gamma_multiply(if selected { 0.45 } else { 0.22 })),
+    ));
+    ui.painter().add(egui::Shape::convex_polygon(
+        hex_points(center, radius * 0.97),
+        egui::Color32::TRANSPARENT,
+        egui::Stroke::new(if selected { 2.4_f32 } else { 1.6_f32 }, active_col),
+    ));
+
+    // 5. Optional tiny keybind badge at bottom-right corner
+    if let Some(badge) = badge_text.filter(|b| !b.is_empty()) {
+        let badge_pos = egui::pos2(center.x + radius * 0.66, center.y + radius * 0.62);
+        let badge_r = (radius * 0.30).clamp(8.5, 11.5);
+        ui.painter().circle(
+            badge_pos,
+            badge_r,
+            if selected {
+                egui::Color32::from_rgb(24, 34, 48)
+            } else {
+                BG_CANVAS
+            },
+            egui::Stroke::new(1.3_f32, active_col),
+        );
+        ui.painter().text(
+            badge_pos,
+            egui::Align2::CENTER_CENTER,
+            badge,
+            egui::FontId::proportional((badge_r * 1.05).clamp(8.5, 11.0)),
+            if selected { border_col } else { TEXT_LIGHT },
+        );
+    }
+
+    response
+}
+
+/// 繪製 5 連星盤六角輔助技能槽（內嵌真實 TLIDB 輔助圖示 + 下方名稱與 +XX% 倍率）
+#[allow(dead_code)]
+pub fn paint_support_hex_slot(
+    ui: &mut egui::Ui,
+    cache: &mut IconCache,
+    gem: Option<&SupportGem>,
+    radius: f32,
+    slot_idx: usize,
+) -> (egui::Response, egui::Pos2) {
+    let gem_colors = [
+        ARCANE_CYAN,
+        ARCANE_BLUE,
+        EMBER_ORANGE,
+        RARITY_PRECIOUS,
+        EMBER_GOLD,
+    ];
+    let gem_col = gem_colors[slot_idx % gem_colors.len()];
+    let active = gem.is_some();
+
+    let width = (radius * 2.45).max(78.0);
+    let height = radius * 2.15 + 28.0;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    let hex_center = egui::pos2(rect.center().x, rect.top() + radius * 1.08);
+    let hovered = resp.hovered();
+
+    let border_col = if active {
+        gem_col
+    } else if hovered {
+        ARCANE_CYAN
+    } else {
+        STEEL_BORDER
+    };
+
+    if active || hovered {
+        ui.painter().add(egui::Shape::convex_polygon(
+            hex_points(hex_center, radius * 1.10),
+            border_col.gamma_multiply(if hovered { 0.30 } else { 0.16 }),
+            egui::Stroke::NONE,
+        ));
+    }
+
+    ui.painter().add(egui::Shape::convex_polygon(
+        hex_points(hex_center, radius * 0.96),
+        BG_INNER_CARD,
+        egui::Stroke::new(if active || hovered { 2.1_f32 } else { 1.3_f32 }, border_col),
+    ));
+
+    if let Some(g) = gem {
+        let img_rect =
+            egui::Rect::from_center_size(hex_center, egui::vec2(radius * 1.26, radius * 1.26));
+        if !g.icon_url.is_empty() {
+            if let Some(tex) = cache.get_or_request(ui.ctx(), &g.icon_url) {
+                paint_image_cover(ui, tex, img_rect, radius * 0.26, 0.5);
+            } else {
+                ui.painter().text(
+                    hex_center,
+                    egui::Align2::CENTER_CENTER,
+                    format!("+{:.0}%", g.more_pct),
+                    egui::FontId::proportional(11.0),
+                    TEXT_LIGHT,
+                );
+            }
+        } else {
+            ui.painter().text(
+                hex_center,
+                egui::Align2::CENTER_CENTER,
+                format!("+{:.0}%", g.more_pct),
+                egui::FontId::proportional(11.0),
+                TEXT_LIGHT,
+            );
+        }
+
+        // Crisp border overlay
+        ui.painter().add(egui::Shape::convex_polygon(
+            hex_points(hex_center, radius * 0.96),
+            egui::Color32::TRANSPARENT,
+            egui::Stroke::new(if hovered { 2.3_f32 } else { 2.0_f32 }, border_col),
+        ));
+
+        // Support name + More % underneath
+        ui.painter().text(
+            egui::pos2(rect.center().x, hex_center.y + radius + 9.0),
+            egui::Align2::CENTER_CENTER,
+            &g.name,
+            egui::FontId::proportional(10.5),
+            if hovered { TEXT_LIGHT } else { TEXT_LIGHT.gamma_multiply(0.9) },
+        );
+        ui.painter().text(
+            egui::pos2(rect.center().x, hex_center.y + radius + 21.0),
+            egui::Align2::CENTER_CENTER,
+            format!("+{:.0}%", g.more_pct),
+            egui::FontId::proportional(10.0),
+            gem_col,
+        );
+    } else {
+        ui.painter().text(
+            hex_center,
+            egui::Align2::CENTER_CENTER,
+            "+",
+            egui::FontId::proportional((radius * 0.62).clamp(14.0, 20.0)),
+            if hovered { ARCANE_CYAN } else { TEXT_MUTED },
+        );
+        ui.painter().text(
+            egui::pos2(rect.center().x, hex_center.y + radius + 11.0),
+            egui::Align2::CENTER_CENTER,
+            "空輔助槽",
+            egui::FontId::proportional(10.0),
+            TEXT_MUTED.gamma_multiply(0.75),
+        );
+    }
+
+    (resp, hex_center)
+}
+
+/// 繪製 5 連星盤奧術發光連線網（外圈五邊形環 + 中央到 5 顆輔助槽的輻射線）
+#[allow(dead_code)]
+pub fn paint_constellation_web(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    support_centers: &[egui::Pos2; 5],
+) {
+    // 1. Outer pentagon ring connecting the 5 support sockets
+    let mut ring: Vec<egui::Pos2> = support_centers.to_vec();
+    ring.push(support_centers[0]);
+    painter.add(egui::Shape::line(
+        ring.clone(),
+        egui::Stroke::new(4.5_f32, ARCANE_CYAN.gamma_multiply(0.14)),
+    ));
+    painter.add(egui::Shape::line(
+        ring,
+        egui::Stroke::new(1.4_f32, ARCANE_CYAN.gamma_multiply(0.55)),
+    ));
+
+    // 2. Radial spokes from center skill hex to each of the 5 support sockets
+    for &pt in support_centers {
+        painter.line_segment(
+            [center, pt],
+            egui::Stroke::new(5.0_f32, ARCANE_CYAN.gamma_multiply(0.18)),
+        );
+        painter.line_segment(
+            [center, pt],
+            egui::Stroke::new(1.6_f32, ARCANE_CYAN.gamma_multiply(0.78)),
+        );
+        let mid = egui::pos2(
+            center.x + (pt.x - center.x) * 0.55,
+            center.y + (pt.y - center.y) * 0.55,
+        );
+        painter.circle_filled(mid, 2.2, ARCANE_CYAN.gamma_multiply(0.65));
+    }
 }

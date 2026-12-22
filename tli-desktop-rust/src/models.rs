@@ -246,6 +246,93 @@ pub fn default_conditions() -> Vec<ConditionBuff> {
     ]
 }
 
+/// 單顆輔助技能寶石（用於 5 連星盤系統）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SupportGem {
+    pub name: String,
+    pub icon_url: String,
+    pub more_pct: f64,
+}
+
+/// 主動 / 被動技能與 5 孔輔助連結槽
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillLinkSlot {
+    pub is_passive: bool,
+    pub name: String,
+    pub icon_url: String,
+    pub supports: [Option<SupportGem>; 5],
+    /// For passive/aura skills: optional flat/inc/more contribution when equipped
+    #[serde(default)]
+    pub passive_raw_text: String,
+}
+
+impl SkillLinkSlot {
+    pub fn empty(is_passive: bool) -> Self {
+        Self {
+            is_passive,
+            name: String::new(),
+            icon_url: String::new(),
+            supports: [None, None, None, None, None],
+            passive_raw_text: String::new(),
+        }
+    }
+}
+
+pub fn default_active_skills() -> Vec<SkillLinkSlot> {
+    vec![
+        SkillLinkSlot {
+            is_passive: false,
+            name: "裂變火球".to_string(),
+            icon_url: default_skill_icon_url(),
+            supports: [
+                Some(SupportGem {
+                    name: "法術集中".to_string(),
+                    icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/Icon_Support_SpellConcentration_128.webp".to_string(),
+                    more_pct: 30.0,
+                }),
+                Some(SupportGem {
+                    name: "過載".to_string(),
+                    icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_Overload_Icon_128.webp".to_string(),
+                    more_pct: 32.0,
+                }),
+                Some(SupportGem {
+                    name: "提高暴擊傷害".to_string(),
+                    icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/Icon_Support_IncreasedCriticalDamage_128.webp".to_string(),
+                    more_pct: 28.0,
+                }),
+                None,
+                None,
+            ],
+            passive_raw_text: String::new(),
+        },
+        SkillLinkSlot::empty(false),
+        SkillLinkSlot::empty(false),
+        SkillLinkSlot::empty(false),
+        SkillLinkSlot::empty(false),
+    ]
+}
+
+pub fn default_passive_skills() -> Vec<SkillLinkSlot> {
+    vec![
+        SkillLinkSlot {
+            is_passive: true,
+            name: "魔力沸騰".to_string(),
+            icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/Icon_Skill_BoilingMana_128.webp".to_string(),
+            supports: [None, None, None, None, None],
+            passive_raw_text: "額外 +15% 法術傷害".to_string(),
+        },
+        SkillLinkSlot {
+            is_passive: true,
+            name: "石膚術".to_string(),
+            icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/Icon_Skill_StoneSkin_128.webp".to_string(),
+            supports: [None, None, None, None, None],
+            passive_raw_text: String::new(),
+        },
+        SkillLinkSlot::empty(true),
+        SkillLinkSlot::empty(true),
+    ]
+}
+
 /// 主動技能 / 輔助技能連結
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillSetup {
@@ -366,6 +453,10 @@ pub struct BuildContext {
     #[serde(default)]
     pub hero: HeroConfig,
     pub main_skill: SkillSetup,
+    #[serde(default = "default_active_skills")]
+    pub active_skills: Vec<SkillLinkSlot>,
+    #[serde(default = "default_passive_skills")]
+    pub passive_skills: Vec<SkillLinkSlot>,
     pub baseline: BaselineBuckets,
     #[serde(default)]
     pub defense: DefenseBaseline,
@@ -377,6 +468,27 @@ pub struct BuildContext {
     pub conditions: Vec<ConditionBuff>,
     #[serde(default)]
     pub custom_mods_text: String,
+}
+
+impl BuildContext {
+    /// 將主動技能槽位 0（主技能）的名稱、圖示與 5 孔輔助寶石同步到 `main_skill`
+    #[allow(dead_code)]
+    pub fn sync_main_skill_from_active_slot0(&mut self) {
+        if let Some(slot0) = self.active_skills.first() {
+            if !slot0.name.is_empty() {
+                self.main_skill.name = slot0.name.clone();
+            }
+            if !slot0.icon_url.is_empty() {
+                self.main_skill.icon_url = slot0.icon_url.clone();
+            }
+            self.main_skill.support_more_multipliers_pct.clear();
+            self.main_skill.support_names.clear();
+            for gem in slot0.supports.iter().flatten() {
+                self.main_skill.support_more_multipliers_pct.push(gem.more_pct);
+                self.main_skill.support_names.push(gem.name.clone());
+            }
+        }
+    }
 }
 
 fn default_pactspirits() -> Vec<PactspiritSlot> {
@@ -406,6 +518,8 @@ impl Default for BuildContext {
             season: "SS-Current".to_string(),
             hero: HeroConfig::default(),
             main_skill: SkillSetup::default(),
+            active_skills: default_active_skills(),
+            passive_skills: default_passive_skills(),
             baseline: BaselineBuckets::default(),
             defense: DefenseBaseline::default(),
             equipped: BTreeMap::new(),
