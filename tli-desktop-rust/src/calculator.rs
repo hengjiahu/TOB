@@ -37,6 +37,25 @@ pub struct SurvivalBreakdown {
     pub ehp_erosion: f64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BucketSourceItem {
+    pub source: String,
+    pub detail: String,
+    pub value_text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BucketSources {
+    pub flat: Vec<BucketSourceItem>,
+    pub inc: Vec<BucketSourceItem>,
+    pub more: Vec<BucketSourceItem>,
+    pub taken: Vec<BucketSourceItem>,
+    pub crit: Vec<BucketSourceItem>,
+    pub double_dmg: Vec<BucketSourceItem>,
+    pub penetration: Vec<BucketSourceItem>,
+    pub speed: Vec<BucketSourceItem>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DpsResult {
     pub estimated_dps: f64,
@@ -46,6 +65,8 @@ pub struct DpsResult {
     pub active_affix_count: usize,
     pub unverified_count: usize,
     pub unverified_notes: Vec<String>,
+    #[serde(default)]
+    pub sources: BucketSources,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -89,6 +110,7 @@ struct AggregatedStats {
     double_damage_pct: f64,
     active_affix_count: usize,
     unverified_notes: Vec<String>,
+    sources: BucketSources,
 }
 
 fn collect_affix(
@@ -110,6 +132,8 @@ fn collect_affix(
     }
 
     acc.active_affix_count += 1;
+    let src = source_label.to_string();
+    let det = affix.raw_text.clone();
     match affix.bucket {
         DamageBucket::FlatDamage => {
             let min_v = affix.values[0];
@@ -120,16 +144,84 @@ fn collect_affix(
             };
             acc.flat_min += min_v;
             acc.flat_max += max_v;
+            acc.sources.flat.push(BucketSourceItem {
+                source: src,
+                detail: det,
+                value_text: format!("{:.0}~{:.0}", min_v, max_v),
+            });
         }
-        DamageBucket::IncreasedDamage => acc.increased_pct += affix.values[0],
-        DamageBucket::MoreDamage => acc.more_pct.push(affix.values[0]),
-        DamageBucket::DamageTaken => acc.taken_pct += affix.values[0],
-        DamageBucket::CritRating => acc.crit_rating_pct += affix.values[0],
-        DamageBucket::CritDamage => acc.crit_damage_pct += affix.values[0],
-        DamageBucket::AttackCastSpeed => acc.speed_pct += affix.values[0],
-        DamageBucket::MoreSpeed => acc.more_speed_pct.push(affix.values[0]),
-        DamageBucket::Penetration => acc.penetration_pct += affix.values[0],
-        DamageBucket::DoubleDamageChance => acc.double_damage_pct += affix.values[0],
+        DamageBucket::IncreasedDamage => {
+            acc.increased_pct += affix.values[0];
+            acc.sources.inc.push(BucketSourceItem {
+                source: src,
+                detail: det,
+                value_text: format!("+{:.1}%", affix.values[0]),
+            });
+        }
+        DamageBucket::MoreDamage => {
+            acc.more_pct.push(affix.values[0]);
+            acc.sources.more.push(BucketSourceItem {
+                source: src,
+                detail: det,
+                value_text: format!("×{:.3} ({:+.1}%)", 1.0 + affix.values[0] / 100.0, affix.values[0]),
+            });
+        }
+        DamageBucket::DamageTaken => {
+            acc.taken_pct += affix.values[0];
+            acc.sources.taken.push(BucketSourceItem {
+                source: src,
+                detail: det,
+                value_text: format!("+{:.1}%", affix.values[0]),
+            });
+        }
+        DamageBucket::CritRating => {
+            acc.crit_rating_pct += affix.values[0];
+            acc.sources.crit.push(BucketSourceItem {
+                source: src,
+                detail: det,
+                value_text: format!("+{:.1}% 暴擊值", affix.values[0]),
+            });
+        }
+        DamageBucket::CritDamage => {
+            acc.crit_damage_pct += affix.values[0];
+            acc.sources.crit.push(BucketSourceItem {
+                source: src,
+                detail: det,
+                value_text: format!("+{:.1}% 暴傷", affix.values[0]),
+            });
+        }
+        DamageBucket::AttackCastSpeed => {
+            acc.speed_pct += affix.values[0];
+            acc.sources.speed.push(BucketSourceItem {
+                source: src,
+                detail: det,
+                value_text: format!("+{:.1}% 速", affix.values[0]),
+            });
+        }
+        DamageBucket::MoreSpeed => {
+            acc.more_speed_pct.push(affix.values[0]);
+            acc.sources.speed.push(BucketSourceItem {
+                source: src,
+                detail: det,
+                value_text: format!("額外 {:+.1}% 速", affix.values[0]),
+            });
+        }
+        DamageBucket::Penetration => {
+            acc.penetration_pct += affix.values[0];
+            acc.sources.penetration.push(BucketSourceItem {
+                source: src,
+                detail: det,
+                value_text: format!("+{:.1}% 穿透", affix.values[0]),
+            });
+        }
+        DamageBucket::DoubleDamageChance => {
+            acc.double_damage_pct += affix.values[0];
+            acc.sources.double_dmg.push(BucketSourceItem {
+                source: src,
+                detail: det,
+                value_text: format!("+{:.1}% 雙倍", affix.values[0]),
+            });
+        }
         DamageBucket::Unclassified => {}
     }
 }
@@ -276,9 +368,25 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
     let mut more_factor = 1.0;
     for m in &ctx.baseline.more_multipliers_pct {
         more_factor *= (1.0 + m / 100.0).max(0.0);
+        agg.sources.more.push(BucketSourceItem {
+            source: "基礎設定".to_string(),
+            detail: format!("基礎額外傷害 {:+.1}%", m),
+            value_text: format!("×{:.3}", 1.0 + m / 100.0),
+        });
     }
-    for m in &ctx.main_skill.support_more_multipliers_pct {
+    for (idx, m) in ctx.main_skill.support_more_multipliers_pct.iter().enumerate() {
         more_factor *= (1.0 + m / 100.0).max(0.0);
+        let sup_name = ctx
+            .main_skill
+            .support_names
+            .get(idx)
+            .cloned()
+            .unwrap_or_else(|| format!("輔助槽 #{}", idx + 1));
+        agg.sources.more.push(BucketSourceItem {
+            source: format!("輔助技能:{}", sup_name),
+            detail: format!("{} ({:+.1}%)", sup_name, m),
+            value_text: format!("×{:.3}", 1.0 + m / 100.0),
+        });
     }
     for m in &agg.more_pct {
         more_factor *= (1.0 + m / 100.0).max(0.0);
@@ -354,6 +462,7 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         active_affix_count: agg.active_affix_count,
         unverified_count: agg.unverified_notes.len(),
         unverified_notes: agg.unverified_notes,
+        sources: agg.sources,
     }
 }
 
