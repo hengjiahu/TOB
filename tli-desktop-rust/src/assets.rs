@@ -616,26 +616,65 @@ struct LoadedImage {
     result: Result<egui::ColorImage, String>,
 }
 
-/// 非同步圖片載入器 + 本機磁碟快取（支援 TLIDB WebP / PNG 圖示，不卡頓 UI）
+struct IconJob {
+    url: String,
+    cache_path: PathBuf,
+    ctx: egui::Context,
+}
+
+/// 非同步圖片載入器 + 本機磁碟快取（固定 6 執行緒池 + 復用 HTTP Client，不卡頓 UI）
 pub struct IconCache {
     textures: HashMap<String, egui::TextureHandle>,
     pending: HashSet<String>,
     failed: HashSet<String>,
-    tx: Sender<LoadedImage>,
+    job_tx: Sender<IconJob>,
     rx: Receiver<LoadedImage>,
     cache_dir: PathBuf,
 }
 
 impl IconCache {
     pub fn new() -> Self {
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::channel::<LoadedImage>();
+        let (job_tx, job_rx) = mpsc::channel::<IconJob>();
+        let shared_rx = std::sync::Arc::new(std::sync::Mutex::new(job_rx));
         let cache_dir = resolve_cache_dir();
         let _ = std::fs::create_dir_all(&cache_dir);
+
+        // Fixed 6-worker pool reusing a single HTTP client per worker (eliminates thread storms!)
+        for _ in 0..6 {
+            let worker_rx = std::sync::Arc::clone(&shared_rx);
+            let worker_tx = tx.clone();
+            std::thread::spawn(move || {
+                let client = reqwest::blocking::Client::builder()
+                    .timeout(std::time::Duration::from_secs(10))
+                    .user_agent("TLI-Assistant/1.0")
+                    .build()
+                    .ok();
+                loop {
+                    let job = {
+                        let Ok(guard) = worker_rx.lock() else {
+                            break;
+                        };
+                        guard.recv()
+                    };
+                    let Ok(job) = job else {
+                        break;
+                    };
+                    let res = load_or_fetch_image(client.as_ref(), &job.url, &job.cache_path);
+                    let _ = worker_tx.send(LoadedImage {
+                        url: job.url,
+                        result: res,
+                    });
+                    job.ctx.request_repaint();
+                }
+            });
+        }
+
         Self {
             textures: HashMap::new(),
             pending: HashSet::new(),
             failed: HashSet::new(),
-            tx,
+            job_tx,
             rx,
             cache_dir,
         }
@@ -681,18 +720,10 @@ impl IconCache {
         }
         if !self.pending.contains(url) && !self.failed.contains(url) {
             self.pending.insert(url.to_string());
-            let url_owned = url.to_string();
-            let tx = self.tx.clone();
-            let ctx_clone = ctx.clone();
-            let cache_path = self.cache_dir.join(sanitize_filename(url));
-
-            std::thread::spawn(move || {
-                let res = load_or_fetch_image(&url_owned, &cache_path);
-                let _ = tx.send(LoadedImage {
-                    url: url_owned,
-                    result: res,
-                });
-                ctx_clone.request_repaint();
+            let _ = self.job_tx.send(IconJob {
+                url: url.to_string(),
+                cache_path: self.cache_dir.join(sanitize_filename(url)),
+                ctx: ctx.clone(),
             });
         }
         None
@@ -716,15 +747,19 @@ fn sanitize_filename(url: &str) -> String {
         .collect()
 }
 
-fn load_or_fetch_image(url: &str, cache_path: &PathBuf) -> Result<egui::ColorImage, String> {
+fn load_or_fetch_image(
+    client: Option<&reqwest::blocking::Client>,
+    url: &str,
+    cache_path: &PathBuf,
+) -> Result<egui::ColorImage, String> {
     let bytes = if let Ok(cached) = std::fs::read(cache_path) {
         if !cached.is_empty() {
             cached
         } else {
-            fetch_and_cache(url, cache_path)?
+            fetch_and_cache(client, url, cache_path)?
         }
     } else {
-        fetch_and_cache(url, cache_path)?
+        fetch_and_cache(client, url, cache_path)?
     };
 
     let dyn_img = image::load_from_memory(&bytes).map_err(|e| format!("decode error: {}", e))?;
@@ -733,14 +768,25 @@ fn load_or_fetch_image(url: &str, cache_path: &PathBuf) -> Result<egui::ColorIma
     Ok(egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
 }
 
-fn fetch_and_cache(url: &str, cache_path: &PathBuf) -> Result<Vec<u8>, String> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .user_agent("TLI-Assistant/1.0")
-        .build()
-        .map_err(|e| e.to_string())?;
+fn fetch_and_cache(
+    client: Option<&reqwest::blocking::Client>,
+    url: &str,
+    cache_path: &PathBuf,
+) -> Result<Vec<u8>, String> {
+    let owned_client;
+    let c = match client {
+        Some(existing) => existing,
+        None => {
+            owned_client = reqwest::blocking::Client::builder()
+                .timeout(std::time::Duration::from_secs(10))
+                .user_agent("TLI-Assistant/1.0")
+                .build()
+                .map_err(|e| e.to_string())?;
+            &owned_client
+        }
+    };
 
-    let resp = client.get(url).send().map_err(|e| e.to_string())?;
+    let resp = c.get(url).send().map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
         return Err(format!("HTTP {}", resp.status()));
     }

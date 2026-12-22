@@ -10,6 +10,7 @@ mod ocr;
 mod slate_ui;
 mod slates;
 mod tlidb_skills;
+mod tlidb_slates;
 mod ui_widgets;
 
 use app::TliDesktopApp;

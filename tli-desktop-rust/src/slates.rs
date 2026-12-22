@@ -1,5 +1,6 @@
 use crate::models::{DamageBucket, ParsedAffix, VerificationStatus};
 use crate::ocr::parse_affix_line;
+use crate::tlidb_slates::FULL_SLATE_TALENTS;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -75,6 +76,7 @@ pub enum TalentTier {
 }
 
 impl TalentTier {
+    #[allow(dead_code)]
     pub fn label_zh(&self) -> &'static str {
         match self {
             TalentTier::Minor => "小型天賦",
@@ -460,36 +462,91 @@ pub const SLATE_TALENTS: &[SlateTalentDef] = &[
     SlateTalentDef { id: "pluto_brand_dbl_10", tier: TalentTier::PlutoBrand, god: None, text: "【烙印】+10% 雙倍傷害機率", calc_mod: "+10% 雙倍傷害機率", unique_limit: false },
 ];
 
-pub fn find_talent(id: &str) -> Option<&'static SlateTalentDef> {
-    SLATE_TALENTS.iter().find(|t| t.id == id)
+/// 91TOB 真實石板背景貼圖 URL（由 IconCache 非同步下載並快取至本機）
+pub fn slate_texture_url(kind: SlateKind, god: GodKind) -> &'static str {
+    match kind {
+        SlateKind::SixGodZ
+        | SlateKind::SixGodL
+        | SlateKind::SixGodT
+        | SlateKind::SixGodSquare => match god {
+            GodKind::Might => "https://www.91tob.com/divinity-slate-icons/six-gods-might-bg.webp",
+            GodKind::Hunting => "https://www.91tob.com/divinity-slate-icons/six-gods-hunting-bg.webp",
+            GodKind::Knowledge => "https://www.91tob.com/divinity-slate-icons/six-gods-knowledge-bg.webp",
+            GodKind::War => "https://www.91tob.com/divinity-slate-icons/six-gods-war-bg.webp",
+            GodKind::Deception => "https://www.91tob.com/divinity-slate-icons/six-gods-deception-bg.webp",
+            GodKind::Machines => "https://www.91tob.com/divinity-slate-icons/six-gods-machines-bg.webp",
+        },
+        SlateKind::PlutoTrial | SlateKind::PlutoTaint | SlateKind::PlutoExile => {
+            "https://www.91tob.com/divinity-slate-icons/hades-judgment-cell.webp"
+        }
+        SlateKind::PrairieFire => "https://www.91tob.com/divinity-slate-icons/UI_T_Nebula_09_BG.webp",
+        _ => "https://www.91tob.com/divinity-slate-icons/UI_T_Nebula_08_BG_2%201.webp",
+    }
 }
 
-/// 依照石板類型與槽位索引，回傳該槽位允許選擇的天賦清單與槽位標籤
+/// 判斷詞條文字是否帶有「限1 / 神格生效上限：1」唯一生效標記
+pub fn text_has_unique_limit(text: &str) -> bool {
+    text.contains("神格生效上限：1")
+        || text.contains("神格生效上限:1")
+        || text.contains("神格生效上限： 1")
+        || text.contains("神格生效上限: 1")
+        || text.contains("限1")
+        || text.contains("限 1")
+        || text.contains("上限：1")
+        || text.contains("上限:1")
+}
+
+/// 正規化「限1」去重鍵值（移除複製/審判標記與空白，確保同一條限1詞條全域只生效一次）
+fn unique_dedup_key(talent_id: Option<&str>, display_text: &str) -> String {
+    if let Some(id) = talent_id {
+        if !id.is_empty() {
+            return format!("id:{}", id);
+        }
+    }
+    let stripped = display_text
+        .split(" [")
+        .next()
+        .unwrap_or(display_text)
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>();
+    format!("txt:{}", stripped)
+}
+
+pub fn find_talent(id: &str) -> Option<&'static SlateTalentDef> {
+    FULL_SLATE_TALENTS
+        .iter()
+        .find(|t| t.id == id)
+        .or_else(|| SLATE_TALENTS.iter().find(|t| t.id == id))
+}
+
+/// 依照石板類型、所選神系與槽位索引，回傳該槽位允許選擇的完整編年史天賦清單
 pub fn allowed_talents_for_slot(
     kind: SlateKind,
     god: GodKind,
-    variant: u8,
+    _variant: u8,
     slot_idx: usize,
 ) -> (&'static str, Vec<&'static SlateTalentDef>) {
-    let filter_tiers = |tiers: &[TalentTier], god_filter: Option<GodKind>| -> Vec<&'static SlateTalentDef> {
-        SLATE_TALENTS
-            .iter()
-            .filter(|t| {
-                tiers.contains(&t.tier)
-                    && match god_filter {
-                        Some(g) => t.god.is_none() || t.god == Some(g),
-                        None => true,
-                    }
-            })
-            .collect()
-    };
+    let filter_tiers =
+        |tiers: &[TalentTier], god_filter: Option<GodKind>| -> Vec<&'static SlateTalentDef> {
+            FULL_SLATE_TALENTS
+                .iter()
+                .filter(|t| {
+                    tiers.contains(&t.tier)
+                        && match god_filter {
+                            Some(g) => t.god == Some(g),
+                            None => true,
+                        }
+                })
+                .collect()
+        };
 
     match kind {
         SlateKind::SixGodZ
         | SlateKind::SixGodL
         | SlateKind::SixGodT
         | SlateKind::SixGodSquare => (
-            "固有屬性（小型 / 中型 / 傳奇中型）",
+            "固有屬性（本神系小型 / 中型 / 傳奇中型）",
             filter_tiers(
                 &[TalentTier::Minor, TalentTier::Medium, TalentTier::LegendaryMedium],
                 Some(god),
@@ -497,14 +554,14 @@ pub fn allowed_talents_for_slot(
         ),
         SlateKind::PedigreeOfGods => match slot_idx {
             0 | 1 => (
-                "固有屬性（小型 / 中型 / 傳奇中型）",
+                "固有屬性（全神系小型 / 中型 / 傳奇中型）",
                 filter_tiers(
                     &[TalentTier::Minor, TalentTier::Medium, TalentTier::LegendaryMedium],
                     None,
                 ),
             ),
             2 => (
-                "固有屬性（中型 / 傳奇中型 / 核心）",
+                "固有屬性（中型 / 傳奇中型 / 核心天賦）",
                 filter_tiers(
                     &[TalentTier::Medium, TalentTier::LegendaryMedium, TalentTier::Core],
                     None,
@@ -513,62 +570,80 @@ pub fn allowed_talents_for_slot(
             _ => ("核心天賦（含新神吞噬天賦）", filter_tiers(&[TalentTier::Core], None)),
         },
         SlateKind::FallingStarlight => match slot_idx {
-            0 | 1 => ("小型天賦", filter_tiers(&[TalentTier::Minor], None)),
+            0 | 1 => ("小型天賦（全神系）", filter_tiers(&[TalentTier::Minor], None)),
             2 => (
-                "小型 / 中型 / 傳奇中型",
+                "小型 / 中型 / 傳奇中型（全神系）",
                 filter_tiers(
                     &[TalentTier::Minor, TalentTier::Medium, TalentTier::LegendaryMedium],
                     None,
                 ),
             ),
             _ => (
-                "中型 / 傳奇中型天賦",
+                "中型 / 傳奇中型天賦（全神系）",
                 filter_tiers(&[TalentTier::Medium, TalentTier::LegendaryMedium], None),
             ),
         },
         SlateKind::CornerOfDivinity => (
-            "傳奇中型天賦（全神系）",
+            "傳奇中型天賦（全神系 250 筆）",
             filter_tiers(&[TalentTier::LegendaryMedium], None),
         ),
         SlateKind::PlutoTrial | SlateKind::PlutoTaint => {
             if slot_idx < 2 {
                 (
-                    "固定天賦",
-                    filter_tiers(&[TalentTier::Medium, TalentTier::LegendaryMedium], None),
+                    "固定天賦（冥王基礎 / 傳奇）",
+                    FULL_SLATE_TALENTS
+                        .iter()
+                        .filter(|t| t.id.starts_with("pluto_fixed_"))
+                        .collect(),
                 )
             } else {
-                let brand_n = if variant == 1 { 2 } else { 3 };
-                let _ = brand_n;
                 (
-                    "烙印天賦點",
-                    SLATE_TALENTS
+                    "烙印天賦點（至臻冥王 + 全六神小/中/傳奇）",
+                    FULL_SLATE_TALENTS
                         .iter()
-                        .filter(|t| t.id.starts_with("pluto_brand_"))
+                        .filter(|t| {
+                            t.id.starts_with("pluto_brand_")
+                                || t.id.starts_with("pluto_fixed_")
+                                || matches!(
+                                    t.tier,
+                                    TalentTier::Minor
+                                        | TalentTier::Medium
+                                        | TalentTier::LegendaryMedium
+                                )
+                        })
                         .collect(),
                 )
             }
         }
         SlateKind::PlutoExile => match slot_idx {
             0 => (
-                "冥王的權柄（放逐流派機制）",
-                SLATE_TALENTS
+                "冥王的權柄（放逐流派機制 10 選 1）",
+                FULL_SLATE_TALENTS
                     .iter()
                     .filter(|t| t.id.starts_with("pluto_exile_"))
                     .collect(),
             ),
-            1 => (
-                "冥王的權柄（固定屬性）",
-                filter_tiers(&[TalentTier::Medium, TalentTier::LegendaryMedium], None),
-            ),
-            2 | 3 => (
-                "固定天賦",
-                filter_tiers(&[TalentTier::Medium, TalentTier::LegendaryMedium], None),
+            1 | 2 | 3 => (
+                "固定天賦（冥王基礎 / 傳奇）",
+                FULL_SLATE_TALENTS
+                    .iter()
+                    .filter(|t| t.id.starts_with("pluto_fixed_"))
+                    .collect(),
             ),
             _ => (
-                "烙印天賦點",
-                SLATE_TALENTS
+                "烙印天賦點（至臻冥王 + 全六神小/中/傳奇）",
+                FULL_SLATE_TALENTS
                     .iter()
-                    .filter(|t| t.id.starts_with("pluto_brand_"))
+                    .filter(|t| {
+                        t.id.starts_with("pluto_brand_")
+                            || t.id.starts_with("pluto_fixed_")
+                            || matches!(
+                                t.tier,
+                                TalentTier::Minor
+                                    | TalentTier::Medium
+                                    | TalentTier::LegendaryMedium
+                            )
+                    })
                     .collect(),
             ),
         },
@@ -630,6 +705,17 @@ impl PlacedSlate {
     pub fn ensure_slot_len(&mut self) {
         let target = self.kind.slot_count(self.variant);
         self.talent_ids.resize(target, None);
+    }
+
+    /// 切換六神神系時重置該石板目前已選擇的詞條（因六神各有獨立詞庫）
+    pub fn set_god_and_reset_talents(&mut self, next_god: GodKind) -> bool {
+        if self.god == next_god {
+            return false;
+        }
+        self.god = next_god;
+        let count = self.kind.slot_count(self.variant);
+        self.talent_ids = vec![None; count];
+        true
     }
 
     /// 計算經過旋轉與翻轉後的正規化相對座標（min_x=0, min_y=0）
@@ -919,6 +1005,7 @@ impl SlateBoard {
 /// 單條盤面結算詞條（用於右側總覽顯示與 DPS 計算）
 #[derive(Debug, Clone)]
 pub struct ResolvedSlateEntry {
+    #[allow(dead_code)]
     pub source_slate_uid: u64,
     pub source_label: String,
     pub talent_id: Option<String>,
@@ -1140,8 +1227,7 @@ pub fn evaluate_slate_board(board: &SlateBoard) -> SlateBoardEval {
                 },
                 calc_mod: trimmed.to_string(),
                 scale_factor: scale,
-                unique_limit: trimmed.contains("神格生效上限：1")
-                    || trimmed.contains("神格生效上限:1"),
+                unique_limit: text_has_unique_limit(trimmed),
                 active: true,
                 inactive_reason: None,
             });
@@ -1278,17 +1364,16 @@ pub fn evaluate_slate_board(board: &SlateBoard) -> SlateBoardEval {
         }
     }
 
-    // 5. Deduplicate unique-limit affixes (`神格生效上限：1`) -> split into active vs inactive
+    // 5. Deduplicate unique-limit affixes (`神格生效上限：1` / `限1`) -> ONLY active ONCE!
     let mut seen_unique: HashSet<String> = HashSet::new();
     for mut entry in raw_entries {
-        if entry.unique_limit {
-            let key = entry
-                .talent_id
-                .clone()
-                .unwrap_or_else(|| entry.display_text.clone());
+        let is_unique = entry.unique_limit || text_has_unique_limit(&entry.display_text);
+        if is_unique {
+            entry.unique_limit = true;
+            let key = unique_dedup_key(entry.talent_id.as_deref(), &entry.display_text);
             if !seen_unique.insert(key) {
                 entry.active = false;
-                entry.inactive_reason = Some("超過「神格生效上限：1」限制".to_string());
+                entry.inactive_reason = Some("超過「限1 / 神格生效上限：1」限制（僅生效一次）".to_string());
                 eval.inactive_entries.push(entry);
                 continue;
             }

@@ -1,3 +1,4 @@
+pub mod app;
 pub mod assets;
 pub mod calculator;
 pub mod capture;
@@ -7,4 +8,5 @@ pub mod ocr;
 pub mod slate_ui;
 pub mod slates;
 pub mod tlidb_skills;
+pub mod tlidb_slates;
 pub mod ui_widgets;

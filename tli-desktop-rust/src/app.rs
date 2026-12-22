@@ -12,7 +12,7 @@ use crate::models::{
     SupportCategory, SupportGem, VerificationStatus,
 };
 use crate::ocr::parse_affix_block;
-use crate::slate_ui::{SlateEditorUiState, SLATE_EDITOR_BODY_H, SLATE_EDITOR_TOTAL_W};
+use crate::slate_ui::{SlateEditorUiState, SLATE_MODAL_FIXED_H, SLATE_MODAL_FIXED_W};
 use crate::tlidb_skills::{
     ActiveSkillEntry, FULL_ACTIVE_SKILLS, FULL_PASSIVE_SKILLS, FULL_SUPPORT_SKILLS,
 };
@@ -27,7 +27,7 @@ use crate::ui_widgets::{
 use eframe::egui;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NavPage {
+pub enum NavPage {
     Armory,
     Slates,
     PactAndFate,
@@ -79,6 +79,7 @@ enum ActiveModal {
         support_idx: usize,
     },
     Equipment(GearSlot),
+    #[allow(dead_code)]
     SlateEditor,
 }
 
@@ -114,15 +115,21 @@ pub struct TliDesktopApp {
     // Slate editor state (91TOB 6×6 Divinity Slate Editor)
     slate_editor_ui: SlateEditorUiState,
 
-    // Pluggable LLM config
+    // Pluggable LLM config & UI font scale
     llm_config: LlmConfig,
+    pub font_scale: f32,
     status_message: String,
 }
 
 impl TliDesktopApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        configure_cjk_fonts(&cc.egui_ctx);
-        apply_style_c_theme(&cc.egui_ctx);
+        Self::new_for_ctx(&cc.egui_ctx)
+    }
+
+    pub fn new_for_ctx(ctx: &egui::Context) -> Self {
+        configure_cjk_fonts(ctx);
+        apply_style_c_theme(ctx);
+        apply_font_scale(ctx, 1.0);
         let mut initial = BuildContext::default();
         if let Some(fireball) = FULL_ACTIVE_SKILLS.iter().find(|s| s.name == "裂變火球") {
             initial.main_skill.apply_skill_level_scaling(
@@ -166,8 +173,38 @@ impl TliDesktopApp {
             edit_gear_preview: Vec::new(),
             slate_editor_ui: SlateEditorUiState::default(),
             llm_config: LlmConfig::default(),
+            font_scale: 1.0,
             status_message: "就緒：三欄統一古銅金軍械庫（左：追憶＋五連技能 / 中：2×5 大圖示裝備 / 右：滿高數值面板），已載入 TLIDB 766 項完整技能！".to_string(),
         }
+    }
+
+    /// 供自動化 UI 回歸測試切換導覽頁、字體倍率與石板選取狀態
+    #[allow(dead_code)]
+    pub fn set_nav_page(&mut self, page: NavPage) {
+        self.nav_page = page;
+    }
+
+    #[allow(dead_code)]
+    pub fn set_font_scale(&mut self, ctx: &egui::Context, scale: f32) {
+        self.font_scale = scale.clamp(0.85, 1.40);
+        apply_font_scale(ctx, self.font_scale);
+    }
+
+    #[allow(dead_code)]
+    pub fn sandbox_bd_mut(&mut self) -> &mut BuildContext {
+        &mut self.sandbox_bd
+    }
+
+    #[allow(dead_code)]
+    pub fn slate_editor_ui_mut(&mut self) -> &mut SlateEditorUiState {
+        &mut self.slate_editor_ui
+    }
+
+    /// 供自動化無頭測試直接驅動完整 UI 繪製
+    pub fn render_ui_frame(&mut self, ctx: &egui::Context) {
+        self.icon_cache.poll(ctx);
+        apply_font_scale(ctx, self.font_scale);
+        self.render_all_panels(ctx);
     }
 
     fn apply_active_skill_level(&mut self, slot_idx: usize, level: u32) {
@@ -314,19 +351,25 @@ fn format_dps_human(dps: f64) -> String {
 
 impl eframe::App for TliDesktopApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.icon_cache.poll(ctx);
+        self.render_ui_frame(ctx);
+    }
+}
+
+impl TliDesktopApp {
+    fn render_all_panels(&mut self, ctx: &egui::Context) {
         let diff = compare_builds(&self.baseline_bd, &self.sandbox_bd, self.include_unverified);
 
         // 1. Top HUD Bar: 1:1 Hero Portrait + Up to 3 Selectable Hero Traits + Live DPS + OCR
         egui::TopBottomPanel::top("style_c_top_hud")
             .frame(egui::Frame::none().fill(BG_CANVAS).inner_margin(egui::Margin::symmetric(10.0, 8.0)))
             .show(ctx, |ui| {
+                ui.set_max_width((ctx.screen_rect().width() - 20.0).max(600.0));
                 let bg_idx = ui.painter().add(egui::Shape::Noop);
                 let border_idx = ui.painter().add(egui::Shape::Noop);
                 let resp = egui::Frame::none()
-                    .inner_margin(egui::Margin::symmetric(12.0, 7.0))
+                    .inner_margin(egui::Margin::symmetric(10.0, 6.0))
                     .show(ui, |ui| {
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             // 1:1 Hero Portrait (Click to open enlarged Hero Picker Modal)
                             let (h_rect, h_resp) =
                                 ui.allocate_exact_size(egui::vec2(52.0, 52.0), egui::Sense::click());
@@ -517,7 +560,13 @@ impl eframe::App for TliDesktopApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.colored_label(TEXT_MUTED, &self.status_message);
+                    let right_reserve = (340.0 * self.font_scale).ceil();
+                    let msg_w = (ui.available_width() - right_reserve).max(120.0);
+                    ui.add_sized(
+                        [msg_w, 18.0 * self.font_scale],
+                        egui::Label::new(egui::RichText::new(&self.status_message).color(TEXT_MUTED))
+                            .truncate(),
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.checkbox(&mut self.include_unverified, "模擬包含 Unverified");
                         ui.separator();
@@ -611,18 +660,16 @@ impl eframe::App for TliDesktopApp {
         // 5. Enlarged (+50%) Floating Modals with Click-Outside-to-Close Backdrop!
         self.render_active_modal(ctx);
     }
-}
 
-impl TliDesktopApp {
     /// 三欄統一古銅金布局：左（追憶＋五連技能）/ 中（2×5 滿高大圖示裝備）/ 右（滿高數值與計算面板）
     fn ui_armory_quadrant_layout(&mut self, ui: &mut egui::Ui, diff: &BuildDiff) {
         let total_w = ui.available_width();
         let total_h = ui.available_height();
         let gap = 8.0_f32;
-        let usable_w = (total_w - gap * 2.0 - 6.0).max(900.0);
+        let usable_w = (total_w - gap * 2.0 - 16.0).max(700.0);
         let left_w = (usable_w * 0.39).floor();
-        let mid_w = (usable_w * 0.22).floor().clamp(210.0, 290.0);
-        let right_w = (usable_w - left_w - mid_w).floor().max(320.0);
+        let mid_w = (usable_w * 0.22).floor().clamp(196.0, 290.0);
+        let right_w = (usable_w - left_w - mid_w).floor().max(240.0);
 
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -634,11 +681,11 @@ impl TliDesktopApp {
                 |ui| {
                     ui.set_min_width(left_w);
                     ui.set_max_width(left_w);
-                    egui::ScrollArea::vertical()
+                    egui::ScrollArea::both()
                         .id_salt("left_col_scroll")
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            ui.set_max_width((left_w - 6.0).max(200.0));
+                            ui.set_max_width((left_w - 10.0).max(200.0));
                             titled_bronze_panel(ui, "英雄追憶", |ui| {
                                 self.ui_memories_quadrant(ui);
                             });
@@ -680,11 +727,11 @@ impl TliDesktopApp {
                 |ui| {
                     ui.set_min_width(right_w);
                     ui.set_max_width(right_w);
-                    egui::ScrollArea::vertical()
+                    egui::ScrollArea::both()
                         .id_salt("right_col_scroll")
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            ui.set_max_width((right_w - 6.0).max(240.0));
+                            ui.set_max_width((right_w - 16.0).max(220.0));
                             titled_bronze_panel(ui, "數值與計算面板", |ui| {
                                 self.ui_right_analytics_tabs(ui, diff);
                             });
@@ -1191,7 +1238,7 @@ impl TliDesktopApp {
 
     /// 右下象限：4 分頁計算面板
     fn ui_right_analytics_tabs(&mut self, ui: &mut egui::Ui, diff: &BuildDiff) {
-        let tab_w = ((ui.available_width() - 18.0) / 4.0).max(70.0);
+        let tab_w = ((ui.available_width() - 24.0) / 4.0).max(56.0);
         ui.horizontal(|ui| {
             for (tab, label) in [
                 (RightTab::Stats, "屬性"),
@@ -1317,7 +1364,11 @@ impl TliDesktopApp {
                 for (idx, g) in gains.iter().take(4).enumerate() {
                     ui.horizontal(|ui| {
                         ui.colored_label(TEXT_MUTED, format!("#{}", idx + 1));
-                        ui.label(&g.label);
+                        let lbl_w = (ui.available_width() - 68.0).max(80.0);
+                        ui.add_sized(
+                            [lbl_w, 18.0],
+                            egui::Label::new(&g.label).truncate(),
+                        );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.colored_label(EMBER_ORANGE, egui::RichText::new(format!("+{:.1}%", g.delta_pct)).strong());
                         });
@@ -2763,9 +2814,9 @@ impl TliDesktopApp {
                 });
             }
             ActiveModal::SlateEditor => {
-                // 嚴格固定 PX 寬高（不使用響應式寬度，徹底防止超出視窗邊界）
-                let win_w = SLATE_EDITOR_TOTAL_W + 24.0;
-                let win_h = SLATE_EDITOR_BODY_H + 86.0;
+                // 嚴格固定 PX 寬高（並夾限於螢幕可視範圍內，絕不超出視窗邊界）
+                let win_w = SLATE_MODAL_FIXED_W.min(max_modal_w);
+                let win_h = SLATE_MODAL_FIXED_H.min(max_modal_h);
                 egui::Window::new("🪨 神格石板編輯器（91TOB 6×6 棋盤 · 點外部或 Esc 關閉）")
                     .order(egui::Order::Foreground)
                     .collapsible(false)
@@ -2773,12 +2824,14 @@ impl TliDesktopApp {
                     .fixed_size([win_w, win_h])
                     .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                     .show(ctx, |ui| {
-                        if self.slate_editor_ui.show_full_editor(
+                        if self.slate_editor_ui.show_full_editor_sized(
                             ui,
                             &mut self.sandbox_bd.slate_board,
                             &mut self.icon_cache,
                             &mut self.status_message,
                             true,
+                            win_w - 16.0,
+                            win_h - 42.0,
                         ) {
                             close = true;
                         }
@@ -2791,41 +2844,32 @@ impl TliDesktopApp {
         }
     }
 
-    /// 獨立分頁 1：神格石板（固定 PX 寬度 1030px，避免超出版面）
+    /// 獨立分頁 1：神格石板（滿版設計，精準填滿右側與下方空間且絕不超出版面）
     fn ui_slates_page(&mut self, ui: &mut egui::Ui) {
-        let mut open_modal = false;
-        egui::ScrollArea::both()
-            .id_salt("slates_dedicated_page_scroll")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.set_min_width(SLATE_EDITOR_TOTAL_W + 44.0);
-                ui.set_max_width(SLATE_EDITOR_TOTAL_W + 44.0);
-                beveled_panel(ui, BRONZE_BORDER, BRONZE_DARK, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.colored_label(
-                            TEXT_MUTED,
-                            "獨立神格石板作業區（固定 PX 版面配置，支援 91TOB 貼圖與編年史 1,246 條完整詞庫）",
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("🪟 以獨立彈窗開啟").clicked() {
-                                open_modal = true;
-                            }
-                        });
-                    });
-                    ui.add_space(4.0);
-                    let _ = self.slate_editor_ui.show_full_editor(
-                        ui,
-                        &mut self.sandbox_bd.slate_board,
-                        &mut self.icon_cache,
-                        &mut self.status_message,
-                        false,
-                    );
-                });
-            });
+        let avail_w = (ui.available_width() - 4.0).max(940.0);
+        let avail_h = (ui.available_height() - 4.0).max(520.0);
 
-        if open_modal {
-            self.active_modal = ActiveModal::SlateEditor;
-        }
+        egui::Frame::none()
+            .fill(BG_PANEL_DARK)
+            .stroke(egui::Stroke::new(1.5_f32, BRONZE_BORDER))
+            .rounding(egui::Rounding::same(8.0))
+            .inner_margin(egui::Margin::same(10.0))
+            .show(ui, |ui| {
+                let inner_w = (avail_w - 22.0).max(920.0);
+                let inner_h = (avail_h - 22.0).max(500.0);
+                ui.set_min_width(inner_w);
+                ui.set_max_width(inner_w);
+                ui.set_min_height(inner_h);
+                let _ = self.slate_editor_ui.show_full_editor_sized(
+                    ui,
+                    &mut self.sandbox_bd.slate_board,
+                    &mut self.icon_cache,
+                    &mut self.status_message,
+                    false,
+                    inner_w,
+                    inner_h,
+                );
+            });
     }
 
     /// 獨立分頁 2：契靈 & 天命
@@ -2907,46 +2951,132 @@ impl TliDesktopApp {
     }
 
     fn ui_settings_page(&mut self, ui: &mut egui::Ui) {
-        beveled_panel(ui, STEEL_BORDER, STEEL_DARK, |ui| {
-            ui.colored_label(ARCANE_CYAN, egui::RichText::new("⚙ 多模態 OCR / LLM Provider 設定").size(15.0).strong());
-            ui.horizontal(|ui| {
-                for kind in [
-                    LlmProviderKind::Gemini,
-                    LlmProviderKind::OpenAI,
-                    LlmProviderKind::DeepSeek,
-                    LlmProviderKind::Ollama,
-                ] {
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            beveled_panel(ui, BRONZE_BORDER, BRONZE_DARK, |ui| {
+                ui.colored_label(
+                    EMBER_GOLD,
+                    egui::RichText::new("🔤 介面字體大小與排版保護設定").strong(),
+                );
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("字體大小倍率:");
                     if ui
-                        .selectable_value(&mut self.llm_config.provider, kind, kind.label())
-                        .clicked()
+                        .add(
+                            egui::Slider::new(&mut self.font_scale, 0.85..=1.40)
+                                .step_by(0.05)
+                                .suffix("x"),
+                        )
+                        .changed()
                     {
-                        self.llm_config.base_url = kind.default_base_url().to_string();
-                        self.llm_config.model = kind.default_model().to_string();
+                        apply_font_scale(ui.ctx(), self.font_scale);
+                        self.status_message =
+                            format!("已調整介面字體倍率為 {:.0}%", self.font_scale * 100.0);
                     }
+                });
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.weak("快捷預設:");
+                    for (lbl, val) in [
+                        ("小 (90%)", 0.90_f32),
+                        ("標準 (100%)", 1.00_f32),
+                        ("舒適 (115%)", 1.15_f32),
+                        ("大字 (130%)", 1.30_f32),
+                        ("特大 (140%)", 1.40_f32),
+                    ] {
+                        if ui
+                            .selectable_label((self.font_scale - val).abs() < 0.02, lbl)
+                            .clicked()
+                        {
+                            self.font_scale = val;
+                            apply_font_scale(ui.ctx(), self.font_scale);
+                            self.status_message =
+                                format!("已切換介面字體為：{}", lbl);
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new("預覽換行保護：已全域啟用自動換行（TextWrapMode::Wrap），即使切換至 140% 特大字體，長詞條（如【新神·龍息絕】吞噬堅韌祝福後額外 +30% 傷害）亦會自動換行不超出版面。")
+                            .small()
+                            .color(TEXT_MUTED),
+                    )
+                    .wrap(),
+                );
+            });
+
+            ui.add_space(12.0);
+            beveled_panel(ui, STEEL_BORDER, STEEL_DARK, |ui| {
+                ui.colored_label(
+                    ARCANE_CYAN,
+                    egui::RichText::new("⚙ 多模態 OCR / LLM Provider 設定").strong(),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    for kind in [
+                        LlmProviderKind::Gemini,
+                        LlmProviderKind::OpenAI,
+                        LlmProviderKind::DeepSeek,
+                        LlmProviderKind::Ollama,
+                    ] {
+                        if ui
+                            .selectable_value(&mut self.llm_config.provider, kind, kind.label())
+                            .clicked()
+                        {
+                            self.llm_config.base_url = kind.default_base_url().to_string();
+                            self.llm_config.model = kind.default_model().to_string();
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("API Key:");
+                    ui.add(egui::TextEdit::singleline(&mut self.llm_config.api_key).password(true));
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Model:");
+                    ui.text_edit_singleline(&mut self.llm_config.model);
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Base URL:");
+                    ui.text_edit_singleline(&mut self.llm_config.base_url);
+                });
+                ui.separator();
+                if ui.button("🔄 重置整個 BD 為預設範例").clicked() {
+                    let mut fresh = BuildContext::default();
+                    fresh.sync_main_skill_from_active_slot0();
+                    self.sandbox_bd = fresh.clone();
+                    self.baseline_bd = fresh;
+                    self.status_message = "已重置為預設範例 BD。".to_string();
                 }
             });
-            ui.horizontal(|ui| {
-                ui.label("API Key:");
-                ui.add(egui::TextEdit::singleline(&mut self.llm_config.api_key).password(true));
-            });
-            ui.horizontal(|ui| {
-                ui.label("Model:");
-                ui.text_edit_singleline(&mut self.llm_config.model);
-            });
-            ui.horizontal(|ui| {
-                ui.label("Base URL:");
-                ui.text_edit_singleline(&mut self.llm_config.base_url);
-            });
-            ui.separator();
-            if ui.button("🔄 重置整個 BD 為預設範例").clicked() {
-                let mut fresh = BuildContext::default();
-                fresh.sync_main_skill_from_active_slot0();
-                self.sandbox_bd = fresh.clone();
-                self.baseline_bd = fresh;
-                self.status_message = "已重置為預設範例 BD。".to_string();
-            }
         });
     }
+}
+
+pub fn apply_font_scale(ctx: &egui::Context, scale: f32) {
+    let s = scale.clamp(0.85, 1.40);
+    ctx.style_mut(|style| {
+        style.wrap_mode = Some(egui::TextWrapMode::Wrap);
+        style.text_styles.insert(
+            egui::TextStyle::Small,
+            egui::FontId::proportional((11.0 * s).round()),
+        );
+        style.text_styles.insert(
+            egui::TextStyle::Body,
+            egui::FontId::proportional((13.0 * s).round()),
+        );
+        style.text_styles.insert(
+            egui::TextStyle::Button,
+            egui::FontId::proportional((13.0 * s).round()),
+        );
+        style.text_styles.insert(
+            egui::TextStyle::Monospace,
+            egui::FontId::monospace((12.0 * s).round()),
+        );
+        style.text_styles.insert(
+            egui::TextStyle::Heading,
+            egui::FontId::proportional((18.0 * s).round()),
+        );
+    });
 }
 
 fn apply_style_c_theme(ctx: &egui::Context) {

@@ -1,10 +1,17 @@
 use crate::models::{DamageBucket, ParsedAffix, VerificationStatus};
 use regex::Regex;
+use std::sync::OnceLock;
 
 struct PatternRule {
     stat_id: &'static str,
     bucket: DamageBucket,
     regex: Regex,
+}
+
+static COMPILED_RULES: OnceLock<Vec<PatternRule>> = OnceLock::new();
+
+fn rules() -> &'static [PatternRule] {
+    COMPILED_RULES.get_or_init(compile_rules)
 }
 
 fn compile_rules() -> Vec<PatternRule> {
@@ -96,8 +103,7 @@ pub fn parse_affix_line(raw_text: &str, confidence: f32, threshold: f32) -> Pars
         };
     }
 
-    let rules = compile_rules();
-    for rule in rules {
+    for rule in rules() {
         if let Some(caps) = rule.regex.captures(text) {
             let values: Vec<f64> = caps
                 .iter()
