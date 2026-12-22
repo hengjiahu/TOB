@@ -1,0 +1,100 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TLI Equipment Item",
+  "description": "Structured representation of a Torchlight: Infinite equipment piece parsed from OCR, multimodal LLM, or manual input.",
+  "type": "object",
+  "required": ["slot", "rarity", "explicits"],
+  "properties": {
+    "id": { "type": "string" },
+    "name": { "type": "string" },
+    "base_type": { "type": "string" },
+    "slot": {
+      "type": "string",
+      "enum": [
+        "weapon_main",
+        "weapon_off",
+        "helm",
+        "chest",
+        "gloves",
+        "boots",
+        "belt",
+        "necklace",
+        "ring_left",
+        "ring_right"
+      ]
+    },
+    "rarity": {
+      "type": "string",
+      "enum": ["normal", "magic", "rare", "legendary", "precious", "unverified"]
+    },
+    "item_level": { "type": ["integer", "null"], "minimum": 1 },
+    "energy": { "type": ["integer", "null"], "minimum": 0 },
+    "implicits": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/parsedAffix" }
+    },
+    "explicits": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/parsedAffix" }
+    },
+    "ocr_meta": {
+      "type": "object",
+      "properties": {
+        "engine": { "type": "string" },
+        "image_path": { "type": ["string", "null"] },
+        "overall_confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "unverified_fields": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "parsedAffix": {
+      "type": "object",
+      "required": ["raw_text", "verification_status"],
+      "properties": {
+        "raw_text": { "type": "string" },
+        "stat_id": { "type": ["string", "null"] },
+        "bucket": {
+          "type": ["string", "null"],
+          "enum": [
+            "flat_damage",
+            "increased_damage",
+            "more_damage",
+            "crit_rating",
+            "crit_damage",
+            "attack_cast_speed",
+            "penetration",
+            "skill_level",
+            "defense",
+            "utility",
+            "unclassified",
+            null
+          ]
+        },
+        "damage_type": {
+          "type": ["string", "null"],
+          "enum": ["physical", "fire", "cold", "lightning", "erosion", "elemental", "all", null]
+        },
+        "values": {
+          "type": "array",
+          "items": { "type": "number" }
+        },
+        "is_percentage": { "type": "boolean" },
+        "tier": { "type": ["string", "integer", "null"] },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "verification_status": {
+          "type": "string",
+          "enum": ["verified", "unverified"]
+        },
+        "source": {
+          "type": "string",
+          "enum": ["ocr", "multimodal_llm", "manual", "tlidb"]
+        },
+        "notes": { "type": "string" }
+      }
+    }
+  }
+}

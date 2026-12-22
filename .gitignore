@@ -1,0 +1,17 @@
+# Rust build artifacts
+target/
+**/*.rs.bk
+*.pdb
+
+# Compiled desktop binaries (rebuilt via `cargo build --release --offline`)
+tli-desktop-rust/dist/*.exe
+
+# Node.js dependencies
+node_modules/
+npm-debug.log*
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.tmp

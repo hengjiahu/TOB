@@ -1,0 +1,52 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TLI Affix Pool Definition",
+  "description": "Schema for Torchlight: Infinite affix definitions in seasonal database.",
+  "type": "object",
+  "required": ["stat_id", "display_template", "bucket", "verification_status"],
+  "properties": {
+    "stat_id": { "type": "string" },
+    "display_template": { "type": "string" },
+    "display_template_en": { "type": "string" },
+    "bucket": {
+      "type": "string",
+      "enum": [
+        "flat_damage",
+        "increased_damage",
+        "more_damage",
+        "crit_rating",
+        "crit_damage",
+        "attack_cast_speed",
+        "penetration",
+        "skill_level",
+        "defense",
+        "utility"
+      ]
+    },
+    "damage_type": {
+      "type": "string",
+      "enum": ["physical", "fire", "cold", "lightning", "erosion", "elemental", "all", "none"]
+    },
+    "is_percentage": { "type": "boolean" },
+    "applicable_slots": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "tiers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["tier", "min_value", "max_value", "verification_status"],
+        "properties": {
+          "tier": { "type": "string" },
+          "min_ilvl": { "type": "integer" },
+          "min_value": { "type": "number" },
+          "max_value": { "type": "number" },
+          "verification_status": { "type": "string", "enum": ["verified", "unverified"] }
+        }
+      }
+    },
+    "source": { "type": "string" },
+    "verification_status": { "type": "string", "enum": ["verified", "unverified"] }
+  }
+}

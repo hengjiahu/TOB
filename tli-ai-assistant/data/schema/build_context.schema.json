@@ -1,0 +1,66 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TLI Build Context",
+  "description": "Character build snapshot used as the baseline for gear comparison and DPS multiplier estimation.",
+  "type": "object",
+  "required": ["build_id", "season", "main_skill", "equipped_items"],
+  "properties": {
+    "build_id": { "type": "string" },
+    "name": { "type": "string" },
+    "season": { "type": "string" },
+    "hero": { "type": "string" },
+    "hero_trait": { "type": "string" },
+    "main_skill": {
+      "type": "object",
+      "required": ["name", "damage_kind", "primary_damage_type"],
+      "properties": {
+        "name": { "type": "string" },
+        "damage_kind": { "type": "string", "enum": ["attack", "spell", "ailment", "minion"] },
+        "primary_damage_type": {
+          "type": "string",
+          "enum": ["physical", "fire", "cold", "lightning", "erosion"]
+        },
+        "base_flat_min": { "type": "number", "minimum": 0 },
+        "base_flat_max": { "type": "number", "minimum": 0 },
+        "added_damage_effectiveness": { "type": "number", "minimum": 0 },
+        "base_speed": { "type": "number", "exclusiveMinimum": 0 },
+        "base_crit_chance_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+        "base_crit_damage_pct": { "type": "number", "minimum": 100 },
+        "verification_status": { "type": "string", "enum": ["verified", "unverified"] }
+      }
+    },
+    "baseline_buckets": {
+      "type": "object",
+      "description": "Aggregated character baseline multipliers outside the swapped gear slot.",
+      "properties": {
+        "flat_damage_min": { "type": "number", "default": 0 },
+        "flat_damage_max": { "type": "number", "default": 0 },
+        "increased_damage_pct": { "type": "number", "default": 0 },
+        "more_multipliers_pct": {
+          "type": "array",
+          "items": { "type": "number" }
+        },
+        "increased_crit_rating_pct": { "type": "number", "default": 0 },
+        "crit_damage_pct": { "type": "number", "default": 150 },
+        "increased_speed_pct": { "type": "number", "default": 0 },
+        "more_speed_pct": {
+          "type": "array",
+          "items": { "type": "number" }
+        },
+        "penetration_pct": { "type": "number", "default": 0 }
+      }
+    },
+    "equipped_items": {
+      "type": "object",
+      "additionalProperties": { "$ref": "item.schema.json" }
+    },
+    "target_config": {
+      "type": "object",
+      "properties": {
+        "enemy_level": { "type": "integer", "default": 85 },
+        "enemy_resistance_pct": { "type": "number", "default": 30 },
+        "is_boss": { "type": "boolean", "default": true }
+      }
+    }
+  }
+}

@@ -1,0 +1,3 @@
+[build]
+# Reuse existing local Rust build cache outside OneDrive (avoids 3.3GB OneDrive sync & full recompile)
+target-dir = "C:/Users/JC/.gemini/antigravity/scratch/tli-desktop-rust/target"

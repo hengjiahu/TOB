@@ -1,0 +1,161 @@
+{
+  "season": "SS-Current (Template - Sync with TLIDB)",
+  "updated_at": "2026-12-21T00:00:00Z",
+  "source": "TLIDB (https://tlidb.com) / Manual Verification Required",
+  "data_integrity_note": "Entries marked verification_status='unverified' are structural templates/examples and MUST NOT be treated as authoritative seasonal values until verified against current-season TLIDB data or user-provided screenshots.",
+  "slots": [
+    "weapon_main",
+    "weapon_off",
+    "helm",
+    "chest",
+    "gloves",
+    "boots",
+    "belt",
+    "necklace",
+    "ring_left",
+    "ring_right"
+  ],
+  "affix_patterns": [
+    {
+      "stat_id": "flat_fire_damage",
+      "bucket": "flat_damage",
+      "damage_type": "fire",
+      "is_percentage": false,
+      "patterns": [
+        "附加\\s*(\\d+(?:\\.\\d+)?)\\s*[-~到至]\\s*(\\d+(?:\\.\\d+)?)\\s*點?火焰傷害",
+        "Adds\\s*(\\d+(?:\\.\\d+)?)\\s*(?:to|-)\\s*(\\d+(?:\\.\\d+)?)\\s*Fire Damage"
+      ]
+    },
+    {
+      "stat_id": "flat_cold_damage",
+      "bucket": "flat_damage",
+      "damage_type": "cold",
+      "is_percentage": false,
+      "patterns": [
+        "附加\\s*(\\d+(?:\\.\\d+)?)\\s*[-~到至]\\s*(\\d+(?:\\.\\d+)?)\\s*點?冰冷傷害",
+        "Adds\\s*(\\d+(?:\\.\\d+)?)\\s*(?:to|-)\\s*(\\d+(?:\\.\\d+)?)\\s*Cold Damage"
+      ]
+    },
+    {
+      "stat_id": "flat_lightning_damage",
+      "bucket": "flat_damage",
+      "damage_type": "lightning",
+      "is_percentage": false,
+      "patterns": [
+        "附加\\s*(\\d+(?:\\.\\d+)?)\\s*[-~到至]\\s*(\\d+(?:\\.\\d+)?)\\s*點?閃電傷害",
+        "Adds\\s*(\\d+(?:\\.\\d+)?)\\s*(?:to|-)\\s*(\\d+(?:\\.\\d+)?)\\s*Lightning Damage"
+      ]
+    },
+    {
+      "stat_id": "flat_physical_damage",
+      "bucket": "flat_damage",
+      "damage_type": "physical",
+      "is_percentage": false,
+      "patterns": [
+        "附加\\s*(\\d+(?:\\.\\d+)?)\\s*[-~到至]\\s*(\\d+(?:\\.\\d+)?)\\s*點?物理傷害",
+        "Adds\\s*(\\d+(?:\\.\\d+)?)\\s*(?:to|-)\\s*(\\d+(?:\\.\\d+)?)\\s*Physical Damage"
+      ]
+    },
+    {
+      "stat_id": "flat_erosion_damage",
+      "bucket": "flat_damage",
+      "damage_type": "erosion",
+      "is_percentage": false,
+      "patterns": [
+        "附加\\s*(\\d+(?:\\.\\d+)?)\\s*[-~到至]\\s*(\\d+(?:\\.\\d+)?)\\s*點?腐蝕傷害",
+        "Adds\\s*(\\d+(?:\\.\\d+)?)\\s*(?:to|-)\\s*(\\d+(?:\\.\\d+)?)\\s*Erosion Damage"
+      ]
+    },
+    {
+      "stat_id": "more_damage",
+      "bucket": "more_damage",
+      "damage_type": "all",
+      "is_percentage": true,
+      "patterns": [
+        "額外\\s*\\+?(\\d+(?:\\.\\d+)?)%\\s*(?:火焰|冰冷|閃電|物理|腐蝕|元素|法術|攻擊)?傷害",
+        "(\\d+(?:\\.\\d+)?)%\\s*additional\\s*(?:Fire|Cold|Lightning|Physical|Erosion|Elemental|Spell|Attack)?\\s*Damage"
+      ]
+    },
+    {
+      "stat_id": "increased_damage",
+      "bucket": "increased_damage",
+      "damage_type": "all",
+      "is_percentage": true,
+      "patterns": [
+        "\\+?(\\d+(?:\\.\\d+)?)%\\s*(?:火焰|冰冷|閃電|物理|腐蝕|元素|法術|攻擊)?傷害(?!額外)",
+        "\\+?(\\d+(?:\\.\\d+)?)%\\s*(?:increased\\s*)?(?:Fire|Cold|Lightning|Physical|Erosion|Elemental|Spell|Attack)?\\s*Damage"
+      ]
+    },
+    {
+      "stat_id": "crit_rating",
+      "bucket": "crit_rating",
+      "damage_type": "all",
+      "is_percentage": true,
+      "patterns": [
+        "\\+?(\\d+(?:\\.\\d+)?)%\\s*(?:攻擊|法術)?暴擊值",
+        "\\+?(\\d+(?:\\.\\d+)?)%\\s*(?:Attack|Spell)?\\s*Critical Strike Rating"
+      ]
+    },
+    {
+      "stat_id": "crit_damage",
+      "bucket": "crit_damage",
+      "damage_type": "all",
+      "is_percentage": true,
+      "patterns": [
+        "\\+?(\\d+(?:\\.\\d+)?)%\\s*(?:攻擊|法術)?暴擊傷害",
+        "\\+?(\\d+(?:\\.\\d+)?)%\\s*(?:Attack|Spell)?\\s*Critical Strike Damage"
+      ]
+    },
+    {
+      "stat_id": "attack_cast_speed",
+      "bucket": "attack_cast_speed",
+      "damage_type": "all",
+      "is_percentage": true,
+      "patterns": [
+        "\\+?(\\d+(?:\\.\\d+)?)%\\s*(?:攻擊與施法速度|攻擊速度|施法速度)",
+        "\\+?(\\d+(?:\\.\\d+)?)%\\s*(?:Attack and Cast Speed|Attack Speed|Cast Speed)"
+      ]
+    },
+    {
+      "stat_id": "elemental_penetration",
+      "bucket": "penetration",
+      "damage_type": "elemental",
+      "is_percentage": true,
+      "patterns": [
+        "(?:火焰|冰冷|閃電|元素|腐蝕)?抗性穿透\\s*\\+?(\\d+(?:\\.\\d+)?)%",
+        "\\+?(\\d+(?:\\.\\d+)?)%\\s*(?:Fire|Cold|Lightning|Elemental|Erosion)?\\s*Penetration"
+      ]
+    }
+  ],
+  "affixes": [
+    {
+      "stat_id": "increased_damage",
+      "display_template": "+{value}% 傷害",
+      "display_template_en": "+{value}% Damage",
+      "bucket": "increased_damage",
+      "damage_type": "all",
+      "is_percentage": true,
+      "applicable_slots": ["weapon_main", "weapon_off", "necklace", "ring_left", "ring_right", "gloves"],
+      "tiers": [
+        { "tier": "T1", "min_ilvl": 82, "min_value": 45, "max_value": 60, "verification_status": "unverified" },
+        { "tier": "T2", "min_ilvl": 70, "min_value": 30, "max_value": 44, "verification_status": "unverified" }
+      ],
+      "source": "template_example",
+      "verification_status": "unverified"
+    },
+    {
+      "stat_id": "crit_damage",
+      "display_template": "+{value}% 暴擊傷害",
+      "display_template_en": "+{value}% Critical Strike Damage",
+      "bucket": "crit_damage",
+      "damage_type": "all",
+      "is_percentage": true,
+      "applicable_slots": ["weapon_main", "weapon_off", "necklace", "gloves", "ring_left", "ring_right"],
+      "tiers": [
+        { "tier": "T1", "min_ilvl": 82, "min_value": 35, "max_value": 45, "verification_status": "unverified" }
+      ],
+      "source": "template_example",
+      "verification_status": "unverified"
+    }
+  ]
+}

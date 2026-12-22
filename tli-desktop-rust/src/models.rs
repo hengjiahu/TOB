@@ -1,0 +1,418 @@
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerificationStatus {
+    Verified,
+    Unverified,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DamageBucket {
+    FlatDamage,
+    IncreasedDamage,
+    MoreDamage,
+    DamageTaken,
+    CritRating,
+    CritDamage,
+    AttackCastSpeed,
+    MoreSpeed,
+    Penetration,
+    DoubleDamageChance,
+    Unclassified,
+}
+
+impl DamageBucket {
+    pub fn label_zh(&self) -> &'static str {
+        match self {
+            DamageBucket::FlatDamage => "附加點傷",
+            DamageBucket::IncreasedDamage => "傷害加成 (Inc)",
+            DamageBucket::MoreDamage => "額外傷害 (More)",
+            DamageBucket::DamageTaken => "敵人承受傷害 (Taken)",
+            DamageBucket::CritRating => "暴擊值",
+            DamageBucket::CritDamage => "暴擊傷害",
+            DamageBucket::AttackCastSpeed => "攻/施速 (Inc)",
+            DamageBucket::MoreSpeed => "額外攻/施速 (More)",
+            DamageBucket::Penetration => "抗性穿透",
+            DamageBucket::DoubleDamageChance => "雙倍傷害機率",
+            DamageBucket::Unclassified => "未分類",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GearSlot {
+    WeaponMain,
+    WeaponOff,
+    Helm,
+    Chest,
+    Gloves,
+    Boots,
+    Belt,
+    Necklace,
+    RingLeft,
+    RingRight,
+}
+
+impl GearSlot {
+    pub fn all() -> &'static [GearSlot] {
+        &[
+            GearSlot::WeaponMain,
+            GearSlot::WeaponOff,
+            GearSlot::Helm,
+            GearSlot::Chest,
+            GearSlot::Gloves,
+            GearSlot::Boots,
+            GearSlot::Belt,
+            GearSlot::Necklace,
+            GearSlot::RingLeft,
+            GearSlot::RingRight,
+        ]
+    }
+
+    pub fn label_zh(&self) -> &'static str {
+        match self {
+            GearSlot::WeaponMain => "主手武器",
+            GearSlot::WeaponOff => "副手武器",
+            GearSlot::Helm => "頭部",
+            GearSlot::Chest => "胸甲",
+            GearSlot::Gloves => "手套",
+            GearSlot::Boots => "鞋子",
+            GearSlot::Belt => "腰帶",
+            GearSlot::Necklace => "項鍊",
+            GearSlot::RingLeft => "左戒指",
+            GearSlot::RingRight => "右戒指",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ParsedAffix {
+    pub raw_text: String,
+    pub stat_id: Option<String>,
+    pub bucket: DamageBucket,
+    pub values: Vec<f64>,
+    pub confidence: f32,
+    pub verification_status: VerificationStatus,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EquipmentItem {
+    pub id: String,
+    pub name: String,
+    pub slot: GearSlot,
+    #[serde(default)]
+    pub icon_url: String,
+    pub affixes: Vec<ParsedAffix>,
+}
+
+/// 神格石板 / 天賦板模組
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SlateNode {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub affixes: Vec<ParsedAffix>,
+}
+
+/// 英雄特性與追憶 (Lv.1 / Lv.45 / Lv.60 / Lv.75)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HeroMemorySlot {
+    pub level: u32,
+    pub slot_label: String,
+    pub name: String,
+    pub enabled: bool,
+    pub raw_text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HeroConfig {
+    pub hero_name: String,
+    pub trait_name: String,
+    #[serde(default = "default_hero_icon_url")]
+    pub icon_url: String,
+    pub trait_raw_text: String,
+    pub memories: Vec<HeroMemorySlot>,
+}
+
+fn default_hero_icon_url() -> String {
+    "https://cdn.tlidb.com/UI/Textures/Common/Icon/Portrait/Rehan/UI_Portrait_Rehan_01_128.webp"
+        .to_string()
+}
+
+impl Default for HeroConfig {
+    fn default() -> Self {
+        Self {
+            hero_name: "狂人 雷恩".to_string(),
+            trait_name: "怒火".to_string(),
+            icon_url: default_hero_icon_url(),
+            trait_raw_text: String::new(),
+            memories: vec![
+                HeroMemorySlot {
+                    level: 45,
+                    slot_label: "本源的追憶 (Lv.45)".to_string(),
+                    name: String::new(),
+                    enabled: true,
+                    raw_text: String::new(),
+                },
+                HeroMemorySlot {
+                    level: 60,
+                    slot_label: "守己的追憶 (Lv.60)".to_string(),
+                    name: String::new(),
+                    enabled: true,
+                    raw_text: String::new(),
+                },
+                HeroMemorySlot {
+                    level: 75,
+                    slot_label: "奮進的追憶 (Lv.75)".to_string(),
+                    name: String::new(),
+                    enabled: true,
+                    raw_text: String::new(),
+                },
+            ],
+        }
+    }
+}
+
+/// 契靈與命運槽位
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PactspiritSlot {
+    pub name: String,
+    pub enabled: bool,
+    pub raw_text: String,
+}
+
+impl Default for PactspiritSlot {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            enabled: true,
+            raw_text: String::new(),
+        }
+    }
+}
+
+/// 條件式增益（對應「條件」分頁）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConditionBuff {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub enabled: bool,
+    pub raw_text: String,
+}
+
+pub fn default_conditions() -> Vec<ConditionBuff> {
+    vec![
+        ConditionBuff {
+            id: "focus_blessing".into(),
+            name: "聚能祝福 (4層)".into(),
+            description: "每層提供額外傷害（預設範例 4 層共 額外 +16% 傷害）".into(),
+            enabled: false,
+            raw_text: "額外 +16% 傷害".into(),
+        },
+        ConditionBuff {
+            id: "agility_blessing".into(),
+            name: "靈動祝福 (4層)".into(),
+            description: "提供攻施速與額外速度（預設範例 +16% 攻擊與施法速度）".into(),
+            enabled: false,
+            raw_text: "+16% 攻擊與施法速度".into(),
+        },
+        ConditionBuff {
+            id: "curse_vuln".into(),
+            name: "敵人處於詛咒 / 脆弱".into(),
+            description: "敵人承受額外傷害（預設範例 敵人承受 +18% 傷害）".into(),
+            enabled: false,
+            raw_text: "敵人承受 +18% 傷害".into(),
+        },
+        ConditionBuff {
+            id: "recent_crit".into(),
+            name: "近期造成暴擊".into(),
+            description: "觸發暴傷增益（預設範例 +40% 暴擊傷害）".into(),
+            enabled: false,
+            raw_text: "+40% 暴擊傷害".into(),
+        },
+        ConditionBuff {
+            id: "double_dmg_burst".into(),
+            name: "爆發狀態 (雙倍傷害)".into(),
+            description: "觸發雙倍傷害機率加成（預設範例 +20% 雙倍傷害機率）".into(),
+            enabled: false,
+            raw_text: "+20% 雙倍傷害機率".into(),
+        },
+    ]
+}
+
+/// 主動技能 / 輔助技能連結
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillSetup {
+    pub name: String,
+    #[serde(default = "default_skill_icon_url")]
+    pub icon_url: String,
+    pub base_flat_min: f64,
+    pub base_flat_max: f64,
+    pub added_damage_effectiveness: f64,
+    pub base_speed: f64,
+    pub base_crit_chance_pct: f64,
+    pub base_crit_damage_pct: f64,
+    pub support_more_multipliers_pct: Vec<f64>,
+    #[serde(default = "default_support_names")]
+    pub support_names: Vec<String>,
+    pub verification_status: VerificationStatus,
+}
+
+fn default_support_names() -> Vec<String> {
+    vec![
+        "元素融合".to_string(),
+        "精準施法".to_string(),
+        "暴擊強化".to_string(),
+    ]
+}
+
+fn default_skill_icon_url() -> String {
+    "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/Icon_Skill_Fireball_128.webp"
+        .to_string()
+}
+
+impl Default for SkillSetup {
+    fn default() -> Self {
+        Self {
+            name: "裂變火球".to_string(),
+            icon_url: default_skill_icon_url(),
+            base_flat_min: 80.0,
+            base_flat_max: 120.0,
+            added_damage_effectiveness: 1.0,
+            base_speed: 2.0,
+            base_crit_chance_pct: 10.0,
+            base_crit_damage_pct: 150.0,
+            support_more_multipliers_pct: vec![25.0, 20.0, 15.0],
+            support_names: default_support_names(),
+            verification_status: VerificationStatus::Unverified,
+        }
+    }
+}
+
+/// 角色面板基準（從遊戲截圖 OCR 或手動輸入取得，作為初版 BD 快照）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BaselineBuckets {
+    pub flat_damage_min: f64,
+    pub flat_damage_max: f64,
+    pub increased_damage_pct: f64,
+    pub more_multipliers_pct: Vec<f64>,
+    #[serde(default)]
+    pub taken_damage_pct: f64,
+    pub increased_crit_rating_pct: f64,
+    pub crit_damage_pct: f64,
+    pub increased_speed_pct: f64,
+    pub penetration_pct: f64,
+    pub enemy_resistance_pct: f64,
+    #[serde(default)]
+    pub double_damage_chance_pct: f64,
+}
+
+impl Default for BaselineBuckets {
+    fn default() -> Self {
+        Self {
+            flat_damage_min: 0.0,
+            flat_damage_max: 0.0,
+            increased_damage_pct: 150.0,
+            more_multipliers_pct: vec![30.0],
+            taken_damage_pct: 0.0,
+            increased_crit_rating_pct: 100.0,
+            crit_damage_pct: 150.0,
+            increased_speed_pct: 20.0,
+            penetration_pct: 0.0,
+            enemy_resistance_pct: 30.0,
+            double_damage_chance_pct: 0.0,
+        }
+    }
+}
+
+/// 生存與等效生命池 (EHP) 基準面板
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DefenseBaseline {
+    pub max_life: f64,
+    pub max_energy_shield: f64,
+    pub armor: f64,
+    pub fire_res_pct: f64,
+    pub cold_res_pct: f64,
+    pub lightning_res_pct: f64,
+    pub erosion_res_pct: f64,
+    pub global_dr_pct: f64,
+}
+
+impl Default for DefenseBaseline {
+    fn default() -> Self {
+        Self {
+            max_life: 3500.0,
+            max_energy_shield: 1500.0,
+            armor: 12000.0,
+            fire_res_pct: 75.0,
+            cold_res_pct: 75.0,
+            lightning_res_pct: 75.0,
+            erosion_res_pct: 40.0,
+            global_dr_pct: 10.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BuildContext {
+    pub build_name: String,
+    pub season: String,
+    #[serde(default)]
+    pub hero: HeroConfig,
+    pub main_skill: SkillSetup,
+    pub baseline: BaselineBuckets,
+    #[serde(default)]
+    pub defense: DefenseBaseline,
+    pub equipped: BTreeMap<GearSlot, EquipmentItem>,
+    pub slates: Vec<SlateNode>,
+    #[serde(default = "default_pactspirits")]
+    pub pactspirits: Vec<PactspiritSlot>,
+    #[serde(default = "default_conditions")]
+    pub conditions: Vec<ConditionBuff>,
+    #[serde(default)]
+    pub custom_mods_text: String,
+}
+
+fn default_pactspirits() -> Vec<PactspiritSlot> {
+    vec![
+        PactspiritSlot {
+            name: "契靈槽位 #1".to_string(),
+            enabled: true,
+            raw_text: String::new(),
+        },
+        PactspiritSlot {
+            name: "契靈槽位 #2".to_string(),
+            enabled: true,
+            raw_text: String::new(),
+        },
+        PactspiritSlot {
+            name: "契靈槽位 #3".to_string(),
+            enabled: true,
+            raw_text: String::new(),
+        },
+    ]
+}
+
+impl Default for BuildContext {
+    fn default() -> Self {
+        Self {
+            build_name: "初版 BD 快照".to_string(),
+            season: "SS-Current".to_string(),
+            hero: HeroConfig::default(),
+            main_skill: SkillSetup::default(),
+            baseline: BaselineBuckets::default(),
+            defense: DefenseBaseline::default(),
+            equipped: BTreeMap::new(),
+            slates: Vec::new(),
+            pactspirits: default_pactspirits(),
+            conditions: default_conditions(),
+            custom_mods_text: String::new(),
+        }
+    }
+}

@@ -1,0 +1,21 @@
+{
+  "name": "tli-ai-assistant",
+  "version": "0.1.0",
+  "description": "Torchlight: Infinite (火炬之光：無限) AI Build & Gear Evaluation Assistant with OCR, Damage Multiplier Engine, and MCP Server",
+  "main": "src/index.js",
+  "scripts": {
+    "mcp": "node src/mcp_server/server.js",
+    "test": "node tests/run_tests.js"
+  },
+  "keywords": [
+    "torchlight-infinite",
+    "mcp",
+    "ocr",
+    "arpg",
+    "build-calculator"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=16.0.0"
+  }
+}
