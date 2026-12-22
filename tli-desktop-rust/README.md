@@ -1,33 +1,24 @@
-# 《火炬之光：無限》原生桌面版配裝沙盒 (Rust `.exe`)
+# 《火炬之光：無限》原生桌面版 BD 軍械庫模擬器 (`tli-desktop-rust`)
 
 使用 **Rust + egui (`eframe`)** 建置的原生 Windows 桌面應用程式（編譯後為單一 `.exe` 執行檔，非網頁）。
 
 ## 核心功能
-1. **合規的即時角色/裝備擷取**：
-   - 支援 **剪貼簿截圖 (`Win + Shift + S`)** 與 **主螢幕擷取**，透過可抽換的多模態 LLM（Gemini / OpenAI / DeepSeek / Ollama）與正則引擎解析詞綴。
-   - **絕不讀取或修改遊戲記憶體**，完全符合遊戲安全邊界。
-2. **初版 BD 快照鎖定與即時沙盒對比**：
-   - 擷取或匯入角色當前狀態後，點擊 **「鎖定目前為初版 BD 快照」**。
-   - 隨時增減裝備、開關神格石板、調整輔助技能 More% 與面板參數，頂部即時顯示 **初版 DPS vs 調整後 DPS** 與六大乘區增減百分比。
-3. **`Unverified` 資料真實性保護**：
-   - 辨識信心度不足或未匹配已知格式的詞綴會標記為 `Unverified`，預設不計入精確 DPS，避免捏造數值。
+1. **2×2 四象限軍械庫 HUD + 頂部英雄與特性快選**：
+   - 頂部直接顯示 1:1 英雄頭像、該英雄對應的 1–3 個動態特性切換、即時 DPS 與初版快照對比。
+   - **左上（追憶）**：對齊遊戲真實結構的 `本源 (Lv.45)`、`守己 (Lv.60)`、`奮進 (Lv.75)` 追憶建構彈窗（基礎屬性、強化等級 `20/30/40/50`、盈虧 `+30%`、復甦／固有／隨機詞綴與即時預覽卡）。
+   - **左下（技能五連星陣）**：5 個主動技能 ＋ 4 個被動／光環技能，每個技能皆含獨立 5 輔助六角槽，內嵌真實 TLIDB 圖示與一鍵點選彈窗。
+   - **右上（5×2 裝備庫）**：10 裝備槽支援傳奇快選、分類詞綴打造與剪貼簿／螢幕截圖 OCR。
+   - **右下（計算與邊際分析）**：`屬性`（EHP 與 20 格分段抗性條）、`算式`（透明 8 乘區展開）、`條件`、`邊際分析`（本機即時排行）。
+2. **放大 50% 浮動彈窗 ＋ 點擊外部／`Esc` 關閉**：所有英雄、追憶、技能、輔助與裝備編輯皆在原地彈窗完成，不中斷操作動線。
+3. **TLIDB 圖示非同步快取**：內建 28 個英雄特性、48 個主動技能、20 個被動光環、24 個輔助技能與 32 件傳奇裝備圖示，背景下載並快取至 `%LOCALAPPDATA%\tli-assistant\icon_cache\`。
+4. **`Unverified` 資料真實性保護**：未確認或低信心度 OCR 詞綴預設標記為 `Unverified` 且不計入精確 DPS。
 
-## 如何編譯成 `.exe`
-
-本機需先安裝 Rust 工具鏈與 Windows C++ 建置工具（目前環境尚未安裝 `rustc`/`cargo`）：
+## 建置與測試
 
 ```powershell
-# 1. 安裝 Rustup
-winget install Rustlang.Rustup
-
-# 2. 若未安裝 MSVC Build Tools，請安裝 Visual Studio Build Tools（勾選「使用 C++ 的桌面開發」）
-winget install Microsoft.VisualStudio.2022.BuildTools
-
-# 3. 進入專案目錄執行測試與編譯 Release .exe
-cd C:\Users\JC\.gemini\antigravity\scratch\tli-desktop-rust
-cargo test
-cargo build --release
+cd tli-desktop-rust
+cargo test --offline
+cargo build --release --offline
 ```
 
-編譯完成後的執行檔位於：
-`target\release\tli-assistant.exe`
+*(本專案已於 `.cargo/config.toml` 將大型編譯快取導向 OneDrive 外部目錄，避免同步膨脹。)*
