@@ -1,7 +1,7 @@
 use tli_assistant::calculator::{calculate_build_dps, calculate_marginal_gains, compare_builds};
 use tli_assistant::models::{
-    BuildContext, DamageBucket, EquipmentItem, GearSlot, SkillSetup, SlateNode, SupportCategory,
-    SupportGem, VerificationStatus,
+    BuildContext, DamageBucket, EquipmentItem, GearKind, GearSlot, SkillSetup, SlateNode,
+    SupportCategory, SupportGem, VerificationStatus,
 };
 use tli_assistant::ocr::parse_affix_line;
 
@@ -40,6 +40,9 @@ fn test_baseline_vs_sandbox_slate_and_gear_diff() {
             name: "烈焰法杖".into(),
             slot: GearSlot::WeaponMain,
             icon_url: String::new(),
+            kind: GearKind::Crafted,
+            is_two_handed: false,
+            base_type: "法杖".into(),
             affixes: vec![parse_affix_line("額外 +20% 火焰傷害", 0.95, 0.85)],
         },
     );
@@ -302,4 +305,140 @@ fn test_tlidb_full_slate_pool_god_reset_and_unique_limit_dps() {
     // Exactly 1.20x (NOT 1.20 * 1.20 = 1.44x!)
     let ratio = unique_dps / base_dps;
     assert!((ratio - 1.20).abs() < 0.01, "expected 1.20x, got {}", ratio);
+}
+
+#[test]
+fn test_91tob_pact_board_limits_override_undetermined_dual_and_dps() {
+    use tli_assistant::pacts::{
+        compute_board_limits, evaluate_pact_board, DualKismetStatus, PactBoard,
+        UndeterminedChildKind, BASE_MEDIUM_DESTINY_LIMIT, BASE_MICRO_DESTINY_LIMIT,
+    };
+    use tli_assistant::tlidb_pacts::{DestinyType, DESTINY_DEFS, PACTSPIRIT_DEFS, RING_NODE_DEFS};
+
+    // 1. Full 91TOB + TLIDB dataset counts
+    assert_eq!(PACTSPIRIT_DEFS.len(), 109);
+    assert_eq!(RING_NODE_DEFS.len(), 154);
+    assert_eq!(DESTINY_DEFS.len(), 192);
+
+    let micro_id = DESTINY_DEFS
+        .iter()
+        .find(|d| d.destiny_type == DestinyType::MicroFate && d.affix_text.contains("攻擊傷害"))
+        .expect("micro attack damage destiny")
+        .id
+        .to_string();
+    let med_id = DESTINY_DEFS
+        .iter()
+        .find(|d| d.destiny_type == DestinyType::MediumFate)
+        .expect("medium destiny")
+        .id
+        .to_string();
+    let dual_id = DESTINY_DEFS
+        .iter()
+        .find(|d| d.destiny_type == DestinyType::DualKismet)
+        .expect("dual kismet")
+        .id
+        .to_string();
+
+    let mut board = PactBoard::default();
+    board.sectors[0].set_pact(Some(PACTSPIRIT_DEFS[0].slug.to_string()));
+    board.sectors[0].level = 6;
+
+    // 2. Base limits: 9 small, 4 medium
+    let lim0 = compute_board_limits(&board);
+    assert_eq!(lim0.max_micro, BASE_MICRO_DESTINY_LIMIT);
+    assert_eq!(lim0.max_medium, BASE_MEDIUM_DESTINY_LIMIT);
+
+    // Fill 9 small ring slots across sectors 0 and 1 (small ring indices: 0,1,3,4,6,7)
+    let small_slots = [
+        (0, 0),
+        (0, 1),
+        (0, 3),
+        (0, 4),
+        (0, 6),
+        (0, 7),
+        (1, 0),
+        (1, 1),
+        (1, 3),
+    ];
+    for &(s, r) in &small_slots {
+        board
+            .try_set_ring_destiny(s, r, Some(micro_id.clone()))
+            .expect("within 9 small limit");
+    }
+    // 10th small destiny MUST fail before Undetermined Fate expansion
+    assert!(board.try_set_ring_destiny(1, 4, Some(micro_id.clone())).is_err());
+
+    // Fill 4 medium ring slots (medium ring indices: 2,5,8)
+    let med_slots = [(0, 2), (0, 5), (0, 8), (1, 2)];
+    for &(s, r) in &med_slots {
+        board
+            .try_set_ring_destiny(s, r, Some(med_id.clone()))
+            .expect("within 4 medium limit");
+    }
+    // 5th medium destiny MUST fail before Undetermined Fate expansion
+    assert!(board.try_set_ring_destiny(1, 5, Some(med_id.clone())).is_err());
+
+    // 3. Undetermined Fate expansion increases small/medium limits!
+    board.sectors[2].apply_undetermined_layout(&[
+        UndeterminedChildKind::Micro,
+        UndeterminedChildKind::Micro,
+        UndeterminedChildKind::Medium,
+        UndeterminedChildKind::Medium,
+    ]);
+    let lim1 = compute_board_limits(&board);
+    assert_eq!(lim1.max_micro, 11);
+    assert_eq!(lim1.max_medium, 6);
+
+    // Now installing 10th small & 5th/6th medium succeeds!
+    board
+        .try_set_ring_destiny(1, 4, Some(micro_id.clone()))
+        .expect("10th small allowed after undetermined expansion");
+    board
+        .try_set_undetermined_child_destiny(2, 2, Some(dual_id.clone()))
+        .expect("1st dual kismet");
+
+    // 4. Dual Kismet pairing rule: 1 copy = Unpaired (inactive), 2 copies = ActivePaired (applied ONCE)
+    let eval_unpaired = evaluate_pact_board(&board);
+    assert_eq!(
+        eval_unpaired.dual_status_by_node.get(&(2, 2, true)),
+        Some(&DualKismetStatus::Unpaired)
+    );
+    let dual_active_cnt_1 = eval_unpaired
+        .effects
+        .iter()
+        .filter(|e| e.dual_status == DualKismetStatus::ActivePaired && e.active)
+        .count();
+    assert_eq!(dual_active_cnt_1, 0);
+
+    board
+        .try_set_undetermined_child_destiny(2, 3, Some(dual_id.clone()))
+        .expect("2nd dual kismet");
+    let eval_paired = evaluate_pact_board(&board);
+    assert_eq!(
+        eval_paired.dual_status_by_node.get(&(2, 2, true)),
+        Some(&DualKismetStatus::ActivePaired)
+    );
+    assert_eq!(
+        eval_paired.dual_status_by_node.get(&(2, 3, true)),
+        Some(&DualKismetStatus::ActivePaired)
+    );
+    let dual_active_cnt_2 = eval_paired
+        .effects
+        .iter()
+        .filter(|e| e.dual_status == DualKismetStatus::ActivePaired && e.active)
+        .count();
+    assert_eq!(dual_active_cnt_2, 1, "Paired Dual Kismet must apply exactly ONCE");
+
+    // 5. DPS engine integration
+    let mut ctx = BuildContext::default();
+    ctx.main_skill.verification_status = VerificationStatus::Verified;
+    let base_dps = calculate_build_dps(&ctx, false).estimated_dps;
+    ctx.pact_board = board;
+    let with_pact_dps = calculate_build_dps(&ctx, false).estimated_dps;
+    assert!(
+        with_pact_dps > base_dps,
+        "Expected PactBoard to increase DPS ({} vs {})",
+        with_pact_dps,
+        base_dps
+    );
 }

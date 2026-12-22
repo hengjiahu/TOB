@@ -87,6 +87,45 @@ impl GearSlot {
             GearSlot::RingRight => "右戒指",
         }
     }
+
+    pub fn is_weapon(&self) -> bool {
+        matches!(self, GearSlot::WeaponMain | GearSlot::WeaponOff)
+    }
+
+    /// 渴血賽季（Vorax Limb）對應部位基底（武器不可為渴血裝備）
+    pub fn vorax_limb_info(&self) -> Option<(&'static str, &'static str)> {
+        match self {
+            GearSlot::Helm => Some(("渴血肢體：腦部", "可縫合頭部、項鍊詞綴與傳奇核心器官")),
+            GearSlot::Necklace => Some(("渴血肢體：頸部", "可縫合頭部、項鍊詞綴與傳奇核心器官")),
+            GearSlot::Chest => Some(("渴血肢體：胸部", "可縫合手套、胸甲詞綴與傳奇核心器官")),
+            GearSlot::Gloves => Some(("渴血肢體：手部", "可縫合手套、胸甲詞綴與傳奇核心器官")),
+            GearSlot::Boots => Some(("渴血肢體：腿部", "可縫合鞋子、腰帶、戒指詞綴與傳奇核心器官")),
+            GearSlot::Belt => Some(("渴血肢體：腰部", "可縫合鞋子、腰帶、戒指詞綴與傳奇核心器官")),
+            GearSlot::RingLeft | GearSlot::RingRight => {
+                Some(("渴血肢體：指部", "可縫合鞋子、腰帶、戒指詞綴與傳奇核心器官"))
+            }
+            GearSlot::WeaponMain | GearSlot::WeaponOff => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GearKind {
+    #[default]
+    Crafted,   // 自製裝備
+    Legendary, // 傳奇裝備
+    Vorax,     // 渴血裝備（僅限非武器部位，全身限 1 件）
+}
+
+impl GearKind {
+    pub fn label_zh(&self) -> &'static str {
+        match self {
+            GearKind::Crafted => "自製裝備",
+            GearKind::Legendary => "傳奇裝備",
+            GearKind::Vorax => "渴血裝備",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -107,6 +146,12 @@ pub struct EquipmentItem {
     pub slot: GearSlot,
     #[serde(default)]
     pub icon_url: String,
+    #[serde(default)]
+    pub kind: GearKind,
+    #[serde(default)]
+    pub is_two_handed: bool,
+    #[serde(default)]
+    pub base_type: String,
     pub affixes: Vec<ParsedAffix>,
 }
 
@@ -621,6 +666,8 @@ pub struct BuildContext {
     pub slate_board: crate::slates::SlateBoard,
     #[serde(default = "default_pactspirits")]
     pub pactspirits: Vec<PactspiritSlot>,
+    #[serde(default)]
+    pub pact_board: crate::pacts::PactBoard,
     #[serde(default = "default_conditions")]
     pub conditions: Vec<ConditionBuff>,
     #[serde(default)]
@@ -628,6 +675,21 @@ pub struct BuildContext {
 }
 
 impl BuildContext {
+    /// 主手裝備雙手武器時，副手槽位必須鎖定禁止輸入
+    pub fn is_offhand_locked(&self) -> bool {
+        self.equipped
+            .get(&GearSlot::WeaponMain)
+            .is_some_and(|w| w.is_two_handed)
+    }
+
+    /// 取得目前全身已裝備渴血裝備的槽位（全身最多僅限 1 件）
+    pub fn current_vorax_slot(&self) -> Option<GearSlot> {
+        self.equipped
+            .iter()
+            .find(|(slot, it)| !slot.is_weapon() && it.kind == GearKind::Vorax)
+            .map(|(slot, _)| *slot)
+    }
+
     /// 將主動技能槽位 0（主技能）的名稱、圖示與 5 孔輔助寶石同步到 `main_skill`
     #[allow(dead_code)]
     pub fn sync_main_skill_from_active_slot0(&mut self) {
@@ -684,6 +746,7 @@ impl Default for BuildContext {
             slates: Vec::new(),
             slate_board: crate::slates::SlateBoard::default(),
             pactspirits: default_pactspirits(),
+            pact_board: crate::pacts::PactBoard::default(),
             conditions: default_conditions(),
             custom_mods_text: String::new(),
         }

@@ -3,6 +3,7 @@ use crate::assets::{
     format_memory_base_stat, memory_base_options, memory_enhance_meta, skill_matches_tag,
     traits_for_hero, IconCache, AFFIX_CATEGORIES, AFFIX_TEMPLATES, GEAR_PRESETS, HERO_PRESETS,
     MEMORY_FIXED_AFFIXES, MEMORY_RANDOM_AFFIXES, MEMORY_REVIVAL_AFFIXES, SKILL_FILTER_TAGS,
+    VORAX_AFFIX_TEMPLATES, WEAPON_BASE_TYPES,
 };
 use crate::calculator::{
     calculate_marginal_gains, compare_builds, BucketSourceItem, BuildDiff, MarginalGainEntry,
@@ -12,7 +13,7 @@ use crate::llm::{
     analyze_build_with_llm, extract_tooltip_lines_from_image, LlmConfig, LlmProviderKind,
 };
 use crate::models::{
-    default_conditions, BuildContext, DamageBucket, EquipmentItem, GearSlot, ParsedAffix,
+    default_conditions, BuildContext, DamageBucket, EquipmentItem, GearKind, GearSlot, ParsedAffix,
     SkillLinkSlot, SupportCategory, SupportGem, VerificationStatus,
 };
 use serde::{Deserialize, Serialize};
@@ -22,6 +23,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
 use crate::ocr::parse_affix_block;
+use crate::pact_ui::{show_pact_board_editor, PactUiState};
 use crate::slate_ui::{SlateEditorUiState, SLATE_MODAL_FIXED_H, SLATE_MODAL_FIXED_W};
 use crate::tlidb_skills::{
     ActiveSkillEntry, FULL_ACTIVE_SKILLS, FULL_PASSIVE_SKILLS, FULL_SUPPORT_SKILLS,
@@ -70,6 +72,7 @@ enum RightTab {
 enum GearModalTab {
     QuickPick,
     CraftAffixes,
+    VoraxCraft,
     OcrAndText,
 }
 
@@ -196,11 +199,16 @@ pub struct TliDesktopApp {
     // Equipment modal buffer
     edit_gear_name: String,
     edit_gear_icon_url: String,
+    edit_gear_kind: GearKind,
+    edit_gear_two_handed: bool,
+    edit_gear_base_type: String,
     edit_gear_text: String,
     edit_gear_preview: Vec<ParsedAffix>,
 
     // Slate editor state (91TOB 6×6 Divinity Slate Editor)
     slate_editor_ui: SlateEditorUiState,
+    // Pactspirit constellation board state (91TOB / in-game 3-sector Destiny Board)
+    pact_ui: PactUiState,
 
     // Pluggable LLM config & UI font scale
     llm_config: LlmConfig,
@@ -313,9 +321,13 @@ impl TliDesktopApp {
             craft_val2: v2,
             edit_gear_name: String::new(),
             edit_gear_icon_url: String::new(),
+            edit_gear_kind: GearKind::Crafted,
+            edit_gear_two_handed: false,
+            edit_gear_base_type: String::new(),
             edit_gear_text: String::new(),
             edit_gear_preview: Vec::new(),
             slate_editor_ui: SlateEditorUiState::default(),
+            pact_ui: PactUiState::default(),
             llm_config,
             font_scale,
             status_message: if restored {
@@ -486,6 +498,10 @@ impl TliDesktopApp {
     }
 
     fn open_gear_modal(&mut self, slot: GearSlot) {
+        if slot == GearSlot::WeaponOff && self.sandbox_bd.is_offhand_locked() {
+            self.status_message = "主手已裝備雙手武器，副手槽位已鎖定禁止輸入！".to_string();
+            return;
+        }
         if let Some(item) = self.sandbox_bd.equipped.get(&slot) {
             self.edit_gear_name = item.name.clone();
             self.edit_gear_icon_url = if item.icon_url.is_empty() {
@@ -493,6 +509,9 @@ impl TliDesktopApp {
             } else {
                 item.icon_url.clone()
             };
+            self.edit_gear_kind = item.kind;
+            self.edit_gear_two_handed = item.is_two_handed;
+            self.edit_gear_base_type = item.base_type.clone();
             self.edit_gear_text = item
                 .affixes
                 .iter()
@@ -500,10 +519,21 @@ impl TliDesktopApp {
                 .collect::<Vec<_>>()
                 .join("\n");
             self.edit_gear_preview = item.affixes.clone();
-            self.gear_modal_tab = GearModalTab::CraftAffixes;
+            self.gear_modal_tab = match item.kind {
+                GearKind::Legendary => GearModalTab::QuickPick,
+                GearKind::Vorax if !slot.is_weapon() => GearModalTab::VoraxCraft,
+                _ => GearModalTab::CraftAffixes,
+            };
         } else {
             self.edit_gear_name = format!("新{}", slot.label_zh());
             self.edit_gear_icon_url = default_gear_slot_icon_url(slot).to_string();
+            self.edit_gear_kind = GearKind::Crafted;
+            self.edit_gear_two_handed = false;
+            self.edit_gear_base_type = if slot == GearSlot::WeaponMain {
+                "單手劍".to_string()
+            } else {
+                slot.label_zh().to_string()
+            };
             self.edit_gear_text.clear();
             self.edit_gear_preview.clear();
             self.gear_modal_tab = GearModalTab::QuickPick;
@@ -549,18 +579,24 @@ fn item_rarity_color(item: Option<&EquipmentItem>) -> egui::Color32 {
     let Some(it) = item else {
         return STEEL_BORDER;
     };
-    let has_more_or_taken = it.affixes.iter().any(|a| {
-        matches!(
-            a.bucket,
-            DamageBucket::MoreDamage | DamageBucket::DamageTaken | DamageBucket::DoubleDamageChance
-        )
-    });
-    if it.affixes.len() >= 4 || has_more_or_taken {
-        RARITY_LEGENDARY
-    } else if it.affixes.len() >= 2 {
-        RARITY_PRECIOUS
-    } else {
-        RARITY_RARE
+    match it.kind {
+        GearKind::Vorax => egui::Color32::from_rgb(228, 48, 76), // 渴血猩紅
+        GearKind::Legendary => RARITY_LEGENDARY,
+        GearKind::Crafted => {
+            let has_more_or_taken = it.affixes.iter().any(|a| {
+                matches!(
+                    a.bucket,
+                    DamageBucket::MoreDamage
+                        | DamageBucket::DamageTaken
+                        | DamageBucket::DoubleDamageChance
+                )
+            });
+            if it.affixes.len() >= 4 || has_more_or_taken {
+                RARITY_PRECIOUS
+            } else {
+                RARITY_RARE
+            }
+        }
     }
 }
 
@@ -1604,17 +1640,25 @@ impl TliDesktopApp {
         let icon_h = (tile_w * 0.86).clamp(68.0, 102.0);
         let card_h = icon_h + 24.0;
 
+        let offhand_locked = self.sandbox_bd.is_offhand_locked();
+        let mut locked_offhand_clicked = false;
+
         egui::Grid::new("armory_2x5_vertical_grid")
             .spacing([gap, gap])
             .show(ui, |ui| {
                 for (i, slot) in slots.iter().enumerate() {
-                    let item = self.sandbox_bd.equipped.get(slot);
+                    let is_locked = *slot == GearSlot::WeaponOff && offhand_locked;
+                    let item = if is_locked {
+                        None
+                    } else {
+                        self.sandbox_bd.equipped.get(slot)
+                    };
                     let rarity_col = item_rarity_color(item);
                     let equipped = item.is_some();
 
                     let (rect, r) =
                         ui.allocate_exact_size(egui::vec2(tile_w, card_h), egui::Sense::click());
-                    let hovered = r.hovered();
+                    let hovered = r.hovered() && !is_locked;
 
                     if equipped || hovered {
                         ui.painter().rect_filled(
@@ -1626,10 +1670,20 @@ impl TliDesktopApp {
                     ui.painter().rect(
                         rect,
                         egui::Rounding::same(7.0),
-                        BG_INNER_CARD,
+                        if is_locked {
+                            egui::Color32::from_rgb(12, 14, 20)
+                        } else {
+                            BG_INNER_CARD
+                        },
                         egui::Stroke::new(
                             if equipped || hovered { 2.0_f32 } else { 1.2_f32 },
-                            if equipped || hovered { rarity_col } else { BRONZE_DARK },
+                            if is_locked {
+                                RED_DOWN.gamma_multiply(0.55)
+                            } else if equipped || hovered {
+                                rarity_col
+                            } else {
+                                BRONZE_DARK
+                            },
                         ),
                     );
 
@@ -1637,17 +1691,27 @@ impl TliDesktopApp {
                         egui::pos2(rect.left() + 6.0, rect.top() + 5.0),
                         egui::vec2(tile_w - 12.0, icon_h - 6.0),
                     );
-                    let icon_url = item
-                        .and_then(|it| {
-                            if it.icon_url.is_empty() {
-                                None
-                            } else {
-                                Some(it.icon_url.as_str())
-                            }
-                        })
-                        .unwrap_or_else(|| default_gear_slot_icon_url(*slot));
-                    if let Some(tex) = self.icon_cache.get_or_request(ui.ctx(), icon_url) {
-                        paint_image_contain(ui, tex, icon_rect, 4.0);
+                    if is_locked {
+                        ui.painter().text(
+                            icon_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            "🔒\n雙手鎖定",
+                            egui::FontId::proportional(11.0),
+                            RED_DOWN.gamma_multiply(0.85),
+                        );
+                    } else {
+                        let icon_url = item
+                            .and_then(|it| {
+                                if it.icon_url.is_empty() {
+                                    None
+                                } else {
+                                    Some(it.icon_url.as_str())
+                                }
+                            })
+                            .unwrap_or_else(|| default_gear_slot_icon_url(*slot));
+                        if let Some(tex) = self.icon_cache.get_or_request(ui.ctx(), icon_url) {
+                            paint_image_contain(ui, tex, icon_rect, 4.0);
+                        }
                     }
 
                     if let Some(it) = item {
@@ -1658,33 +1722,74 @@ impl TliDesktopApp {
                             egui::FontId::proportional(9.5),
                             EMBER_GOLD,
                         );
+                        if it.kind == GearKind::Vorax {
+                            ui.painter().text(
+                                egui::pos2(rect.left() + 5.0, rect.top() + 5.0),
+                                egui::Align2::LEFT_TOP,
+                                "渴血",
+                                egui::FontId::proportional(9.5),
+                                egui::Color32::from_rgb(255, 92, 118),
+                            );
+                        } else if it.is_two_handed {
+                            ui.painter().text(
+                                egui::pos2(rect.left() + 5.0, rect.top() + 5.0),
+                                egui::Align2::LEFT_TOP,
+                                "雙手",
+                                egui::FontId::proportional(9.5),
+                                EMBER_ORANGE,
+                            );
+                        } else if it.kind == GearKind::Legendary {
+                            ui.painter().text(
+                                egui::pos2(rect.left() + 5.0, rect.top() + 5.0),
+                                egui::Align2::LEFT_TOP,
+                                "傳奇",
+                                egui::FontId::proportional(9.0),
+                                RARITY_LEGENDARY,
+                            );
+                        }
                     }
 
-                    let label = item
-                        .map(|it| it.name.as_str())
-                        .unwrap_or_else(|| slot.label_zh());
+                    let label = if is_locked {
+                        "副手(已鎖定)"
+                    } else {
+                        item.map(|it| it.name.as_str())
+                            .unwrap_or_else(|| slot.label_zh())
+                    };
                     ui.painter().text(
                         egui::pos2(rect.center().x, rect.bottom() - 12.0),
                         egui::Align2::CENTER_CENTER,
                         label,
                         egui::FontId::proportional(11.5),
-                        if equipped { TEXT_LIGHT } else { TEXT_MUTED },
+                        if is_locked {
+                            TEXT_MUTED.gamma_multiply(0.6)
+                        } else if equipped {
+                            TEXT_LIGHT
+                        } else {
+                            TEXT_MUTED
+                        },
                     );
 
-                    let tooltip = if let Some(it) = item {
+                    let tooltip = if is_locked {
+                        "【副手武器】🔒 禁止輸入\n主手已裝備雙手武器，請先將主手換回單手武器或卸下。".to_string()
+                    } else if let Some(it) = item {
                         let lines: Vec<String> =
                             it.affixes.iter().map(|a| format!("• {}", a.raw_text)).collect();
                         format!(
-                            "【{}】{}\n{}\n\n(點擊編輯或 OCR 替換)",
+                            "【{} · {}】{}\n{}\n\n(點擊編輯或 OCR 替換)",
                             slot.label_zh(),
+                            it.kind.label_zh(),
                             it.name,
                             lines.join("\n")
                         )
                     } else {
-                        format!("【{}】空槽位\n點擊開啟裝備快選／打造／OCR 彈窗", slot.label_zh())
+                        format!("【{}】空槽位\n點擊開啟傳奇／自製／渴血／OCR 彈窗", slot.label_zh())
                     };
                     if r.on_hover_text(tooltip).clicked() {
-                        clicked_slot = Some(*slot);
+                        if is_locked {
+                            locked_offhand_clicked = true;
+                        } else {
+                            clicked_slot = Some(*slot);
+                        }
                     }
 
                     if (i + 1) % 2 == 0 {
@@ -1693,6 +1798,9 @@ impl TliDesktopApp {
                 }
             });
 
+        if locked_offhand_clicked {
+            self.status_message = "主手已裝備雙手武器，副手槽位已鎖定禁止輸入！".to_string();
+        }
         if let Some(s) = clicked_slot {
             self.open_gear_modal(s);
         }
@@ -3467,10 +3575,19 @@ impl TliDesktopApp {
                     });
             }
             ActiveModal::Equipment(slot) => {
-                let win_w = 880.0_f32.min(max_modal_w);
+                let win_w = 900.0_f32.min(max_modal_w);
+                let existing_vorax = self.sandbox_bd.current_vorax_slot();
+                let vorax_conflict_slot = existing_vorax.filter(|s| *s != slot);
+                if slot.is_weapon() && self.gear_modal_tab == GearModalTab::VoraxCraft {
+                    self.gear_modal_tab = GearModalTab::CraftAffixes;
+                }
+                let vorax_blocked =
+                    self.edit_gear_kind == GearKind::Vorax && vorax_conflict_slot.is_some();
+
                 egui::Window::new(format!(
-                    "⚔ 裝備編輯：{}（快選 / 打造 / OCR · 點外部關閉）",
-                    slot.label_zh()
+                    "⚔ 裝備編輯：{}（傳奇 / 自製{} / OCR · 點外部關閉）",
+                    slot.label_zh(),
+                    if slot.is_weapon() { "" } else { " / 渴血" }
                 ))
                 .order(egui::Order::Foreground)
                 .collapsible(false)
@@ -3479,15 +3596,20 @@ impl TliDesktopApp {
                 .max_height(max_modal_h)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
-                    // Header with item icon preview + name + Save/Unequip
+                    // Header with item icon preview + name + Kind badge + Save/Unequip
                     ui.horizontal(|ui| {
                         let (i_rect, _) =
                             ui.allocate_exact_size(egui::vec2(48.0, 48.0), egui::Sense::hover());
+                        let hdr_col = match self.edit_gear_kind {
+                            GearKind::Vorax => egui::Color32::from_rgb(228, 48, 76),
+                            GearKind::Legendary => RARITY_LEGENDARY,
+                            GearKind::Crafted => RARITY_PRECIOUS,
+                        };
                         ui.painter().rect(
                             i_rect,
                             egui::Rounding::same(6.0),
                             BG_INNER_CARD,
-                            egui::Stroke::new(1.5_f32, RARITY_LEGENDARY),
+                            egui::Stroke::new(1.6_f32, hdr_col),
                         );
                         let icon_url = if self.edit_gear_icon_url.is_empty() {
                             default_gear_slot_icon_url(slot)
@@ -3499,23 +3621,54 @@ impl TliDesktopApp {
                         }
                         ui.label("裝備名稱:");
                         ui.text_edit_singleline(&mut self.edit_gear_name);
+                        ui.colored_label(
+                            hdr_col,
+                            egui::RichText::new(format!("[{}]", self.edit_gear_kind.label_zh())).strong(),
+                        );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let save_btn = egui::Button::new(
                                 egui::RichText::new("✔ 裝上此槽位")
                                     .color(egui::Color32::WHITE)
                                     .strong(),
                             )
-                            .fill(EMBER_ORANGE);
-                            if ui.add(save_btn).clicked() {
+                            .fill(if vorax_blocked { STEEL_DARK } else { EMBER_ORANGE });
+                            if ui
+                                .add_enabled(!vorax_blocked, save_btn)
+                                .on_disabled_hover_text("全身僅限裝備 1 件渴血裝備，請先卸下原渴血裝備或使用替換按鈕")
+                                .clicked()
+                            {
+                                let final_kind = if slot.is_weapon() && self.edit_gear_kind == GearKind::Vorax {
+                                    GearKind::Crafted
+                                } else {
+                                    self.edit_gear_kind
+                                };
+                                let final_2h = slot == GearSlot::WeaponMain && self.edit_gear_two_handed;
                                 let item = EquipmentItem {
                                     id: format!("item_{:?}", slot),
                                     name: self.edit_gear_name.clone(),
                                     slot,
                                     icon_url: self.edit_gear_icon_url.clone(),
+                                    kind: final_kind,
+                                    is_two_handed: final_2h,
+                                    base_type: self.edit_gear_base_type.clone(),
                                     affixes: self.edit_gear_preview.clone(),
                                 };
                                 self.sandbox_bd.equipped.insert(slot, item);
-                                self.status_message = format!("已裝備至 [{}]。", slot.label_zh());
+                                if final_2h {
+                                    self.sandbox_bd.equipped.remove(&GearSlot::WeaponOff);
+                                    self.status_message = format!(
+                                        "已裝備雙手武器 [{}]：{}（副手槽位已自動鎖定）。",
+                                        slot.label_zh(),
+                                        self.edit_gear_name
+                                    );
+                                } else {
+                                    self.status_message = format!(
+                                        "已裝備 [{} · {}]：{}。",
+                                        slot.label_zh(),
+                                        final_kind.label_zh(),
+                                        self.edit_gear_name
+                                    );
+                                }
                                 close = true;
                             }
                             if self.sandbox_bd.equipped.contains_key(&slot)
@@ -3529,8 +3682,32 @@ impl TliDesktopApp {
 
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        ui.selectable_value(&mut self.gear_modal_tab, GearModalTab::QuickPick, "📦 傳奇裝備快選");
-                        ui.selectable_value(&mut self.gear_modal_tab, GearModalTab::CraftAffixes, "🛠 詞綴自選打造");
+                        if ui
+                            .selectable_value(&mut self.gear_modal_tab, GearModalTab::QuickPick, "📦 傳奇裝備")
+                            .clicked()
+                        {
+                            self.edit_gear_kind = GearKind::Legendary;
+                        }
+                        if ui
+                            .selectable_value(&mut self.gear_modal_tab, GearModalTab::CraftAffixes, "🛠 自製裝備")
+                            .clicked()
+                        {
+                            self.edit_gear_kind = GearKind::Crafted;
+                        }
+                        if !slot.is_weapon() {
+                            if ui
+                                .selectable_value(&mut self.gear_modal_tab, GearModalTab::VoraxCraft, "◆ 渴血裝備（全身限1）")
+                                .clicked()
+                            {
+                                self.edit_gear_kind = GearKind::Vorax;
+                                if let Some((limb, _)) = slot.vorax_limb_info() {
+                                    if self.edit_gear_name.starts_with("新") || self.edit_gear_name.is_empty() {
+                                        self.edit_gear_name = limb.to_string();
+                                    }
+                                    self.edit_gear_base_type = limb.to_string();
+                                }
+                            }
+                        }
                         ui.selectable_value(&mut self.gear_modal_tab, GearModalTab::OcrAndText, "📷 截圖 OCR / 文字");
                     });
                     ui.separator();
@@ -3540,7 +3717,11 @@ impl TliDesktopApp {
                         .max_height((max_modal_h - 150.0).max(260.0))
                         .show(ui, |ui| match self.gear_modal_tab {
                             GearModalTab::QuickPick => {
-                                ui.weak("點擊任一傳奇裝備卡片直接套用至槽位：");
+                                ui.weak(if slot == GearSlot::WeaponMain {
+                                    "點擊任一傳奇裝備直接套用（標記【雙手】之武器裝備後將自動鎖定副手槽位）："
+                                } else {
+                                    "點擊任一傳奇裝備卡片直接套用至槽位："
+                                });
                                 ui.add_space(6.0);
                                 let presets: Vec<_> =
                                     GEAR_PRESETS.iter().filter(|p| p.slot == slot).collect();
@@ -3549,7 +3730,7 @@ impl TliDesktopApp {
                                     .show(ui, |ui| {
                                         for (i, preset) in presets.iter().enumerate() {
                                             let (rect, r) = ui.allocate_exact_size(
-                                                egui::vec2(265.0, 88.0),
+                                                egui::vec2(265.0, 92.0),
                                                 egui::Sense::click(),
                                             );
                                             let hovered = r.hovered();
@@ -3564,19 +3745,24 @@ impl TliDesktopApp {
                                             );
                                             let p_rect = egui::Rect::from_min_size(
                                                 egui::pos2(rect.left() + 8.0, rect.top() + 8.0),
-                                                egui::vec2(54.0, 72.0),
+                                                egui::vec2(54.0, 74.0),
                                             );
                                             if let Some(tex) =
                                                 self.icon_cache.get_or_request(ctx, preset.icon_url)
                                             {
                                                 paint_image_contain(ui, tex, p_rect, 4.0);
                                             }
+                                            let hand_prefix = if slot == GearSlot::WeaponMain {
+                                                if preset.is_two_handed { "[雙手] " } else { "[單手] " }
+                                            } else {
+                                                ""
+                                            };
                                             ui.painter().text(
                                                 egui::pos2(p_rect.right() + 10.0, rect.top() + 18.0),
                                                 egui::Align2::LEFT_CENTER,
-                                                preset.name,
-                                                egui::FontId::proportional(13.0),
-                                                RARITY_LEGENDARY,
+                                                format!("{}{}", hand_prefix, preset.name),
+                                                egui::FontId::proportional(12.5),
+                                                if preset.is_two_handed { EMBER_ORANGE } else { RARITY_LEGENDARY },
                                             );
                                             for (li, aff) in preset.default_affixes.iter().take(3).enumerate() {
                                                 ui.painter().text(
@@ -3601,14 +3787,26 @@ impl TliDesktopApp {
                                                     name: preset.name.to_string(),
                                                     slot,
                                                     icon_url: preset.icon_url.to_string(),
+                                                    kind: GearKind::Legendary,
+                                                    is_two_handed: preset.is_two_handed,
+                                                    base_type: preset.base_type.to_string(),
                                                     affixes,
                                                 };
                                                 self.sandbox_bd.equipped.insert(slot, item);
-                                                self.status_message = format!(
-                                                    "已裝備 [{}]：{}",
-                                                    slot.label_zh(),
-                                                    preset.name
-                                                );
+                                                if preset.is_two_handed {
+                                                    self.sandbox_bd.equipped.remove(&GearSlot::WeaponOff);
+                                                    self.status_message = format!(
+                                                        "已裝備雙手傳奇 [{}]：{}（副手槽位已自動鎖定）",
+                                                        slot.label_zh(),
+                                                        preset.name
+                                                    );
+                                                } else {
+                                                    self.status_message = format!(
+                                                        "已裝備傳奇 [{}]：{}",
+                                                        slot.label_zh(),
+                                                        preset.name
+                                                    );
+                                                }
                                                 close = true;
                                             }
                                             if (i + 1) % 3 == 0 {
@@ -3618,6 +3816,62 @@ impl TliDesktopApp {
                                     });
                             }
                             GearModalTab::CraftAffixes => {
+                                self.edit_gear_kind = GearKind::Crafted;
+                                // Main-hand weapon base selector (1H vs 2H!)
+                                if slot == GearSlot::WeaponMain {
+                                    egui::Frame::none()
+                                        .fill(BG_INNER_CARD)
+                                        .stroke(egui::Stroke::new(1.0_f32, BRONZE_DARK))
+                                        .rounding(egui::Rounding::same(6.0))
+                                        .inner_margin(egui::Margin::same(8.0))
+                                        .show(ui, |ui| {
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.strong("武器基底類型:");
+                                                egui::ComboBox::from_id_salt("craft_weapon_base_combo")
+                                                    .selected_text(format!(
+                                                        "{} ({})",
+                                                        if self.edit_gear_base_type.is_empty() {
+                                                            "單手劍"
+                                                        } else {
+                                                            self.edit_gear_base_type.as_str()
+                                                        },
+                                                        if self.edit_gear_two_handed { "雙手" } else { "單手" }
+                                                    ))
+                                                    .show_ui(ui, |ui| {
+                                                        for (bname, is_2h) in WEAPON_BASE_TYPES {
+                                                            let lbl = format!(
+                                                                "{} ({})",
+                                                                bname,
+                                                                if *is_2h { "雙手 · 鎖副手" } else { "單手" }
+                                                            );
+                                                            if ui
+                                                                .selectable_label(
+                                                                    self.edit_gear_base_type == *bname,
+                                                                    lbl,
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                self.edit_gear_base_type = (*bname).to_string();
+                                                                self.edit_gear_two_handed = *is_2h;
+                                                                if self.edit_gear_name.starts_with("新") {
+                                                                    self.edit_gear_name = format!("自製{}", bname);
+                                                                }
+                                                            }
+                                                        }
+                                                    });
+                                                if self.edit_gear_two_handed {
+                                                    ui.colored_label(
+                                                        EMBER_ORANGE,
+                                                        "⚠ 已選雙手武器基底：裝上後副手槽位將鎖定禁止輸入",
+                                                    );
+                                                } else {
+                                                    ui.colored_label(GREEN_UP, "● 單手武器：可搭配副手盾牌/法器");
+                                                }
+                                            });
+                                        });
+                                    ui.add_space(6.0);
+                                }
+
                                 ui.horizontal_wrapped(|ui| {
                                     for cat in AFFIX_CATEGORIES {
                                         ui.selectable_value(
@@ -3684,7 +3938,7 @@ impl TliDesktopApp {
                                     });
                                 }
                                 ui.separator();
-                                ui.strong(format!("目前裝備詞綴（{} 條）：", self.edit_gear_preview.len()));
+                                ui.strong(format!("目前自製裝備詞綴（{} 條）：", self.edit_gear_preview.len()));
                                 let mut remove_line: Option<usize> = None;
                                 for (idx, affix) in self.edit_gear_preview.iter_mut().enumerate() {
                                     ui.horizontal(|ui| {
@@ -3700,6 +3954,125 @@ impl TliDesktopApp {
                                     });
                                 }
                                 if let Some(idx) = remove_line {
+                                    self.edit_gear_preview.remove(idx);
+                                    self.edit_gear_text = self
+                                        .edit_gear_preview
+                                        .iter()
+                                        .map(|a| a.raw_text.as_str())
+                                        .collect::<Vec<_>>()
+                                        .join("\n");
+                                }
+                            }
+                            GearModalTab::VoraxCraft => {
+                                self.edit_gear_kind = GearKind::Vorax;
+                                let (limb_name, limb_desc) = slot
+                                    .vorax_limb_info()
+                                    .unwrap_or(("渴血肢體", "非武器部位渴血裝備"));
+                                let vorax_red = egui::Color32::from_rgb(228, 48, 76);
+
+                                egui::Frame::none()
+                                    .fill(egui::Color32::from_rgb(36, 16, 22))
+                                    .stroke(egui::Stroke::new(1.3_f32, vorax_red))
+                                    .rounding(egui::Rounding::same(6.0))
+                                    .inner_margin(egui::Margin::same(8.0))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.colored_label(
+                                            vorax_red,
+                                            egui::RichText::new(format!("◆ {}（{}）", limb_name, limb_desc))
+                                                .strong(),
+                                        );
+                                        ui.weak("規則：除武器外之 8 部位皆可縫合渴血肢體，但全身最多同時穿戴 1 件渴血裝備。");
+                                        if let Some(other) = vorax_conflict_slot {
+                                            ui.add_space(4.0);
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.colored_label(
+                                                    EMBER_GOLD,
+                                                    format!(
+                                                        "⚠ 全身已於 [{}] 裝備渴血裝備（上限 1 件）！",
+                                                        other.label_zh()
+                                                    ),
+                                                );
+                                                if ui
+                                                    .button(format!("🔄 卸下 [{}] 渴血並改裝於此", other.label_zh()))
+                                                    .clicked()
+                                                {
+                                                    self.sandbox_bd.equipped.remove(&other);
+                                                    let item = EquipmentItem {
+                                                        id: format!("item_{:?}", slot),
+                                                        name: if self.edit_gear_name.is_empty() {
+                                                            limb_name.to_string()
+                                                        } else {
+                                                            self.edit_gear_name.clone()
+                                                        },
+                                                        slot,
+                                                        icon_url: self.edit_gear_icon_url.clone(),
+                                                        kind: GearKind::Vorax,
+                                                        is_two_handed: false,
+                                                        base_type: limb_name.to_string(),
+                                                        affixes: self.edit_gear_preview.clone(),
+                                                    };
+                                                    self.sandbox_bd.equipped.insert(slot, item);
+                                                    self.status_message = format!(
+                                                        "已卸下 [{}] 並將渴血裝備改裝至 [{}]！",
+                                                        other.label_zh(),
+                                                        slot.label_zh()
+                                                    );
+                                                    close = true;
+                                                }
+                                            });
+                                        }
+                                    });
+
+                                ui.add_space(6.0);
+                                ui.strong("快捷縫合渴血器官詞綴（點擊直接加入）：");
+                                ui.add_space(4.0);
+                                egui::Grid::new("vorax_affix_quick_grid")
+                                    .spacing([8.0, 6.0])
+                                    .show(ui, |ui| {
+                                        for (i, (tier, lbl, mod_txt)) in
+                                            VORAX_AFFIX_TEMPLATES.iter().enumerate()
+                                        {
+                                            let t_col = match *tier {
+                                                "傳奇核心" => RARITY_LEGENDARY,
+                                                "畸化侵蝕" => RARITY_PRECIOUS,
+                                                _ => vorax_red,
+                                            };
+                                            let btn = egui::Button::new(
+                                                egui::RichText::new(format!("[{}] {}", tier, lbl))
+                                                    .size(11.0)
+                                                    .color(TEXT_LIGHT),
+                                            )
+                                            .fill(BG_INNER_CARD)
+                                            .stroke(egui::Stroke::new(1.0_f32, t_col.gamma_multiply(0.75)))
+                                            .min_size(egui::vec2(260.0, 26.0));
+                                            if ui.add(btn).clicked() {
+                                                if !self.edit_gear_text.is_empty() {
+                                                    self.edit_gear_text.push('\n');
+                                                }
+                                                self.edit_gear_text.push_str(mod_txt);
+                                                self.edit_gear_preview =
+                                                    parse_affix_block(&self.edit_gear_text, 0.95, 0.85);
+                                            }
+                                            if (i + 1) % 3 == 0 {
+                                                ui.end_row();
+                                            }
+                                        }
+                                    });
+
+                                ui.separator();
+                                ui.strong(format!("目前渴血縫合詞綴（{} 條）：", self.edit_gear_preview.len()));
+                                let mut remove_v: Option<usize> = None;
+                                for (idx, affix) in self.edit_gear_preview.iter().enumerate() {
+                                    ui.horizontal(|ui| {
+                                        ui.colored_label(vorax_red, "[渴血]");
+                                        ui.label(format!("{} → {}", affix.raw_text, affix.bucket.label_zh()));
+                                        if ui.small_button("✖").clicked() {
+                                            remove_v = Some(idx);
+                                        }
+                                    });
+                                }
+                                if let Some(idx) = remove_v {
                                     self.edit_gear_preview.remove(idx);
                                     self.edit_gear_text = self
                                         .edit_gear_preview
@@ -3810,43 +4183,30 @@ impl TliDesktopApp {
             });
     }
 
-    /// 獨立分頁 2：契靈 & 天命
+    /// 獨立分頁 2：契靈 & 天命（滿版三扇區星盤，與遊戲內契約介面一致）
     fn ui_pact_fate_page(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical()
-            .id_salt("pact_fate_dedicated_page_scroll")
+        let avail_w = (ui.available_width() - 4.0).max(760.0);
+        let avail_h = (ui.available_height() - 4.0).max(520.0);
+
+        egui::Frame::none()
+            .fill(BG_PANEL_DARK)
+            .stroke(egui::Stroke::new(1.2_f32, STEEL_BORDER))
+            .rounding(egui::Rounding::same(8.0))
+            .inner_margin(egui::Margin::same(8.0))
             .show(ui, |ui| {
-                beveled_panel(ui, STEEL_BORDER, STEEL_DARK, |ui| {
-                    ui.colored_label(
-                        ARCANE_CYAN,
-                        egui::RichText::new("🐾 契靈 & 天命（3 契靈槽位）")
-                            .size(16.0)
-                            .strong(),
-                    );
-                    ui.colored_label(
-                        TEXT_MUTED,
-                        "獨立管理契靈與天命詞條（一行一條，即時匯入 8 大乘區 DPS 計算引擎）。",
-                    );
-                    ui.add_space(10.0);
-                    ui.columns(3, |cols| {
-                        for (idx, pact) in self.sandbox_bd.pactspirits.iter_mut().enumerate() {
-                            if let Some(col) = cols.get_mut(idx) {
-                                col.group(|ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.checkbox(&mut pact.enabled, "");
-                                        ui.text_edit_singleline(&mut pact.name);
-                                    });
-                                    ui.add_space(4.0);
-                                    ui.add(
-                                        egui::TextEdit::multiline(&mut pact.raw_text)
-                                            .desired_rows(6)
-                                            .desired_width(f32::INFINITY)
-                                            .hint_text("輸入契靈或天命詞條，例如：\n額外 +12% 傷害\n+30% 暴擊傷害"),
-                                    );
-                                });
-                            }
-                        }
-                    });
-                });
+                let inner_w = (avail_w - 18.0).max(740.0);
+                let inner_h = (avail_h - 18.0).max(500.0);
+                ui.set_min_width(inner_w);
+                ui.set_max_width(inner_w);
+                ui.set_min_height(inner_h);
+                if show_pact_board_editor(
+                    ui,
+                    &mut self.sandbox_bd.pact_board,
+                    &mut self.pact_ui,
+                    &mut self.icon_cache,
+                ) {
+                    self.status_message = "已更新契約天命盤（點擊「計算面板傷害」更新 DPS）".into();
+                }
             });
     }
 

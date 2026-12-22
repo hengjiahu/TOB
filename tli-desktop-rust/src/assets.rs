@@ -82,10 +82,53 @@ pub struct SupportPreset {
 pub struct GearPreset {
     pub name: &'static str,
     pub slot: GearSlot,
+    #[allow(dead_code)]
     pub rarity_label: &'static str,
+    pub is_two_handed: bool,
+    pub base_type: &'static str,
     pub icon_url: &'static str,
     pub default_affixes: &'static [&'static str],
 }
+
+/// 武器基底分類（名稱, 是否為雙手武器）
+pub const WEAPON_BASE_TYPES: &[(&str, bool)] = &[
+    ("單手劍", false),
+    ("法杖", false),
+    ("單手錘", false),
+    ("單手斧", false),
+    ("爪", false),
+    ("匕首", false),
+    ("手槍", false),
+    ("靈杖", false),
+    ("單手權杖", false),
+    ("雙手劍", true),
+    ("雙手斧", true),
+    ("雙手錘", true),
+    ("弓", true),
+    ("弩", true),
+    ("火槍", true),
+    ("火砲", true),
+    ("錫杖", true),
+    ("長杖", true),
+];
+
+/// 渴血裝備（Vorax Limb）專屬縫合詞綴範本（階級, 名稱, 詞綴）
+pub const VORAX_AFFIX_TEMPLATES: &[(&str, &str, &str)] = &[
+    ("至臻器官", "額外 +18% 元素傷害", "額外 +18% 元素傷害"),
+    ("至臻器官", "額外 +16% 傷害", "額外 +16% 傷害"),
+    ("至臻器官", "敵人承受 +14% 傷害", "敵人承受 +14% 傷害"),
+    ("至臻器官", "+20% 元素抗性穿透", "+20% 元素抗性穿透"),
+    ("至臻器官", "+16% 雙倍傷害機率", "+16% 雙倍傷害機率"),
+    ("至臻器官", "額外 +14% 攻擊與施法速度", "額外 +14% 攻擊與施法速度"),
+    ("至臻器官", "+70% 暴擊傷害", "+70% 暴擊傷害"),
+    ("至臻器官", "+100% 暴擊值", "+100% 暴擊值"),
+    ("傳奇核心", "核心器官：額外 +24% 傷害", "額外 +24% 傷害"),
+    ("傳奇核心", "核心器官：敵人承受 +18% 傷害", "敵人承受 +18% 傷害"),
+    ("傳奇核心", "核心器官：+22% 雙倍傷害機率", "+22% 雙倍傷害機率"),
+    ("傳奇核心", "核心器官：附加 45 - 90 點元素傷害", "附加 45 - 90 點元素傷害"),
+    ("畸化侵蝕", "畸化進階：額外 +10% 傷害", "額外 +10% 傷害"),
+    ("畸化侵蝕", "畸化進階：+12% 元素抗性穿透", "+12% 元素抗性穿透"),
+];
 
 #[derive(Debug, Clone)]
 pub struct MemoryPreset {
@@ -245,47 +288,53 @@ pub const SUPPORT_PRESETS: &[SupportPreset] = &[
 
 pub const GEAR_PRESETS: &[GearPreset] = &[
     // 主手武器 (5)
-    GearPreset { name: "臨別索求 (單手劍)", slot: GearSlot::WeaponMain, rarity_label: "傳奇", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Weapon_1HSword_Epic_001_112.webp", default_affixes: &["附加 45 - 85 點火焰傷害", "+75% 火焰傷害", "額外 +18% 火焰傷害", "+45% 暴擊傷害"] },
-    GearPreset { name: "終夜狂宴 (單手斧)", slot: GearSlot::WeaponMain, rarity_label: "傳奇", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Weapon_1HAxe_Epic_101_112.webp", default_affixes: &["附加 55 - 105 點物理傷害", "+90% 攻擊傷害", "+20% 攻擊速度", "+60% 暴擊值"] },
-    GearPreset { name: "鋼鐵凝滯 (單手錘)", slot: GearSlot::WeaponMain, rarity_label: "傳奇", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Weapon_1HMace_Epic_001_112.webp", default_affixes: &["附加 40 - 80 點閃電傷害", "+80% 元素傷害", "+18% 施法速度", "+15% 雙倍傷害機率"] },
-    GearPreset { name: "阿米尼烏斯斷頭台 (雙手斧)", slot: GearSlot::WeaponMain, rarity_label: "傳奇", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Weapon_2HAxe_Epic_101_112.webp", default_affixes: &["附加 80 - 150 點物理傷害", "額外 +25% 傷害", "+50% 暴擊傷害"] },
-    GearPreset { name: "無盡黃昏之弓 (弓)", slot: GearSlot::WeaponMain, rarity_label: "傳奇", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Weapon_Bow_Epic_001_112.webp", default_affixes: &["附加 50 - 95 點冰冷傷害", "+85% 元素傷害", "+22% 攻擊速度", "+15% 雙倍傷害機率"] },
+    GearPreset { name: "臨別索求 (單手劍)", slot: GearSlot::WeaponMain, rarity_label: "傳奇", is_two_handed: false, base_type: "單手劍", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Weapon_1HSword_Epic_001_112.webp", default_affixes: &["附加 45 - 85 點火焰傷害", "+75% 火焰傷害", "額外 +18% 火焰傷害", "+45% 暴擊傷害"] },
+    GearPreset { name: "終夜狂宴 (單手斧)", slot: GearSlot::WeaponMain, rarity_label: "傳奇", is_two_handed: false, base_type: "單手斧", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Weapon_1HAxe_Epic_101_112.webp", default_affixes: &["附加 55 - 105 點物理傷害", "+90% 攻擊傷害", "+20% 攻擊速度", "+60% 暴擊值"] },
+    // 主手武器（單手 4 + 雙手 5，雙手裝備後自動鎖定副手！）
+    GearPreset { name: "碎星之刃 (單手劍)", slot: GearSlot::WeaponMain, rarity_label: "傳奇", is_two_handed: false, base_type: "單手劍", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Weapon_1HSword_Epic_001_112.webp", default_affixes: &["附加 35 - 70 點物理傷害", "+70% 攻擊傷害", "+18% 攻擊速度", "+45% 暴擊傷害"] },
+    GearPreset { name: "虛空秘紋法杖 (單手法杖)", slot: GearSlot::WeaponMain, rarity_label: "傳奇", is_two_handed: false, base_type: "法杖", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Weapon_Wand_Epic_001_112.webp", default_affixes: &["附加 35 - 75 點火焰傷害", "+80% 法術傷害", "+20% 施法速度", "+14% 元素抗性穿透"] },
+    GearPreset { name: "鋼鐵凝滯 (單手錘)", slot: GearSlot::WeaponMain, rarity_label: "傳奇", is_two_handed: false, base_type: "單手錘", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Weapon_1HMace_Epic_001_112.webp", default_affixes: &["附加 40 - 80 點閃電傷害", "+80% 元素傷害", "+18% 施法速度", "+15% 雙倍傷害機率"] },
+    GearPreset { name: "交錯者 (雙手劍)", slot: GearSlot::WeaponMain, rarity_label: "傳奇", is_two_handed: true, base_type: "雙手劍", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Weapon_2HSword_Epic_001_112.webp", default_affixes: &["附加 90 - 170 點物理傷害", "額外 +28% 傷害", "+22% 攻擊速度", "+60% 暴擊傷害"] },
+    GearPreset { name: "亡鳥的逆羽 (雙手劍)", slot: GearSlot::WeaponMain, rarity_label: "傳奇", is_two_handed: true, base_type: "雙手劍", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Weapon_2HSword_Epic_101_112.webp", default_affixes: &["附加 75 - 145 點火焰傷害", "額外 +32% 火焰傷害", "+20% 火焰抗性穿透"] },
+    GearPreset { name: "阿米尼烏斯斷頭台 (雙手斧)", slot: GearSlot::WeaponMain, rarity_label: "傳奇", is_two_handed: true, base_type: "雙手斧", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Weapon_2HAxe_Epic_101_112.webp", default_affixes: &["附加 80 - 150 點物理傷害", "額外 +25% 傷害", "+50% 暴擊傷害"] },
+    GearPreset { name: "無盡黃昏之弓 (雙手弓)", slot: GearSlot::WeaponMain, rarity_label: "傳奇", is_two_handed: true, base_type: "弓", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Weapon_Bow_Epic_001_112.webp", default_affixes: &["附加 50 - 95 點冰冷傷害", "+85% 元素傷害", "+22% 攻擊速度", "+15% 雙倍傷害機率"] },
+    GearPreset { name: "智者遠見 (雙手錫杖)", slot: GearSlot::WeaponMain, rarity_label: "傳奇", is_two_handed: true, base_type: "錫杖", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Weapon_Staff_Epic_001_112.webp", default_affixes: &["附加 65 - 125 點閃電傷害", "額外 +30% 法術傷害", "+24% 施法速度", "+18% 元素抗性穿透"] },
     // 副手 (3)
-    GearPreset { name: "奧術秘能之盾", slot: GearSlot::WeaponOff, rarity_label: "傳奇", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Weapon_Shield_Epic_103_112.webp", default_affixes: &["+55% 法術傷害", "+65% 暴擊值", "額外 +12% 傷害"] },
-    GearPreset { name: "電能增幅器", slot: GearSlot::WeaponOff, rarity_label: "傳奇", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Weapon_Shield_Epic_105_112.webp", default_affixes: &["附加 25 - 60 點閃電傷害", "+15% 元素抗性穿透", "+35% 暴擊傷害"] },
-    GearPreset { name: "怯懦者的反擊", slot: GearSlot::WeaponOff, rarity_label: "傳奇", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Weapon_Shield_Epic_001_112.webp", default_affixes: &["+50% 攻擊傷害", "敵人承受 +10% 傷害", "+40% 暴擊傷害"] },
+    GearPreset { name: "奧術秘能之盾", slot: GearSlot::WeaponOff, rarity_label: "傳奇", is_two_handed: false, base_type: "盾牌", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Weapon_Shield_Epic_103_112.webp", default_affixes: &["+55% 法術傷害", "+65% 暴擊值", "額外 +12% 傷害"] },
+    GearPreset { name: "電能增幅器", slot: GearSlot::WeaponOff, rarity_label: "傳奇", is_two_handed: false, base_type: "盾牌", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Weapon_Shield_Epic_105_112.webp", default_affixes: &["附加 25 - 60 點閃電傷害", "+15% 元素抗性穿透", "+35% 暴擊傷害"] },
+    GearPreset { name: "怯懦者的反擊", slot: GearSlot::WeaponOff, rarity_label: "傳奇", is_two_handed: false, base_type: "盾牌", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Weapon_Shield_Epic_001_112.webp", default_affixes: &["+50% 攻擊傷害", "敵人承受 +10% 傷害", "+40% 暴擊傷害"] },
     // 頭部 (3)
-    GearPreset { name: "混沌遺言", slot: GearSlot::Helm, rarity_label: "傳奇", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Helmet_Epic_403_112.webp", default_affixes: &["+45% 元素傷害", "敵人承受 +12% 傷害", "+40% 暴擊傷害"] },
-    GearPreset { name: "敞開心扉", slot: GearSlot::Helm, rarity_label: "傳奇", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Helmet_Epic_405_112.webp", default_affixes: &["+75% 暴擊值", "+35% 暴擊傷害", "+12% 攻擊與施法速度"] },
-    GearPreset { name: "邪龍頭冠", slot: GearSlot::Helm, rarity_label: "傳奇", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Helmet_Epic_201_112.webp", default_affixes: &["額外 +14% 傷害", "+12% 元素抗性穿透"] },
+    GearPreset { name: "混沌遺言", slot: GearSlot::Helm, rarity_label: "傳奇", is_two_handed: false, base_type: "頭部", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Helmet_Epic_403_112.webp", default_affixes: &["+45% 元素傷害", "敵人承受 +12% 傷害", "+40% 暴擊傷害"] },
+    GearPreset { name: "敞開心扉", slot: GearSlot::Helm, rarity_label: "傳奇", is_two_handed: false, base_type: "頭部", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Helmet_Epic_405_112.webp", default_affixes: &["+75% 暴擊值", "+35% 暴擊傷害", "+12% 攻擊與施法速度"] },
+    GearPreset { name: "邪龍頭冠", slot: GearSlot::Helm, rarity_label: "傳奇", is_two_handed: false, base_type: "頭部", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Helmet_Epic_201_112.webp", default_affixes: &["額外 +14% 傷害", "+12% 元素抗性穿透"] },
     // 胸甲 (3)
-    GearPreset { name: "瓦拉岡悲風", slot: GearSlot::Chest, rarity_label: "傳奇", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Armor_Epic_445_112.webp", default_affixes: &["+60% 元素傷害", "額外 +15% 傷害", "+10% 雙倍傷害機率"] },
-    GearPreset { name: "捨本之痛", slot: GearSlot::Chest, rarity_label: "傳奇", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Armor_Epic_444_112.webp", default_affixes: &["額外 +20% 傷害", "+45% 暴擊傷害"] },
-    GearPreset { name: "龍息護甲", slot: GearSlot::Chest, rarity_label: "傳奇", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Armor_Epic_404_112.webp", default_affixes: &["+55% 火焰傷害", "+15% 火焰抗性穿透", "+12% 攻擊與施法速度"] },
+    GearPreset { name: "瓦拉岡悲風", slot: GearSlot::Chest, rarity_label: "傳奇", is_two_handed: false, base_type: "胸甲", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Armor_Epic_445_112.webp", default_affixes: &["+60% 元素傷害", "額外 +15% 傷害", "+10% 雙倍傷害機率"] },
+    GearPreset { name: "捨本之痛", slot: GearSlot::Chest, rarity_label: "傳奇", is_two_handed: false, base_type: "胸甲", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Armor_Epic_444_112.webp", default_affixes: &["額外 +20% 傷害", "+45% 暴擊傷害"] },
+    GearPreset { name: "龍息護甲", slot: GearSlot::Chest, rarity_label: "傳奇", is_two_handed: false, base_type: "胸甲", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Armor_Epic_404_112.webp", default_affixes: &["+55% 火焰傷害", "+15% 火焰抗性穿透", "+12% 攻擊與施法速度"] },
     // 手套 (3)
-    GearPreset { name: "斷海", slot: GearSlot::Gloves, rarity_label: "傳奇", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Gloves_Epic_417_112.webp", default_affixes: &["+20% 攻擊與施法速度", "附加 15 - 35 點閃電傷害", "+40% 暴擊傷害"] },
-    GearPreset { name: "孤誓之握", slot: GearSlot::Gloves, rarity_label: "傳奇", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Gloves_Epic_425_112.webp", default_affixes: &["額外 +12% 傷害", "+55% 暴擊值"] },
-    GearPreset { name: "暴君的凶焰", slot: GearSlot::Gloves, rarity_label: "傳奇", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Gloves_Epic_426_112.webp", default_affixes: &["附加 20 - 40 點火焰傷害", "+12% 火焰抗性穿透", "+50% 暴擊值"] },
+    GearPreset { name: "斷海", slot: GearSlot::Gloves, rarity_label: "傳奇", is_two_handed: false, base_type: "手套", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Gloves_Epic_417_112.webp", default_affixes: &["+20% 攻擊與施法速度", "附加 15 - 35 點閃電傷害", "+40% 暴擊傷害"] },
+    GearPreset { name: "孤誓之握", slot: GearSlot::Gloves, rarity_label: "傳奇", is_two_handed: false, base_type: "手套", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Gloves_Epic_425_112.webp", default_affixes: &["額外 +12% 傷害", "+55% 暴擊值"] },
+    GearPreset { name: "暴君的凶焰", slot: GearSlot::Gloves, rarity_label: "傳奇", is_two_handed: false, base_type: "手套", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Gloves_Epic_426_112.webp", default_affixes: &["附加 20 - 40 點火焰傷害", "+12% 火焰抗性穿透", "+50% 暴擊值"] },
     // 鞋子 (3)
-    GearPreset { name: "追跡者步履", slot: GearSlot::Boots, rarity_label: "傳奇", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Shoes_Epic_431_112.webp", default_affixes: &["+16% 攻擊與施法速度", "+35% 元素傷害", "+8% 雙倍傷害機率"] },
-    GearPreset { name: "堅定步伐", slot: GearSlot::Boots, rarity_label: "傳奇", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Shoes_Epic_403_112.webp", default_affixes: &["+12% 元素抗性穿透", "+40% 元素傷害", "+25% 暴擊傷害"] },
-    GearPreset { name: "動力作戰脛甲", slot: GearSlot::Boots, rarity_label: "傳奇", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Shoes_Epic_409_112.webp", default_affixes: &["額外 +10% 攻擊與施法速度", "+30% 暴擊傷害"] },
+    GearPreset { name: "追跡者步履", slot: GearSlot::Boots, rarity_label: "傳奇", is_two_handed: false, base_type: "鞋子", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Shoes_Epic_431_112.webp", default_affixes: &["+16% 攻擊與施法速度", "+35% 元素傷害", "+8% 雙倍傷害機率"] },
+    GearPreset { name: "堅定步伐", slot: GearSlot::Boots, rarity_label: "傳奇", is_two_handed: false, base_type: "鞋子", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Shoes_Epic_403_112.webp", default_affixes: &["+12% 元素抗性穿透", "+40% 元素傷害", "+25% 暴擊傷害"] },
+    GearPreset { name: "動力作戰脛甲", slot: GearSlot::Boots, rarity_label: "傳奇", is_two_handed: false, base_type: "鞋子", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Shoes_Epic_409_112.webp", default_affixes: &["額外 +10% 攻擊與施法速度", "+30% 暴擊傷害"] },
     // 腰帶 (3)
-    GearPreset { name: "盤根", slot: GearSlot::Belt, rarity_label: "傳奇", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Belt_Epic_222_112.webp", default_affixes: &["額外 +12% 傷害", "+45% 元素傷害", "+12% 雙倍傷害機率"] },
-    GearPreset { name: "混亂元素腰帶", slot: GearSlot::Belt, rarity_label: "傳奇", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Belt_Epic_406_112.webp", default_affixes: &["+15% 元素抗性穿透", "+50% 元素傷害", "+10% 雙倍傷害機率"] },
-    GearPreset { name: "永燃雷火", slot: GearSlot::Belt, rarity_label: "傳奇", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Belt_Epic_414_112.webp", default_affixes: &["敵人承受 +10% 傷害", "+35% 暴擊傷害", "+10% 攻擊與施法速度"] },
+    GearPreset { name: "盤根", slot: GearSlot::Belt, rarity_label: "傳奇", is_two_handed: false, base_type: "腰帶", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Belt_Epic_222_112.webp", default_affixes: &["額外 +12% 傷害", "+45% 元素傷害", "+12% 雙倍傷害機率"] },
+    GearPreset { name: "混亂元素腰帶", slot: GearSlot::Belt, rarity_label: "傳奇", is_two_handed: false, base_type: "腰帶", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Belt_Epic_406_112.webp", default_affixes: &["+15% 元素抗性穿透", "+50% 元素傷害", "+10% 雙倍傷害機率"] },
+    GearPreset { name: "永燃雷火", slot: GearSlot::Belt, rarity_label: "傳奇", is_two_handed: false, base_type: "腰帶", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Belt_Epic_414_112.webp", default_affixes: &["敵人承受 +10% 傷害", "+35% 暴擊傷害", "+10% 攻擊與施法速度"] },
     // 項鍊 (3)
-    GearPreset { name: "逆反", slot: GearSlot::Necklace, rarity_label: "傳奇", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Amulet_Epic_331_112.webp", default_affixes: &["額外 +15% 元素傷害", "+55% 暴擊傷害", "+15% 元素抗性穿透"] },
-    GearPreset { name: "旋流之心", slot: GearSlot::Necklace, rarity_label: "傳奇", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Amulet_Epic_402_112.webp", default_affixes: &["+18% 攻擊與施法速度", "敵人承受 +12% 傷害", "+60% 暴擊值"] },
-    GearPreset { name: "瑪格努斯的心火", slot: GearSlot::Necklace, rarity_label: "傳奇", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Amulet_Epic_406_112.webp", default_affixes: &["附加 25 - 50 點火焰傷害", "額外 +14% 火焰傷害", "+45% 暴擊傷害"] },
+    GearPreset { name: "逆反", slot: GearSlot::Necklace, rarity_label: "傳奇", is_two_handed: false, base_type: "項鍊", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Amulet_Epic_331_112.webp", default_affixes: &["額外 +15% 元素傷害", "+55% 暴擊傷害", "+15% 元素抗性穿透"] },
+    GearPreset { name: "旋流之心", slot: GearSlot::Necklace, rarity_label: "傳奇", is_two_handed: false, base_type: "項鍊", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Amulet_Epic_402_112.webp", default_affixes: &["+18% 攻擊與施法速度", "敵人承受 +12% 傷害", "+60% 暴擊值"] },
+    GearPreset { name: "瑪格努斯的心火", slot: GearSlot::Necklace, rarity_label: "傳奇", is_two_handed: false, base_type: "項鍊", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Amulet_Epic_406_112.webp", default_affixes: &["附加 25 - 50 點火焰傷害", "額外 +14% 火焰傷害", "+45% 暴擊傷害"] },
     // 左戒指 (3)
-    GearPreset { name: "狂怒之心", slot: GearSlot::RingLeft, rarity_label: "傳奇", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Ring_Epic_222_112.webp", default_affixes: &["附加 18 - 36 點火焰傷害", "+45% 火焰傷害", "+30% 暴擊傷害"] },
-    GearPreset { name: "號令指環", slot: GearSlot::RingLeft, rarity_label: "傳奇", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Ring_Epic_407_112.webp", default_affixes: &["+14% 施法速度", "+40% 法術傷害", "+10% 雙倍傷害機率"] },
-    GearPreset { name: "喑腐神智", slot: GearSlot::RingLeft, rarity_label: "傳奇", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Ring_Epic_201_112.webp", default_affixes: &["附加 20 - 40 點腐蝕傷害", "敵人承受 +12% 傷害"] },
+    GearPreset { name: "狂怒之心", slot: GearSlot::RingLeft, rarity_label: "傳奇", is_two_handed: false, base_type: "戒指", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Ring_Epic_222_112.webp", default_affixes: &["附加 18 - 36 點火焰傷害", "+45% 火焰傷害", "+30% 暴擊傷害"] },
+    GearPreset { name: "號令指環", slot: GearSlot::RingLeft, rarity_label: "傳奇", is_two_handed: false, base_type: "戒指", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Ring_Epic_407_112.webp", default_affixes: &["+14% 施法速度", "+40% 法術傷害", "+10% 雙倍傷害機率"] },
+    GearPreset { name: "喑腐神智", slot: GearSlot::RingLeft, rarity_label: "傳奇", is_two_handed: false, base_type: "戒指", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Ring_Epic_201_112.webp", default_affixes: &["附加 20 - 40 點腐蝕傷害", "敵人承受 +12% 傷害"] },
     // 右戒指 (3)
-    GearPreset { name: "躁動冰河", slot: GearSlot::RingRight, rarity_label: "傳奇", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Ring_Epic_408_112.webp", default_affixes: &["附加 18 - 36 點冰冷傷害", "敵人承受 +10% 傷害", "+50% 暴擊值"] },
-    GearPreset { name: "狂怒之心 (右戒)", slot: GearSlot::RingRight, rarity_label: "傳奇", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Ring_Epic_222_112.webp", default_affixes: &["附加 20 - 40 點物理傷害", "+15% 攻擊速度", "+35% 暴擊傷害"] },
-    GearPreset { name: "號令指環 (右戒)", slot: GearSlot::RingRight, rarity_label: "傳奇", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Ring_Epic_407_112.webp", default_affixes: &["額外 +10% 傷害", "+40% 暴擊傷害"] },
+    GearPreset { name: "躁動冰河", slot: GearSlot::RingRight, rarity_label: "傳奇", is_two_handed: false, base_type: "戒指", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Ring_Epic_408_112.webp", default_affixes: &["附加 18 - 36 點冰冷傷害", "敵人承受 +10% 傷害", "+50% 暴擊值"] },
+    GearPreset { name: "狂怒之心 (右戒)", slot: GearSlot::RingRight, rarity_label: "傳奇", is_two_handed: false, base_type: "戒指", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Ring_Epic_222_112.webp", default_affixes: &["附加 20 - 40 點物理傷害", "+15% 攻擊速度", "+35% 暴擊傷害"] },
+    GearPreset { name: "號令指環 (右戒)", slot: GearSlot::RingRight, rarity_label: "傳奇", is_two_handed: false, base_type: "戒指", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Ring_Epic_407_112.webp", default_affixes: &["額外 +10% 傷害", "+40% 暴擊傷害"] },
 ];
 
 #[derive(Debug, Clone)]

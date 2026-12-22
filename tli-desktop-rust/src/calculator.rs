@@ -1,5 +1,6 @@
-use crate::models::{BuildContext, DamageBucket, ParsedAffix, VerificationStatus};
+use crate::models::{BuildContext, DamageBucket, GearKind, GearSlot, ParsedAffix, VerificationStatus};
 use crate::ocr::parse_affix_block;
+use crate::pacts::evaluate_pact_board;
 use crate::slates::evaluate_slate_board;
 use crate::tlidb_traits::find_hero_trait_spec;
 use serde::{Deserialize, Serialize};
@@ -280,10 +281,37 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
             .push(format!("[主技能] {} 數值尚未驗證", ctx.main_skill.name));
     }
 
-    // 1. Equipped items
+    // 1. Equipped items (strictly enforcing 2H locks Off-Hand & global max 1 Vorax gear!)
+    let offhand_locked = ctx.is_offhand_locked();
+    let mut vorax_count = 0usize;
     for (slot, item) in &ctx.equipped {
+        if *slot == GearSlot::WeaponOff && offhand_locked {
+            agg.unverified_notes
+                .push("[副手武器] 主手已裝備雙手武器，副手詞綴已自動鎖定不計入".to_string());
+            continue;
+        }
+        if item.kind == GearKind::Vorax {
+            if slot.is_weapon() {
+                agg.unverified_notes
+                    .push(format!("[{}] 武器部位不可裝備渴血裝備，未計入", slot.label_zh()));
+                continue;
+            }
+            vorax_count += 1;
+            if vorax_count > 1 {
+                agg.unverified_notes.push(format!(
+                    "[{}] 全身最多僅能裝備 1 件渴血裝備，超出部分未計入",
+                    slot.label_zh()
+                ));
+                continue;
+            }
+        }
+        let src_tag = if item.kind == GearKind::Vorax {
+            format!("{}·渴血", slot.label_zh())
+        } else {
+            slot.label_zh().to_string()
+        };
         for affix in &item.affixes {
-            collect_affix(&mut agg, affix, slot.label_zh(), include_unverified);
+            collect_affix(&mut agg, affix, &src_tag, include_unverified);
         }
     }
 
@@ -350,11 +378,20 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         }
     }
 
-    // 4. Pactspirits
+    // 4. Pactspirits (legacy free-text slots + 91TOB 3-sector PactBoard)
     for pact in &ctx.pactspirits {
         if pact.enabled {
             collect_text_block(&mut agg, &pact.raw_text, &pact.name, include_unverified);
         }
+    }
+    let pact_eval = evaluate_pact_board(&ctx.pact_board);
+    for (src_label, affix) in pact_eval.to_parsed_affixes() {
+        collect_affix(
+            &mut agg,
+            &affix,
+            &format!("契約:{}", src_label),
+            include_unverified,
+        );
     }
 
     // 5. Enabled Conditions
