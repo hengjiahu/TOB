@@ -280,12 +280,33 @@ pub fn default_conditions() -> Vec<ConditionBuff> {
     ]
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SupportCategory {
+    #[default]
+    NormalActive,
+    PassiveOnly,
+    ActivationMedium, // ◆ 觸媒
+    Noble,            // ★ 華貴
+    Sublime,          // ★ 崇高
+}
+
 /// 單顆輔助技能寶石（用於 5 連星盤系統）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SupportGem {
     pub name: String,
     pub icon_url: String,
     pub more_pct: f64,
+    #[serde(default)]
+    pub category: SupportCategory,
+}
+
+fn default_skill_level() -> u32 {
+    20
+}
+
+fn default_is_spell() -> bool {
+    true
 }
 
 /// 主動 / 被動技能與 5 孔輔助連結槽
@@ -294,6 +315,8 @@ pub struct SkillLinkSlot {
     pub is_passive: bool,
     pub name: String,
     pub icon_url: String,
+    #[serde(default = "default_skill_level")]
+    pub level: u32,
     pub supports: [Option<SupportGem>; 5],
     /// For passive/aura skills: optional flat/inc/more contribution when equipped
     #[serde(default)]
@@ -306,6 +329,7 @@ impl SkillLinkSlot {
             is_passive,
             name: String::new(),
             icon_url: String::new(),
+            level: 20,
             supports: [None, None, None, None, None],
             passive_raw_text: String::new(),
         }
@@ -318,21 +342,25 @@ pub fn default_active_skills() -> Vec<SkillLinkSlot> {
             is_passive: false,
             name: "裂變火球".to_string(),
             icon_url: default_skill_icon_url(),
+            level: 20,
             supports: [
                 Some(SupportGem {
                     name: "法術集中".to_string(),
                     icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/Icon_Support_SpellConcentration_128.webp".to_string(),
                     more_pct: 30.0,
+                    category: SupportCategory::NormalActive,
                 }),
                 Some(SupportGem {
                     name: "過載".to_string(),
                     icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_Overload_Icon_128.webp".to_string(),
                     more_pct: 32.0,
+                    category: SupportCategory::NormalActive,
                 }),
                 Some(SupportGem {
                     name: "提高暴擊傷害".to_string(),
                     icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/Icon_Support_IncreasedCriticalDamage_128.webp".to_string(),
                     more_pct: 28.0,
+                    category: SupportCategory::NormalActive,
                 }),
                 None,
                 None,
@@ -352,6 +380,7 @@ pub fn default_passive_skills() -> Vec<SkillLinkSlot> {
             is_passive: true,
             name: "魔力沸騰".to_string(),
             icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/Icon_Skill_BoilingMana_128.webp".to_string(),
+            level: 20,
             supports: [None, None, None, None, None],
             passive_raw_text: "額外 +15% 法術傷害".to_string(),
         },
@@ -359,6 +388,7 @@ pub fn default_passive_skills() -> Vec<SkillLinkSlot> {
             is_passive: true,
             name: "石膚術".to_string(),
             icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/Icon_Skill_StoneSkin_128.webp".to_string(),
+            level: 20,
             supports: [None, None, None, None, None],
             passive_raw_text: String::new(),
         },
@@ -373,6 +403,10 @@ pub struct SkillSetup {
     pub name: String,
     #[serde(default = "default_skill_icon_url")]
     pub icon_url: String,
+    #[serde(default = "default_skill_level")]
+    pub level: u32,
+    #[serde(default = "default_is_spell")]
+    pub is_spell: bool,
     pub base_flat_min: f64,
     pub base_flat_max: f64,
     pub added_damage_effectiveness: f64,
@@ -383,6 +417,45 @@ pub struct SkillSetup {
     #[serde(default = "default_support_names")]
     pub support_names: Vec<String>,
     pub verification_status: VerificationStatus,
+}
+
+impl SkillSetup {
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_skill_level_scaling(
+        &mut self,
+        lv20_flat_min: f64,
+        lv20_flat_max: f64,
+        lv20_eff: f64,
+        base_speed: f64,
+        base_crit_pct: f64,
+        is_spell: bool,
+        level: u32,
+    ) {
+        let clamped = level.clamp(1, 30);
+        self.level = clamped;
+        self.is_spell = is_spell;
+        self.base_speed = base_speed;
+        self.base_crit_chance_pct = base_crit_pct;
+        self.verification_status = VerificationStatus::Verified;
+
+        if clamped == 20 {
+            self.base_flat_min = lv20_flat_min;
+            self.base_flat_max = lv20_flat_max;
+            self.added_damage_effectiveness = lv20_eff;
+        } else if is_spell {
+            let mult = 1.105_f64.powi((clamped as i32) - 20);
+            self.base_flat_min = lv20_flat_min * mult;
+            self.base_flat_max = lv20_flat_max * mult;
+            self.added_damage_effectiveness = lv20_eff;
+        } else {
+            let delta = (clamped as i32) - 20;
+            let flat_mult = 1.06_f64.powi(delta);
+            let eff = (lv20_eff * (1.0 + 0.035 * ((clamped as f64) - 20.0))).max(0.1);
+            self.base_flat_min = lv20_flat_min * flat_mult;
+            self.base_flat_max = lv20_flat_max * flat_mult;
+            self.added_damage_effectiveness = eff;
+        }
+    }
 }
 
 fn default_support_names() -> Vec<String> {
@@ -403,6 +476,8 @@ impl Default for SkillSetup {
         Self {
             name: "裂變火球".to_string(),
             icon_url: default_skill_icon_url(),
+            level: 20,
+            is_spell: true,
             base_flat_min: 80.0,
             base_flat_max: 120.0,
             added_damage_effectiveness: 1.0,
@@ -496,6 +571,8 @@ pub struct BuildContext {
     pub defense: DefenseBaseline,
     pub equipped: BTreeMap<GearSlot, EquipmentItem>,
     pub slates: Vec<SlateNode>,
+    #[serde(default)]
+    pub slate_board: crate::slates::SlateBoard,
     #[serde(default = "default_pactspirits")]
     pub pactspirits: Vec<PactspiritSlot>,
     #[serde(default = "default_conditions")]
@@ -515,6 +592,7 @@ impl BuildContext {
             if !slot0.icon_url.is_empty() {
                 self.main_skill.icon_url = slot0.icon_url.clone();
             }
+            self.main_skill.level = slot0.level.clamp(1, 30);
             self.main_skill.support_more_multipliers_pct.clear();
             self.main_skill.support_names.clear();
             for gem in slot0.supports.iter().flatten() {
@@ -558,6 +636,7 @@ impl Default for BuildContext {
             defense: DefenseBaseline::default(),
             equipped: BTreeMap::new(),
             slates: Vec::new(),
+            slate_board: crate::slates::SlateBoard::default(),
             pactspirits: default_pactspirits(),
             conditions: default_conditions(),
             custom_mods_text: String::new(),

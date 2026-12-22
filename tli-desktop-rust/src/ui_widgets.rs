@@ -1,5 +1,5 @@
 use crate::assets::IconCache;
-use crate::models::SupportGem;
+use crate::models::{SupportCategory, SupportGem};
 use eframe::egui;
 
 // Style C Steampunk-Arcane Gunmetal & Bronze Palette
@@ -164,192 +164,366 @@ pub fn beveled_panel(
     }
 }
 
-/// 繪製 Style C 齒輪六角核心主動技能槽
-pub fn paint_geared_hex_socket(
+/// 繪製統一 Style C 鍛造古銅金標題面板（深槍鐵斜角底板 + 古銅金雙層框 + 四角鉚釘 + 置中雕花標題橫幅）
+pub fn titled_bronze_panel(
     ui: &mut egui::Ui,
-    cache: &mut IconCache,
-    url: &str,
-    label: &str,
-    radius: f32,
-) -> (egui::Response, egui::Pos2) {
-    let size = egui::vec2(radius * 2.55, radius * 2.55);
-    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
-    let center = rect.center();
-    let hovered = response.hovered();
-
-    // 1. Steampunk gear teeth ring (12 teeth)
-    let teeth = 12;
-    let outer_r = radius * 1.18;
-    let inner_r = radius * 1.02;
-    for i in 0..teeth {
-        let a = (i as f32) * std::f32::consts::TAU / (teeth as f32);
-        let p = egui::pos2(center.x + outer_r * a.cos(), center.y + outer_r * a.sin());
-        ui.painter().circle_filled(p, 5.2, BRONZE_BORDER);
-        ui.painter().circle_stroke(p, 5.2, egui::Stroke::new(1.0_f32, BRONZE_DARK));
-    }
-    ui.painter().circle(
-        center,
-        inner_r,
-        egui::Color32::from_rgb(38, 34, 36),
-        egui::Stroke::new(3.0_f32, BRONZE_BORDER),
-    );
-
-    // 2. Glowing Arcane Cyan Hexagon
-    let hex_pts = |r: f32| -> Vec<egui::Pos2> {
-        (0..6)
-            .map(|i| {
-                let angle = std::f32::consts::FRAC_PI_3 * (i as f32) - std::f32::consts::FRAC_PI_2;
-                egui::pos2(center.x + r * angle.cos(), center.y + r * angle.sin())
-            })
-            .collect()
-    };
-
-    ui.painter().add(egui::Shape::convex_polygon(
-        hex_pts(radius * 0.96),
-        ARCANE_CYAN.gamma_multiply(if hovered { 0.32 } else { 0.18 }),
-        egui::Stroke::NONE,
-    ));
-    ui.painter().add(egui::Shape::convex_polygon(
-        hex_pts(radius * 0.88),
-        BG_INNER_CARD,
-        egui::Stroke::new(2.4_f32, ARCANE_CYAN),
-    ));
-
-    // 3. Skill icon inside hexagon
-    let img_rect = egui::Rect::from_center_size(center, egui::vec2(radius * 1.25, radius * 1.25));
-    if let Some(tex) = cache.get_or_request(ui.ctx(), url) {
-        egui::Image::new(tex)
-            .rounding(egui::Rounding::same(8.0))
-            .paint_at(ui, img_rect);
-    } else {
-        ui.painter().text(
-            center,
-            egui::Align2::CENTER_CENTER,
-            label,
-            egui::FontId::proportional(11.5),
-            TEXT_LIGHT,
-        );
-    }
-
-    let right_anchor = egui::pos2(center.x + outer_r + 2.0, center.y);
-    (response, right_anchor)
-}
-
-/// 繪製青藍發光電路導線（連接六角主技能到上3下2共5顆輔助寶石）
-pub fn paint_cyan_circuit_lines(
-    painter: &egui::Painter,
-    start: egui::Pos2,
-    top_centers: &[egui::Pos2],
-    bot_centers: &[egui::Pos2],
+    title: &str,
+    add_contents: impl FnOnce(&mut egui::Ui),
 ) {
-    let draw_glow_path = |pts: Vec<egui::Pos2>| {
-        painter.add(egui::Shape::line(
-            pts.clone(),
-            egui::Stroke::new(5.0_f32, ARCANE_CYAN.gamma_multiply(0.22)),
-        ));
-        painter.add(egui::Shape::line(
-            pts,
-            egui::Stroke::new(1.8_f32, ARCANE_CYAN.gamma_multiply(0.9)),
-        ));
-    };
-
-    if let Some(first_top) = top_centers.first() {
-        let mid_x = start.x + (first_top.x - start.x) * 0.45;
-        let mut path = vec![
-            egui::pos2(start.x, start.y - 6.0),
-            egui::pos2(mid_x, start.y - 6.0),
-            egui::pos2(mid_x + 8.0, first_top.y),
-        ];
-        path.extend_from_slice(top_centers);
-        draw_glow_path(path);
-    }
-
-    if let Some(first_bot) = bot_centers.first() {
-        let mid_x = start.x + (first_bot.x - start.x) * 0.45;
-        let mut path = vec![
-            egui::pos2(start.x, start.y + 6.0),
-            egui::pos2(mid_x, start.y + 6.0),
-            egui::pos2(mid_x + 8.0, first_bot.y),
-        ];
-        path.extend_from_slice(bot_centers);
-        draw_glow_path(path);
-    }
-}
-
-/// 繪製單顆發光圓形輔助寶石槽
-pub fn paint_support_gem_socket(
-    ui: &mut egui::Ui,
-    slot_idx: usize,
-    name: Option<&str>,
-    more_pct: Option<f64>,
-) -> (egui::Response, egui::Pos2) {
-    let gem_colors = [
-        ARCANE_CYAN,
-        egui::Color32::from_rgb(96, 156, 255),
-        EMBER_ORANGE,
-        RARITY_PRECIOUS,
-        EMBER_GOLD,
+    let bg_idx = ui.painter().add(egui::Shape::Noop);
+    let inner_idx = ui.painter().add(egui::Shape::Noop);
+    let sheen_idx = ui.painter().add(egui::Shape::Noop);
+    let rivet_indices = [
+        ui.painter().add(egui::Shape::Noop),
+        ui.painter().add(egui::Shape::Noop),
+        ui.painter().add(egui::Shape::Noop),
+        ui.painter().add(egui::Shape::Noop),
     ];
-    let gem_col = gem_colors[slot_idx % gem_colors.len()];
-    let active = more_pct.is_some();
+    let rivet_hi_indices = [
+        ui.painter().add(egui::Shape::Noop),
+        ui.painter().add(egui::Shape::Noop),
+        ui.painter().add(egui::Shape::Noop),
+        ui.painter().add(egui::Shape::Noop),
+    ];
 
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(78.0, 68.0), egui::Sense::click());
-    let center = egui::pos2(rect.center().x, rect.top() + 24.0);
-    let hovered = resp.hovered();
+    let resp = egui::Frame::none()
+        .outer_margin(egui::Margin {
+            left: 2.0,
+            right: 12.0,
+            top: 2.0,
+            bottom: 2.0,
+        })
+        .inner_margin(egui::Margin {
+            left: 14.0,
+            right: 14.0,
+            top: 8.0,
+            bottom: 14.0,
+        })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
 
-    if active || hovered {
-        ui.painter().circle_filled(
-            center,
-            23.0,
-            gem_col.gamma_multiply(if hovered { 0.30 } else { 0.16 }),
-        );
-    }
-    // Outer metallic ring
-    ui.painter().circle(
-        center,
-        20.5,
-        BG_INNER_CARD,
-        egui::Stroke::new(
-            if active || hovered { 2.2_f32 } else { 1.3_f32 },
-            if active { gem_col } else { STEEL_BORDER },
+            // Top centered title header bar inside the bronze panel
+            let hdr_w = ui.available_width().max(80.0);
+            let (hdr_rect, _) = ui.allocate_exact_size(egui::vec2(hdr_w, 26.0), egui::Sense::hover());
+            let strip = hdr_rect.shrink2(egui::vec2(4.0, 0.0));
+            if strip.width() > 24.0 {
+                // Multi-segment horizontal bronze gradient strip (darker at wings, warm burnished bronze at center)
+                let steps = 15;
+                let seg_w = strip.width() / (steps as f32);
+                let wing_col = egui::Color32::from_rgb(24, 24, 32);
+                let core_col = egui::Color32::from_rgb(62, 43, 31);
+                for i in 0..steps {
+                    let norm = ((i as f32) + 0.5) / (steps as f32);
+                    let center_weight = 1.0 - (norm * 2.0 - 1.0).abs();
+                    let col = lerp_color(wing_col, core_col, center_weight.powf(0.8));
+                    let x0 = strip.left() + (i as f32) * seg_w;
+                    let seg = egui::Rect::from_min_max(
+                        egui::pos2(x0, strip.top()),
+                        egui::pos2((x0 + seg_w + 0.6).min(strip.right()), strip.bottom()),
+                    );
+                    ui.painter().rect_filled(seg, egui::Rounding::same(3.0), col);
+                }
+
+                // Subtle top & bottom bronze trim lines on the header strip
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(strip.left() + 8.0, strip.top() + 0.5),
+                        egui::pos2(strip.right() - 8.0, strip.top() + 0.5),
+                    ],
+                    egui::Stroke::new(1.0_f32, BRONZE_BORDER.gamma_multiply(0.38)),
+                );
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(strip.left() + 4.0, strip.bottom() - 0.5),
+                        egui::pos2(strip.right() - 4.0, strip.bottom() - 0.5),
+                    ],
+                    egui::Stroke::new(1.2_f32, BRONZE_BORDER.gamma_multiply(0.72)),
+                );
+
+                // Measure bold gold-white title text
+                let title_col = lerp_color(EMBER_GOLD, TEXT_LIGHT, 0.48);
+                let galley = ui.painter().layout_no_wrap(
+                    title.to_string(),
+                    egui::FontId::proportional(13.5),
+                    title_col,
+                );
+                let half_tw = galley.size().x * 0.5;
+                let cy = strip.center().y;
+                let cx = strip.center().x;
+
+                // Ornamental flanking lines & diamond studs
+                let ornament_gap = 10.0_f32;
+                let left_diamond_x = cx - half_tw - ornament_gap;
+                let right_diamond_x = cx + half_tw + ornament_gap;
+                let wing_pad = 14.0_f32;
+
+                if left_diamond_x > strip.left() + wing_pad + 8.0 {
+                    ui.painter().line_segment(
+                        [
+                            egui::pos2(strip.left() + wing_pad, cy),
+                            egui::pos2(left_diamond_x - 5.0, cy),
+                        ],
+                        egui::Stroke::new(1.1_f32, BRONZE_BORDER.gamma_multiply(0.75)),
+                    );
+                }
+                if right_diamond_x + 5.0 < strip.right() - wing_pad - 8.0 {
+                    ui.painter().line_segment(
+                        [
+                            egui::pos2(right_diamond_x + 5.0, cy),
+                            egui::pos2(strip.right() - wing_pad, cy),
+                        ],
+                        egui::Stroke::new(1.1_f32, BRONZE_BORDER.gamma_multiply(0.75)),
+                    );
+                }
+
+                for dx in [left_diamond_x, right_diamond_x] {
+                    if dx > strip.left() + 6.0 && dx < strip.right() - 6.0 {
+                        let d_pts = vec![
+                            egui::pos2(dx, cy - 3.0),
+                            egui::pos2(dx + 3.0, cy),
+                            egui::pos2(dx, cy + 3.0),
+                            egui::pos2(dx - 3.0, cy),
+                        ];
+                        ui.painter().add(egui::Shape::convex_polygon(
+                            d_pts,
+                            EMBER_GOLD.gamma_multiply(0.88),
+                            egui::Stroke::NONE,
+                        ));
+                    }
+                }
+
+                // Paint bold gold-white title text (with subtle dark drop shadow for crisp contrast)
+                let text_pos = egui::pos2(cx - half_tw, cy - galley.size().y * 0.5);
+                ui.painter().text(
+                    egui::pos2(cx + 0.8, cy + 0.8),
+                    egui::Align2::CENTER_CENTER,
+                    title,
+                    egui::FontId::proportional(13.5),
+                    egui::Color32::from_black_alpha(150),
+                );
+                ui.painter().galley(text_pos, galley, title_col);
+            }
+
+            ui.add_space(6.0);
+            add_contents(ui);
+        });
+
+    let rect = resp.response.rect;
+    let cut = 10.0_f32;
+    ui.painter().set(
+        bg_idx,
+        egui::Shape::convex_polygon(
+            chamfered_polygon(rect, cut),
+            BG_PANEL_DARK,
+            egui::Stroke::new(2.0_f32, BRONZE_BORDER),
         ),
     );
-    // Inner luminous core
-    if let Some(m) = more_pct {
-        ui.painter().circle_filled(center, 15.5, gem_col.gamma_multiply(0.24));
-        ui.painter().text(
-            center,
-            egui::Align2::CENTER_CENTER,
-            format!("+{:.0}%", m),
-            egui::FontId::proportional(11.5),
-            TEXT_LIGHT,
+    let inner = rect.shrink(4.0);
+    if inner.width() > 20.0 && inner.height() > 20.0 {
+        ui.painter().set(
+            inner_idx,
+            egui::Shape::convex_polygon(
+                chamfered_polygon(inner, 8.0),
+                egui::Color32::TRANSPARENT,
+                egui::Stroke::new(1.0_f32, BRONZE_DARK),
+            ),
         );
-        let lbl = name.unwrap_or("輔助");
-        ui.painter().text(
-            egui::pos2(rect.center().x, rect.bottom() - 8.0),
-            egui::Align2::CENTER_CENTER,
-            lbl,
-            egui::FontId::proportional(11.0),
-            if hovered { TEXT_LIGHT } else { TEXT_MUTED },
+    }
+    ui.painter().set(
+        sheen_idx,
+        egui::Shape::line_segment(
+            [
+                egui::pos2(rect.left() + cut + 4.0, rect.top() + 1.5),
+                egui::pos2(rect.right() - cut - 4.0, rect.top() + 1.5),
+            ],
+            egui::Stroke::new(1.0_f32, BRONZE_BORDER.gamma_multiply(0.58)),
+        ),
+    );
+    let off = cut * 0.72 + 4.0;
+    let corners = [
+        egui::pos2(rect.left() + off, rect.top() + off),
+        egui::pos2(rect.right() - off, rect.top() + off),
+        egui::pos2(rect.left() + off, rect.bottom() - off),
+        egui::pos2(rect.right() - off, rect.bottom() - off),
+    ];
+    for ((idx, hi_idx), c) in rivet_indices
+        .into_iter()
+        .zip(rivet_hi_indices.into_iter())
+        .zip(corners.into_iter())
+    {
+        ui.painter()
+            .set(idx, egui::Shape::circle_filled(c, 2.6, BRONZE_BORDER));
+        ui.painter().set(
+            hi_idx,
+            egui::Shape::circle_filled(
+                egui::pos2(c.x - 0.6, c.y - 0.6),
+                1.0,
+                TEXT_LIGHT.gamma_multiply(0.5),
+            ),
         );
+    }
+}
+
+/// 繪製英雄追憶三槽專屬金屬圓環與奧術核心徽章
+/// - `slot_idx == 0` (Lv.45 本源): 熾焰漩渦寶珠
+/// - `slot_idx == 1` (Lv.60 守己): 寒晶奧術菱鑽
+/// - `slot_idx == 2` (Lv.75 奮進): 璀璨耀金星芒
+pub fn paint_memory_emblem(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    radius: f32,
+    slot_idx: usize,
+    active: bool,
+) {
+    let (primary_raw, hi_raw) = match slot_idx {
+        0 => (EMBER_ORANGE, EMBER_GOLD),
+        1 => (ARCANE_CYAN, egui::Color32::from_rgb(195, 246, 255)),
+        _ => (EMBER_GOLD, egui::Color32::from_rgb(255, 244, 198)),
+    };
+    let primary = if active {
+        primary_raw
     } else {
-        ui.painter().text(
-            center,
-            egui::Align2::CENTER_CENTER,
-            "+",
-            egui::FontId::proportional(17.0),
-            TEXT_MUTED,
+        primary_raw.gamma_multiply(0.38)
+    };
+    let hi = if active {
+        hi_raw
+    } else {
+        hi_raw.gamma_multiply(0.38)
+    };
+    let ring_border = if active { BRONZE_BORDER } else { STEEL_BORDER };
+
+    // 1. Ambient outer glow
+    if active {
+        painter.circle_filled(center, radius * 1.14, primary.gamma_multiply(0.16));
+    }
+
+    // 2. Recessed dark medallion disc + ornate metallic bezel
+    painter.circle(
+        center,
+        radius * 0.96,
+        BG_CANVAS,
+        egui::Stroke::new(2.0_f32, ring_border),
+    );
+    painter.circle_stroke(
+        center,
+        radius * 0.78,
+        egui::Stroke::new(1.1_f32, primary.gamma_multiply(if active { 0.70 } else { 0.30 })),
+    );
+
+    // 8 metallic watchwork bezel studs
+    for i in 0..8 {
+        let a = (i as f32) * std::f32::consts::FRAC_PI_4;
+        let pt = egui::pos2(
+            center.x + radius * 0.88 * a.cos(),
+            center.y + radius * 0.88 * a.sin(),
         );
-        ui.painter().text(
-            egui::pos2(rect.center().x, rect.bottom() - 8.0),
-            egui::Align2::CENTER_CENTER,
-            "空輔助槽",
-            egui::FontId::proportional(10.5),
-            TEXT_MUTED.gamma_multiply(0.75),
+        painter.circle_filled(
+            pt,
+            (radius * 0.065).clamp(1.0, 1.9),
+            if active {
+                lerp_color(BRONZE_BORDER, EMBER_GOLD, 0.35)
+            } else {
+                STEEL_DARK
+            },
         );
     }
 
-    (resp, center)
+    // 3. Slot-specific arcane core emblem
+    match slot_idx {
+        0 => {
+            // Lv.45 本源: Fiery ember swirl & blazing core orb
+            painter.circle_filled(center, radius * 0.56, primary.gamma_multiply(0.24));
+            for arm in 0..3 {
+                let base_a = (arm as f32) * std::f32::consts::TAU / 3.0 - 0.35;
+                let pts: Vec<egui::Pos2> = (0..6)
+                    .map(|step| {
+                        let t = (step as f32) / 5.0;
+                        let r = radius * (0.64 - 0.38 * t);
+                        let a = base_a + t * 1.35;
+                        egui::pos2(center.x + r * a.cos(), center.y + r * a.sin())
+                    })
+                    .collect();
+                painter.add(egui::Shape::line(
+                    pts,
+                    egui::Stroke::new((radius * 0.11).clamp(1.4, 2.5), primary),
+                ));
+            }
+            painter.circle_filled(center, radius * 0.31, primary);
+            painter.circle_filled(center, radius * 0.18, hi);
+            painter.circle_filled(
+                egui::pos2(center.x - radius * 0.05, center.y - radius * 0.05),
+                (radius * 0.07).max(1.0),
+                TEXT_LIGHT,
+            );
+        }
+        1 => {
+            // Lv.60 守己: Icy arcane crystal diamond + ward facets
+            painter.circle_filled(center, radius * 0.54, primary.gamma_multiply(0.22));
+            let ward_r = radius * 0.45;
+            let ward_sq = vec![
+                egui::pos2(center.x - ward_r, center.y - ward_r),
+                egui::pos2(center.x + ward_r, center.y - ward_r),
+                egui::pos2(center.x + ward_r, center.y + ward_r),
+                egui::pos2(center.x - ward_r, center.y + ward_r),
+            ];
+            painter.add(egui::Shape::convex_polygon(
+                ward_sq,
+                ARCANE_BLUE.gamma_multiply(if active { 0.16 } else { 0.06 }),
+                egui::Stroke::new(1.0_f32, ARCANE_BLUE.gamma_multiply(if active { 0.72 } else { 0.30 })),
+            ));
+
+            let outer_diamond = vec![
+                egui::pos2(center.x, center.y - radius * 0.64),
+                egui::pos2(center.x + radius * 0.42, center.y),
+                egui::pos2(center.x, center.y + radius * 0.64),
+                egui::pos2(center.x - radius * 0.42, center.y),
+            ];
+            painter.add(egui::Shape::convex_polygon(
+                outer_diamond,
+                primary.gamma_multiply(0.36),
+                egui::Stroke::new(1.7_f32, primary),
+            ));
+
+            let inner_diamond = vec![
+                egui::pos2(center.x, center.y - radius * 0.34),
+                egui::pos2(center.x + radius * 0.20, center.y),
+                egui::pos2(center.x, center.y + radius * 0.34),
+                egui::pos2(center.x - radius * 0.20, center.y),
+            ];
+            painter.add(egui::Shape::convex_polygon(
+                inner_diamond,
+                hi.gamma_multiply(0.88),
+                egui::Stroke::NONE,
+            ));
+        }
+        _ => {
+            // Lv.75 奮進: Golden radiant 8-point starburst
+            painter.circle_filled(center, radius * 0.56, primary.gamma_multiply(0.24));
+            for ray in 0..8 {
+                let a = (ray as f32) * std::f32::consts::FRAC_PI_4 - std::f32::consts::FRAC_PI_2;
+                let tip_r = if ray % 2 == 0 {
+                    radius * 0.66
+                } else {
+                    radius * 0.48
+                };
+                let side_r = radius * 0.16;
+                let perp = a + std::f32::consts::FRAC_PI_2;
+                let ray_poly = vec![
+                    center,
+                    egui::pos2(center.x + side_r * perp.cos(), center.y + side_r * perp.sin()),
+                    egui::pos2(center.x + tip_r * a.cos(), center.y + tip_r * a.sin()),
+                    egui::pos2(center.x - side_r * perp.cos(), center.y - side_r * perp.sin()),
+                ];
+                painter.add(egui::Shape::convex_polygon(
+                    ray_poly,
+                    primary.gamma_multiply(if ray % 2 == 0 { 0.85 } else { 0.58 }),
+                    egui::Stroke::new(0.9_f32, hi.gamma_multiply(0.75)),
+                ));
+            }
+            painter.circle_filled(center, radius * 0.22, primary);
+            painter.circle_filled(center, radius * 0.12, hi);
+        }
+    }
 }
 
 /// 繪製 Style C 漸層發光條（支援生命、護盾、邊際收益長條）
@@ -620,8 +794,7 @@ pub fn paint_skill_hex_slot(
     response
 }
 
-/// 繪製 5 連星盤六角輔助技能槽（內嵌真實 TLIDB 輔助圖示 + 下方名稱與 +XX% 倍率）
-#[allow(dead_code)]
+/// 繪製 5 連星盤六角輔助技能槽（內嵌真實 TLIDB 輔助圖示 + 華貴/崇高/觸媒膠囊徽章 + 下方名稱與 +XX% 倍率）
 pub fn paint_support_hex_slot(
     ui: &mut egui::Ui,
     cache: &mut IconCache,
@@ -636,11 +809,33 @@ pub fn paint_support_hex_slot(
         RARITY_PRECIOUS,
         EMBER_GOLD,
     ];
-    let gem_col = gem_colors[slot_idx % gem_colors.len()];
+    let badge_spec = gem.and_then(|g| match g.category {
+        SupportCategory::Noble => Some((
+            egui::Color32::from_rgb(0x4A, 0x20, 0x78),
+            RARITY_PRECIOUS,
+            "★ 華貴",
+        )),
+        SupportCategory::Sublime => Some((
+            egui::Color32::from_rgb(0x5A, 0x40, 0x14),
+            EMBER_GOLD,
+            "★ 崇高",
+        )),
+        SupportCategory::ActivationMedium => Some((
+            egui::Color32::from_rgb(0x14, 0x46, 0x5A),
+            ARCANE_CYAN,
+            "◆ 觸媒",
+        )),
+        SupportCategory::NormalActive | SupportCategory::PassiveOnly => None,
+    });
+    let gem_col = if let Some((_, accent, _)) = badge_spec {
+        accent
+    } else {
+        gem_colors[slot_idx % gem_colors.len()]
+    };
     let active = gem.is_some();
 
-    let width = (radius * 2.45).max(78.0);
-    let height = radius * 2.15 + 28.0;
+    let width = (radius * 2.45).max(82.0);
+    let height = radius * 2.15 + 34.0;
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
     let hex_center = egui::pos2(rect.center().x, rect.top() + radius * 1.08);
     let hovered = resp.hovered();
@@ -668,6 +863,11 @@ pub fn paint_support_hex_slot(
     ));
 
     if let Some(g) = gem {
+        let more_label = if g.more_pct >= 0.0 {
+            format!("+{:.0}%", g.more_pct)
+        } else {
+            format!("{:.0}%", g.more_pct)
+        };
         let img_rect =
             egui::Rect::from_center_size(hex_center, egui::vec2(radius * 1.26, radius * 1.26));
         if !g.icon_url.is_empty() {
@@ -677,7 +877,7 @@ pub fn paint_support_hex_slot(
                 ui.painter().text(
                     hex_center,
                     egui::Align2::CENTER_CENTER,
-                    format!("+{:.0}%", g.more_pct),
+                    &more_label,
                     egui::FontId::proportional(11.0),
                     TEXT_LIGHT,
                 );
@@ -686,7 +886,7 @@ pub fn paint_support_hex_slot(
             ui.painter().text(
                 hex_center,
                 egui::Align2::CENTER_CENTER,
-                format!("+{:.0}%", g.more_pct),
+                &more_label,
                 egui::FontId::proportional(11.0),
                 TEXT_LIGHT,
             );
@@ -699,18 +899,46 @@ pub fn paint_support_hex_slot(
             egui::Stroke::new(if hovered { 2.3_f32 } else { 2.0_f32 }, border_col),
         ));
 
-        // Support name + More % underneath
+        // Optional glowing category pill badge right at the bottom edge of the hexagon
+        let name_y = if let Some((pill_fill, pill_border, pill_text)) = badge_spec {
+            let pill_center = egui::pos2(rect.center().x, hex_center.y + radius * 0.86);
+            let glow_rect = egui::Rect::from_center_size(pill_center, egui::vec2(48.0, 17.0));
+            ui.painter().rect_filled(
+                glow_rect,
+                egui::Rounding::same(8.5),
+                pill_border.gamma_multiply(if hovered { 0.34 } else { 0.22 }),
+            );
+            let pill_rect = egui::Rect::from_center_size(pill_center, egui::vec2(44.0, 14.0));
+            ui.painter().rect(
+                pill_rect,
+                egui::Rounding::same(7.0),
+                pill_fill,
+                egui::Stroke::new(1.2_f32, pill_border),
+            );
+            ui.painter().text(
+                pill_center,
+                egui::Align2::CENTER_CENTER,
+                pill_text,
+                egui::FontId::proportional(9.5),
+                TEXT_LIGHT,
+            );
+            hex_center.y + radius + 13.5
+        } else {
+            hex_center.y + radius + 9.5
+        };
+
+        // Support name + More % cleanly underneath
         ui.painter().text(
-            egui::pos2(rect.center().x, hex_center.y + radius + 9.0),
+            egui::pos2(rect.center().x, name_y),
             egui::Align2::CENTER_CENTER,
             &g.name,
             egui::FontId::proportional(10.5),
-            if hovered { TEXT_LIGHT } else { TEXT_LIGHT.gamma_multiply(0.9) },
+            if hovered { TEXT_LIGHT } else { TEXT_LIGHT.gamma_multiply(0.92) },
         );
         ui.painter().text(
-            egui::pos2(rect.center().x, hex_center.y + radius + 21.0),
+            egui::pos2(rect.center().x, name_y + 12.0),
             egui::Align2::CENTER_CENTER,
-            format!("+{:.0}%", g.more_pct),
+            &more_label,
             egui::FontId::proportional(10.0),
             gem_col,
         );

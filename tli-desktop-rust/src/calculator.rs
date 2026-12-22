@@ -1,5 +1,6 @@
 use crate::models::{BuildContext, DamageBucket, ParsedAffix, VerificationStatus};
 use crate::ocr::parse_affix_block;
+use crate::slates::evaluate_slate_board;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -193,7 +194,7 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         }
     }
 
-    // 2. Divinity Slates / Talent nodes
+    // 2. Divinity Slates / Talent nodes (legacy list + 91TOB 6×6 SlateBoard)
     for slate in &ctx.slates {
         if !slate.enabled {
             continue;
@@ -206,6 +207,15 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
                 include_unverified,
             );
         }
+    }
+    let board_eval = evaluate_slate_board(&ctx.slate_board);
+    for (src_label, affix) in board_eval.to_parsed_affixes() {
+        collect_affix(
+            &mut agg,
+            &affix,
+            &format!("神格石板:{}", src_label),
+            include_unverified,
+        );
     }
 
     // 3. Hero Trait & Memories

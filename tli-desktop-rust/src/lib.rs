@@ -4,4 +4,7 @@ pub mod capture;
 pub mod llm;
 pub mod models;
 pub mod ocr;
+pub mod slate_ui;
+pub mod slates;
+pub mod tlidb_skills;
 pub mod ui_widgets;

@@ -1,0 +1,1300 @@
+use crate::models::{DamageBucket, ParsedAffix, VerificationStatus};
+use crate::ocr::parse_affix_line;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+
+pub const BOARD_SIZE: usize = 6;
+
+/// 6×6 八角切角棋盤（2 - 4 - 6 - 6 - 4 - 2，共 24 個可放置格，12 個角落禁用格）
+pub fn is_playable_cell(x: i32, y: i32) -> bool {
+    match y {
+        0 | 5 => x == 2 || x == 3,
+        1 | 4 => (1..=4).contains(&x),
+        2 | 3 => (0..=5).contains(&x),
+        _ => false,
+    }
+}
+
+/// 六神神系（用於六神石板與天賦分類）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GodKind {
+    #[default]
+    Might,     // 巨力之神
+    Hunting,   // 狩獵之神
+    Knowledge, // 知識之神
+    War,       // 征戰之神
+    Deception, // 欺詐之神
+    Machines,  // 機械之神
+}
+
+impl GodKind {
+    pub fn all() -> &'static [GodKind] {
+        &[
+            GodKind::Might,
+            GodKind::Hunting,
+            GodKind::Knowledge,
+            GodKind::War,
+            GodKind::Deception,
+            GodKind::Machines,
+        ]
+    }
+
+    pub fn label_zh(&self) -> &'static str {
+        match self {
+            GodKind::Might => "巨力之神",
+            GodKind::Hunting => "狩獵之神",
+            GodKind::Knowledge => "知識之神",
+            GodKind::War => "征戰之神",
+            GodKind::Deception => "欺詐之神",
+            GodKind::Machines => "機械之神",
+        }
+    }
+
+    pub fn short_zh(&self) -> &'static str {
+        match self {
+            GodKind::Might => "巨力",
+            GodKind::Hunting => "狩獵",
+            GodKind::Knowledge => "知識",
+            GodKind::War => "征戰",
+            GodKind::Deception => "欺詐",
+            GodKind::Machines => "機械",
+        }
+    }
+}
+
+/// 天賦階級（對應 91TOB 菱形色標與複製規則）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TalentTier {
+    Minor,           // 青藍菱形：小型天賦
+    Medium,          // 紫色菱形：普通中型天賦
+    LegendaryMedium, // 橘金菱形：傳奇中型天賦
+    Core,            // 緋紅菱形：核心天賦 / 新神吞噬天賦
+    PlutoBrand,      // 幽藍菱形：冥王烙印天賦 / 權柄
+}
+
+impl TalentTier {
+    pub fn label_zh(&self) -> &'static str {
+        match self {
+            TalentTier::Minor => "小型天賦",
+            TalentTier::Medium => "中型天賦",
+            TalentTier::LegendaryMedium => "傳奇中型天賦",
+            TalentTier::Core => "核心天賦",
+            TalentTier::PlutoBrand => "冥王烙印",
+        }
+    }
+}
+
+/// 複製方向（用於 星星蛾火 / 寰空神隙）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CopyDirection {
+    #[default]
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl CopyDirection {
+    pub fn all_four() -> &'static [CopyDirection] {
+        &[
+            CopyDirection::Up,
+            CopyDirection::Down,
+            CopyDirection::Left,
+            CopyDirection::Right,
+        ]
+    }
+
+    pub fn label_zh(&self) -> &'static str {
+        match self {
+            CopyDirection::Up => "上方相鄰石板",
+            CopyDirection::Down => "下方相鄰石板",
+            CopyDirection::Left => "左側相鄰石板",
+            CopyDirection::Right => "右側相鄰石板",
+        }
+    }
+
+    pub fn offset(&self) -> (i32, i32) {
+        match self {
+            CopyDirection::Up => (0, -1),
+            CopyDirection::Down => (0, 1),
+            CopyDirection::Left => (-1, 0),
+            CopyDirection::Right => (1, 0),
+        }
+    }
+}
+
+/// 91TOB 完整 14 種神格石板分類
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlateKind {
+    // 1. 冥王的神格（互斥限 1 塊）
+    PlutoTrial, // 冥王的神格：審判
+    PlutoTaint, // 冥王的神格：浸染
+    PlutoExile, // 冥王的神格：放逐
+    // 2. 六神石板（4 種俄羅斯方塊形狀，可重複置入）
+    SixGodZ,
+    SixGodL,
+    SixGodT,
+    SixGodSquare,
+    // 3. 傳奇 / 新神 / 相鄰複製石板（7 種）
+    PedigreeOfGods,   // 神之譜系（7 格，限 1）
+    FallingStarlight, // 群星輝隕（1×2，不限）
+    CornerOfDivinity, // 神性一角（3 格 L，不限）
+    MothFire,         // 星星蛾火（1×1，不限）
+    PrairieFire,      // 蛾火燎原之刻（1×1，限 1）
+    VoidRift,         // 寰空神隙（1×4，限 1）
+    WhereStarsGather, // 眾星歸所（8 格風車，限 1）
+}
+
+impl SlateKind {
+    pub fn all() -> &'static [SlateKind] {
+        &[
+            SlateKind::PlutoTrial,
+            SlateKind::PlutoTaint,
+            SlateKind::PlutoExile,
+            SlateKind::SixGodZ,
+            SlateKind::SixGodL,
+            SlateKind::SixGodT,
+            SlateKind::SixGodSquare,
+            SlateKind::PedigreeOfGods,
+            SlateKind::FallingStarlight,
+            SlateKind::CornerOfDivinity,
+            SlateKind::MothFire,
+            SlateKind::PrairieFire,
+            SlateKind::VoidRift,
+            SlateKind::WhereStarsGather,
+        ]
+    }
+
+    pub fn name_zh(&self) -> &'static str {
+        match self {
+            SlateKind::PlutoTrial => "冥王的神格：審判",
+            SlateKind::PlutoTaint => "冥王的神格：浸染",
+            SlateKind::PlutoExile => "冥王的神格：放逐",
+            SlateKind::SixGodZ => "六神石板 · Z型",
+            SlateKind::SixGodL => "六神石板 · L型",
+            SlateKind::SixGodT => "六神石板 · T型",
+            SlateKind::SixGodSquare => "六神石板 · 方塊",
+            SlateKind::PedigreeOfGods => "神之譜系",
+            SlateKind::FallingStarlight => "群星輝隕",
+            SlateKind::CornerOfDivinity => "神性一角",
+            SlateKind::MothFire => "星星蛾火",
+            SlateKind::PrairieFire => "蛾火燎原之刻",
+            SlateKind::VoidRift => "寰空神隙",
+            SlateKind::WhereStarsGather => "眾星歸所",
+        }
+    }
+
+    pub fn short_label_zh(&self) -> &'static str {
+        match self {
+            SlateKind::PlutoTrial => "審判",
+            SlateKind::PlutoTaint => "浸染",
+            SlateKind::PlutoExile => "放逐",
+            SlateKind::SixGodZ => "六神 Z",
+            SlateKind::SixGodL => "六神 L",
+            SlateKind::SixGodT => "六神 T",
+            SlateKind::SixGodSquare => "六神 方",
+            SlateKind::PedigreeOfGods => "神之譜系",
+            SlateKind::FallingStarlight => "群星輝隕",
+            SlateKind::CornerOfDivinity => "神性一角",
+            SlateKind::MothFire => "星星蛾火",
+            SlateKind::PrairieFire => "蛾火燎原",
+            SlateKind::VoidRift => "寰空神隙",
+            SlateKind::WhereStarsGather => "眾星歸所",
+        }
+    }
+
+    pub fn is_pluto(&self) -> bool {
+        matches!(
+            self,
+            SlateKind::PlutoTrial | SlateKind::PlutoTaint | SlateKind::PlutoExile
+        )
+    }
+
+    pub fn is_six_god(&self) -> bool {
+        matches!(
+            self,
+            SlateKind::SixGodZ | SlateKind::SixGodL | SlateKind::SixGodT | SlateKind::SixGodSquare
+        )
+    }
+
+    pub fn max_count(&self) -> Option<usize> {
+        match self {
+            SlateKind::PlutoTrial
+            | SlateKind::PlutoTaint
+            | SlateKind::PlutoExile
+            | SlateKind::PedigreeOfGods
+            | SlateKind::PrairieFire
+            | SlateKind::VoidRift
+            | SlateKind::WhereStarsGather => Some(1),
+            _ => None,
+        }
+    }
+
+    pub fn can_rotate(&self) -> bool {
+        matches!(
+            self,
+            SlateKind::SixGodZ
+                | SlateKind::SixGodL
+                | SlateKind::SixGodT
+                | SlateKind::SixGodSquare
+                | SlateKind::FallingStarlight
+                | SlateKind::CornerOfDivinity
+                | SlateKind::VoidRift
+                | SlateKind::PlutoTrial
+                | SlateKind::PlutoTaint
+        )
+    }
+
+    pub fn can_flip_h(&self) -> bool {
+        matches!(
+            self,
+            SlateKind::SixGodZ
+                | SlateKind::SixGodL
+                | SlateKind::SixGodT
+                | SlateKind::SixGodSquare
+                | SlateKind::PedigreeOfGods
+                | SlateKind::CornerOfDivinity
+                | SlateKind::VoidRift
+                | SlateKind::PlutoTrial
+        )
+    }
+
+    pub fn can_flip_v(&self) -> bool {
+        matches!(
+            self,
+            SlateKind::SixGodZ
+                | SlateKind::SixGodL
+                | SlateKind::SixGodT
+                | SlateKind::SixGodSquare
+                | SlateKind::CornerOfDivinity
+                | SlateKind::PlutoTrial
+        )
+    }
+
+    pub fn base_cells(&self, variant: u8) -> Vec<(i32, i32)> {
+        match self {
+            SlateKind::PlutoTrial => {
+                if variant == 1 {
+                    // 殘缺神格 (2格，中間保留2格連線空間)
+                    vec![(0, 0), (3, 0)]
+                } else {
+                    // 完整神格 (3格直角角型，中間保留連線空間)
+                    vec![(0, 0), (3, 0), (0, 3)]
+                }
+            }
+            SlateKind::PlutoTaint => {
+                if variant == 1 {
+                    vec![(0, 0), (1, 0)]
+                } else {
+                    vec![(0, 0), (1, 0), (2, 0)]
+                }
+            }
+            SlateKind::PlutoExile => match variant % 4 {
+                0 | 2 => vec![(0, 2), (1, 1), (2, 0)],
+                _ => vec![(0, 0), (1, 1), (2, 2)],
+            },
+            SlateKind::SixGodZ => vec![(0, 0), (1, 0), (1, 1), (2, 1)],
+            SlateKind::SixGodL => vec![(0, 0), (0, 1), (1, 1), (2, 1)],
+            SlateKind::SixGodT => vec![(1, 0), (0, 1), (1, 1), (2, 1)],
+            SlateKind::SixGodSquare => vec![(0, 0), (1, 0), (0, 1), (1, 1)],
+            SlateKind::PedigreeOfGods => vec![
+                (0, 0),
+                (1, 0),
+                (0, 1),
+                (1, 1),
+                (2, 1),
+                (1, 2),
+                (2, 2),
+            ],
+            SlateKind::FallingStarlight => vec![(0, 0), (1, 0)],
+            SlateKind::CornerOfDivinity => vec![(0, 0), (1, 0), (0, 1)],
+            SlateKind::MothFire => vec![(0, 0)],
+            SlateKind::PrairieFire => vec![(0, 0)],
+            SlateKind::VoidRift => vec![(0, 0), (1, 0), (2, 0), (3, 0)],
+            SlateKind::WhereStarsGather => vec![
+                (2, 0),
+                (0, 1),
+                (1, 1),
+                (2, 1),
+                (1, 2),
+                (2, 2),
+                (3, 2),
+                (1, 3),
+            ],
+        }
+    }
+
+    /// 每個石板類型的詞綴槽位數（不含特殊固定複製說明）
+    pub fn slot_count(&self, variant: u8) -> usize {
+        match self {
+            SlateKind::SixGodZ
+            | SlateKind::SixGodL
+            | SlateKind::SixGodT
+            | SlateKind::SixGodSquare => 5,
+            SlateKind::PedigreeOfGods => 4,
+            SlateKind::FallingStarlight => 4,
+            SlateKind::CornerOfDivinity => 2,
+            // 冥王：2 固定天賦 + (完整 3 / 殘缺 2) 烙印天賦；放逐額外 +2 權柄槽
+            SlateKind::PlutoTrial | SlateKind::PlutoTaint => {
+                if variant == 1 {
+                    4
+                } else {
+                    5
+                }
+            }
+            SlateKind::PlutoExile => 7, // 2 權柄 + 2 固定 + 3 烙印
+            SlateKind::MothFire
+            | SlateKind::PrairieFire
+            | SlateKind::VoidRift
+            | SlateKind::WhereStarsGather => 0,
+        }
+    }
+}
+
+/// 單筆天賦詞綴定義（固定預設計算值，支援唯一上限標記）
+#[derive(Debug, Clone)]
+pub struct SlateTalentDef {
+    pub id: &'static str,
+    pub tier: TalentTier,
+    pub god: Option<GodKind>,
+    pub text: &'static str,
+    /// 可被 8 大乘區直接解析的標準數值詞條（支援多行）
+    pub calc_mod: &'static str,
+    /// 是否具備「（神格生效上限：1）」唯一生效限制
+    pub unique_limit: bool,
+}
+
+/// 依據各神系與階級建構的完整精選天賦資料庫（繁體中文，與 8 大乘區引擎無縫對應）
+pub const SLATE_TALENTS: &[SlateTalentDef] = &[
+    // ==================== 小型天賦 (Minor) ====================
+    SlateTalentDef { id: "min_dmg_10", tier: TalentTier::Minor, god: None, text: "+10% 傷害", calc_mod: "+10% 傷害", unique_limit: false },
+    SlateTalentDef { id: "min_atk_12", tier: TalentTier::Minor, god: Some(GodKind::Might), text: "+12% 攻擊傷害", calc_mod: "+12% 攻擊傷害", unique_limit: false },
+    SlateTalentDef { id: "min_spell_12", tier: TalentTier::Minor, god: Some(GodKind::Knowledge), text: "+12% 法術傷害", calc_mod: "+12% 法術傷害", unique_limit: false },
+    SlateTalentDef { id: "min_elem_12", tier: TalentTier::Minor, god: Some(GodKind::Knowledge), text: "+12% 元素傷害", calc_mod: "+12% 元素傷害", unique_limit: false },
+    SlateTalentDef { id: "min_fire_14", tier: TalentTier::Minor, god: Some(GodKind::Might), text: "+14% 火焰傷害", calc_mod: "+14% 火焰傷害", unique_limit: false },
+    SlateTalentDef { id: "min_cold_14", tier: TalentTier::Minor, god: Some(GodKind::Knowledge), text: "+14% 冰冷傷害", calc_mod: "+14% 冰冷傷害", unique_limit: false },
+    SlateTalentDef { id: "min_light_14", tier: TalentTier::Minor, god: Some(GodKind::Hunting), text: "+14% 閃電傷害", calc_mod: "+14% 閃電傷害", unique_limit: false },
+    SlateTalentDef { id: "min_phys_14", tier: TalentTier::Minor, god: Some(GodKind::War), text: "+14% 物理傷害", calc_mod: "+14% 物理傷害", unique_limit: false },
+    SlateTalentDef { id: "min_erosion_14", tier: TalentTier::Minor, god: Some(GodKind::Deception), text: "+14% 腐蝕傷害", calc_mod: "+14% 腐蝕傷害", unique_limit: false },
+    SlateTalentDef { id: "min_spd_4", tier: TalentTier::Minor, god: Some(GodKind::Hunting), text: "+4% 攻擊與施法速度", calc_mod: "+4% 攻擊與施法速度", unique_limit: false },
+    SlateTalentDef { id: "min_crit_18", tier: TalentTier::Minor, god: Some(GodKind::Hunting), text: "+18% 暴擊值", calc_mod: "+18% 暴擊值", unique_limit: false },
+    SlateTalentDef { id: "min_cdmg_12", tier: TalentTier::Minor, god: Some(GodKind::War), text: "+12% 暴擊傷害", calc_mod: "+12% 暴擊傷害", unique_limit: false },
+    SlateTalentDef { id: "min_pen_3", tier: TalentTier::Minor, god: Some(GodKind::Knowledge), text: "+3% 元素抗性穿透", calc_mod: "+3% 元素抗性穿透", unique_limit: false },
+    SlateTalentDef { id: "min_minion_14", tier: TalentTier::Minor, god: Some(GodKind::Machines), text: "+14% 召喚物傷害", calc_mod: "+14% 傷害", unique_limit: false },
+    SlateTalentDef { id: "min_life_4", tier: TalentTier::Minor, god: Some(GodKind::Might), text: "+4% 最大生命", calc_mod: "", unique_limit: false },
+    SlateTalentDef { id: "min_es_5", tier: TalentTier::Minor, god: Some(GodKind::Knowledge), text: "+5% 最大護盾", calc_mod: "", unique_limit: false },
+
+    // ==================== 普通中型天賦 (Medium — 可被「眾星歸所」複製！) ====================
+    SlateTalentDef { id: "med_dmg_18", tier: TalentTier::Medium, god: None, text: "+18% 傷害", calc_mod: "+18% 傷害", unique_limit: false },
+    SlateTalentDef { id: "med_atk_24", tier: TalentTier::Medium, god: Some(GodKind::Might), text: "+24% 攻擊傷害", calc_mod: "+24% 攻擊傷害", unique_limit: false },
+    SlateTalentDef { id: "med_spell_24", tier: TalentTier::Medium, god: Some(GodKind::Knowledge), text: "+24% 法術傷害", calc_mod: "+24% 法術傷害", unique_limit: false },
+    SlateTalentDef { id: "med_elem_24", tier: TalentTier::Medium, god: Some(GodKind::Knowledge), text: "+24% 元素傷害", calc_mod: "+24% 元素傷害", unique_limit: false },
+    SlateTalentDef { id: "med_fire_28", tier: TalentTier::Medium, god: Some(GodKind::Might), text: "+28% 火焰傷害", calc_mod: "+28% 火焰傷害", unique_limit: false },
+    SlateTalentDef { id: "med_cold_28", tier: TalentTier::Medium, god: Some(GodKind::Knowledge), text: "+28% 冰冷傷害", calc_mod: "+28% 冰冷傷害", unique_limit: false },
+    SlateTalentDef { id: "med_light_28", tier: TalentTier::Medium, god: Some(GodKind::Hunting), text: "+28% 閃電傷害", calc_mod: "+28% 閃電傷害", unique_limit: false },
+    SlateTalentDef { id: "med_phys_28", tier: TalentTier::Medium, god: Some(GodKind::War), text: "+28% 物理傷害", calc_mod: "+28% 物理傷害", unique_limit: false },
+    SlateTalentDef { id: "med_erosion_28", tier: TalentTier::Medium, god: Some(GodKind::Deception), text: "+28% 腐蝕傷害", calc_mod: "+28% 腐蝕傷害", unique_limit: false },
+    SlateTalentDef { id: "med_more_8", tier: TalentTier::Medium, god: Some(GodKind::War), text: "額外 +8% 傷害", calc_mod: "額外 +8% 傷害", unique_limit: false },
+    SlateTalentDef { id: "med_more_elem_9", tier: TalentTier::Medium, god: Some(GodKind::Knowledge), text: "額外 +9% 元素傷害", calc_mod: "額外 +9% 元素傷害", unique_limit: false },
+    SlateTalentDef { id: "med_spd_9", tier: TalentTier::Medium, god: Some(GodKind::Hunting), text: "+9% 攻擊與施法速度", calc_mod: "+9% 攻擊與施法速度", unique_limit: false },
+    SlateTalentDef { id: "med_crit_40", tier: TalentTier::Medium, god: Some(GodKind::Hunting), text: "+40% 暴擊值", calc_mod: "+40% 暴擊值", unique_limit: false },
+    SlateTalentDef { id: "med_cdmg_25", tier: TalentTier::Medium, god: Some(GodKind::War), text: "+25% 暴擊傷害", calc_mod: "+25% 暴擊傷害", unique_limit: false },
+    SlateTalentDef { id: "med_pen_6", tier: TalentTier::Medium, god: Some(GodKind::Knowledge), text: "+6% 元素抗性穿透", calc_mod: "+6% 元素抗性穿透", unique_limit: false },
+    SlateTalentDef { id: "med_dbl_6", tier: TalentTier::Medium, god: Some(GodKind::War), text: "+6% 雙倍傷害機率", calc_mod: "+6% 雙倍傷害機率", unique_limit: false },
+    SlateTalentDef { id: "med_taken_7", tier: TalentTier::Medium, god: Some(GodKind::Deception), text: "敵人承受 +7% 傷害", calc_mod: "敵人承受 +7% 傷害", unique_limit: false },
+    SlateTalentDef { id: "med_flat_fire", tier: TalentTier::Medium, god: Some(GodKind::Might), text: "附加 18 - 36 點火焰傷害", calc_mod: "附加 18 - 36 點火焰傷害", unique_limit: false },
+    SlateTalentDef { id: "med_flat_light", tier: TalentTier::Medium, god: Some(GodKind::Hunting), text: "附加 8 - 46 點閃電傷害", calc_mod: "附加 8 - 46 點閃電傷害", unique_limit: false },
+    SlateTalentDef { id: "med_minion_more_8", tier: TalentTier::Medium, god: Some(GodKind::Machines), text: "召喚物額外 +8% 傷害", calc_mod: "額外 +8% 傷害", unique_limit: false },
+    SlateTalentDef { id: "med_aura_eff_8", tier: TalentTier::Medium, god: Some(GodKind::Machines), text: "+8% 光環效果", calc_mod: "", unique_limit: false },
+    SlateTalentDef { id: "med_max_res_2", tier: TalentTier::Medium, god: Some(GodKind::Might), text: "+2% 最大元素抗性", calc_mod: "", unique_limit: false },
+
+    // ==================== 傳奇中型天賦 (Legendary Medium — 不可被「眾星歸所」複製，多數含上限 1) ====================
+    SlateTalentDef { id: "leg_more_15_u1", tier: TalentTier::LegendaryMedium, god: Some(GodKind::War), text: "額外 +15% 傷害 （神格生效上限：1）", calc_mod: "額外 +15% 傷害", unique_limit: true },
+    SlateTalentDef { id: "leg_taken_12_u1", tier: TalentTier::LegendaryMedium, god: Some(GodKind::Deception), text: "敵人承受 +12% 傷害 （神格生效上限：1）", calc_mod: "敵人承受 +12% 傷害", unique_limit: true },
+    SlateTalentDef { id: "leg_dbl_12_u1", tier: TalentTier::LegendaryMedium, god: Some(GodKind::War), text: "+12% 雙倍傷害機率 （神格生效上限：1）", calc_mod: "+12% 雙倍傷害機率", unique_limit: true },
+    SlateTalentDef { id: "leg_pen_12_u1", tier: TalentTier::LegendaryMedium, god: Some(GodKind::Knowledge), text: "+12% 元素抗性穿透 （神格生效上限：1）", calc_mod: "+12% 元素抗性穿透", unique_limit: true },
+    SlateTalentDef { id: "leg_cdmg_45_u1", tier: TalentTier::LegendaryMedium, god: Some(GodKind::Hunting), text: "+45% 暴擊傷害 （神格生效上限：1）", calc_mod: "+45% 暴擊傷害", unique_limit: true },
+    SlateTalentDef { id: "leg_more_spd_10_u1", tier: TalentTier::LegendaryMedium, god: Some(GodKind::Hunting), text: "額外 +10% 攻擊與施法速度 （神格生效上限：1）", calc_mod: "額外 +10% 攻擊與施法速度", unique_limit: true },
+    SlateTalentDef { id: "leg_focus_bless_u1", tier: TalentTier::LegendaryMedium, god: Some(GodKind::Knowledge), text: "+1 聚能祝福層數上限；每層聚能祝福額外 +4% 傷害 （神格生效上限：1）", calc_mod: "額外 +16% 傷害", unique_limit: true },
+    SlateTalentDef { id: "leg_agility_bless_u1", tier: TalentTier::LegendaryMedium, god: Some(GodKind::Hunting), text: "+1 靈動祝福層數上限；每層靈動祝福 +6% 攻施速 （神格生效上限：1）", calc_mod: "+24% 攻擊與施法速度", unique_limit: true },
+    SlateTalentDef { id: "leg_tenacity_bless_u1", tier: TalentTier::LegendaryMedium, god: Some(GodKind::Might), text: "每有 1 層堅韌祝福，+2% 生命自然回復速度；額外 +10% 物理與火焰傷害 （神格生效上限：1）", calc_mod: "額外 +10% 傷害", unique_limit: true },
+    SlateTalentDef { id: "leg_block_rec_u1", tier: TalentTier::LegendaryMedium, god: Some(GodKind::War), text: "格擋時，10% 機率回復 15% 生命、護盾和魔力 （神格生效上限：1）", calc_mod: "", unique_limit: true },
+    SlateTalentDef { id: "leg_skill_lv1_all", tier: TalentTier::LegendaryMedium, god: Some(GodKind::Knowledge), text: "+1 全部技能等級（估算約 額外 +10% 傷害）", calc_mod: "額外 +10% 傷害", unique_limit: false },
+    SlateTalentDef { id: "leg_skill_lv2_elem_u1", tier: TalentTier::LegendaryMedium, god: Some(GodKind::Knowledge), text: "+2 元素技能等級（估算約 額外 +18% 傷害） （神格生效上限：1）", calc_mod: "額外 +18% 傷害", unique_limit: true },
+    SlateTalentDef { id: "leg_skill_lv2_minion_u1", tier: TalentTier::LegendaryMedium, god: Some(GodKind::Machines), text: "+2 召喚技能等級（估算約 額外 +18% 傷害） （神格生效上限：1）", calc_mod: "額外 +18% 傷害", unique_limit: true },
+    SlateTalentDef { id: "leg_flat_elem_u1", tier: TalentTier::LegendaryMedium, god: Some(GodKind::Might), text: "附加 35 - 75 點火焰傷害 （神格生效上限：1）", calc_mod: "附加 35 - 75 點火焰傷害", unique_limit: true },
+    SlateTalentDef { id: "leg_erosion_taken_u1", tier: TalentTier::LegendaryMedium, god: Some(GodKind::Deception), text: "敵人處於凋零時，敵人承受 +14% 傷害 （神格生效上限：1）", calc_mod: "敵人承受 +14% 傷害", unique_limit: true },
+    SlateTalentDef { id: "leg_crit_luck_u1", tier: TalentTier::LegendaryMedium, god: Some(GodKind::Hunting), text: "暴擊值幸運；+60% 暴擊值 （神格生效上限：1）", calc_mod: "+60% 暴擊值", unique_limit: true },
+
+    // ==================== 核心天賦 (Core — 含新神六大吞噬天賦 + 六神核心天賦，不可複製) ====================
+    SlateTalentDef { id: "core_new_dragon", tier: TalentTier::Core, god: Some(GodKind::Might), text: "【新神】龍息絕：新神正在吞噬巨力的恩澤 — 額外 +25% 傷害，附加 40 - 80 點火焰傷害 （神格生效上限：1）", calc_mod: "額外 +25% 傷害\n附加 40 - 80 點火焰傷害", unique_limit: true },
+    SlateTalentDef { id: "core_new_stars", tier: TalentTier::Core, god: Some(GodKind::Hunting), text: "【新神】繁星墜：新神正在吞噬狩獵的恩澤 — 額外 +22% 傷害，額外 +12% 攻擊與施法速度 （神格生效上限：1）", calc_mod: "額外 +22% 傷害\n額外 +12% 攻擊與施法速度", unique_limit: true },
+    SlateTalentDef { id: "core_new_dream", tier: TalentTier::Core, god: Some(GodKind::Knowledge), text: "【新神】長夢醒：新神正在吞噬知識的恩澤 — 額外 +26% 法術傷害，+15% 元素抗性穿透 （神格生效上限：1）", calc_mod: "額外 +26% 法術傷害\n+15% 元素抗性穿透", unique_limit: true },
+    SlateTalentDef { id: "core_new_war", tier: TalentTier::Core, god: Some(GodKind::War), text: "【新神】征伐終：新神正在吞噬征戰的恩澤 — 額外 +24% 傷害，+15% 雙倍傷害機率 （神格生效上限：1）", calc_mod: "額外 +24% 傷害\n+15% 雙倍傷害機率", unique_limit: true },
+    SlateTalentDef { id: "core_new_lie", tier: TalentTier::Core, god: Some(GodKind::Deception), text: "【新神】誑語破：新神正在吞噬欺詐的恩澤 — 敵人承受 +20% 傷害，額外 +15% 傷害 （神格生效上限：1）", calc_mod: "敵人承受 +20% 傷害\n額外 +15% 傷害", unique_limit: true },
+    SlateTalentDef { id: "core_new_wall", tier: TalentTier::Core, god: Some(GodKind::Machines), text: "【新神】高城覆：新神正在吞噬機械的恩澤 — 額外 +28% 傷害，+30% 暴擊傷害 （神格生效上限：1）", calc_mod: "額外 +28% 傷害\n+30% 暴擊傷害", unique_limit: true },
+    SlateTalentDef { id: "core_might_resolve", tier: TalentTier::Core, god: Some(GodKind::Might), text: "【巨力】勢大力沉：額外 +20% 攻擊傷害，+10% 雙倍傷害機率 （神格生效上限：1）", calc_mod: "額外 +20% 攻擊傷害\n+10% 雙倍傷害機率", unique_limit: true },
+    SlateTalentDef { id: "core_hunt_gale", tier: TalentTier::Core, god: Some(GodKind::Hunting), text: "【狩獵】行色匆匆：額外 +18% 傷害，+20% 攻擊與施法速度 （神格生效上限：1）", calc_mod: "額外 +18% 傷害\n+20% 攻擊與施法速度", unique_limit: true },
+    SlateTalentDef { id: "core_know_beacon", tier: TalentTier::Core, god: Some(GodKind::Knowledge), text: "【知識】燈塔：額外 +22% 法術傷害，+10% 元素抗性穿透 （神格生效上限：1）", calc_mod: "額外 +22% 法術傷害\n+10% 元素抗性穿透", unique_limit: true },
+    SlateTalentDef { id: "core_war_blood", tier: TalentTier::Core, god: Some(GodKind::War), text: "【征戰】以戰養戰：額外 +20% 傷害，+50% 暴擊傷害 （神格生效上限：1）", calc_mod: "額外 +20% 傷害\n+50% 暴擊傷害", unique_limit: true },
+    SlateTalentDef { id: "core_decep_dirty", tier: TalentTier::Core, god: Some(GodKind::Deception), text: "【欺詐】卑劣手段：敵人承受 +18% 傷害 （神格生效上限：1）", calc_mod: "敵人承受 +18% 傷害", unique_limit: true },
+    SlateTalentDef { id: "core_mach_overclock", tier: TalentTier::Core, god: Some(GodKind::Machines), text: "【機械】超頻運作：額外 +20% 傷害，+15% 攻擊與施法速度 （神格生效上限：1）", calc_mod: "額外 +20% 傷害\n+15% 攻擊與施法速度", unique_limit: true },
+
+    // ==================== 冥王專屬：權柄 / 烙印天賦 (PlutoBrand) ====================
+    SlateTalentDef { id: "pluto_exile_break", tier: TalentTier::PlutoBrand, god: None, text: "放逐：破擊 — 施加癱瘓且額外 +20% 攻擊傷害 （神格生效上限：1）", calc_mod: "額外 +20% 攻擊傷害", unique_limit: true },
+    SlateTalentDef { id: "pluto_exile_slash", tier: TalentTier::PlutoBrand, god: None, text: "放逐：斬擊 — 核心斬擊額外 +22% 傷害 （神格生效上限：1）", calc_mod: "額外 +22% 傷害", unique_limit: true },
+    SlateTalentDef { id: "pluto_exile_shadow", tier: TalentTier::PlutoBrand, god: None, text: "放逐：影襲 — 敵人承受 +16% 傷害 （神格生效上限：1）", calc_mod: "敵人承受 +16% 傷害", unique_limit: true },
+    SlateTalentDef { id: "pluto_exile_burst", tier: TalentTier::PlutoBrand, god: None, text: "放逐：迸發 — 額外 +24% 法術傷害 （神格生效上限：1）", calc_mod: "額外 +24% 法術傷害", unique_limit: true },
+    SlateTalentDef { id: "pluto_exile_omen", tier: TalentTier::PlutoBrand, god: None, text: "放逐：惡兆 — +15% 雙倍傷害機率 （神格生效上限：1）", calc_mod: "+15% 雙倍傷害機率", unique_limit: true },
+    SlateTalentDef { id: "pluto_exile_swamp", tier: TalentTier::PlutoBrand, god: None, text: "放逐：迷沼 — 敵人承受 +18% 傷害 （神格生效上限：1）", calc_mod: "敵人承受 +18% 傷害", unique_limit: true },
+    SlateTalentDef { id: "pluto_exile_proj", tier: TalentTier::PlutoBrand, god: None, text: "放逐：投射 — 額外 +20% 傷害，+10% 抗性穿透 （神格生效上限：1）", calc_mod: "額外 +20% 傷害\n+10% 元素抗性穿透", unique_limit: true },
+    SlateTalentDef { id: "pluto_brand_more_15", tier: TalentTier::PlutoBrand, god: None, text: "【烙印】額外 +15% 傷害", calc_mod: "額外 +15% 傷害", unique_limit: false },
+    SlateTalentDef { id: "pluto_brand_taken_10", tier: TalentTier::PlutoBrand, god: None, text: "【烙印】敵人承受 +10% 傷害", calc_mod: "敵人承受 +10% 傷害", unique_limit: false },
+    SlateTalentDef { id: "pluto_brand_cdmg_40", tier: TalentTier::PlutoBrand, god: None, text: "【烙印】+40% 暴擊傷害", calc_mod: "+40% 暴擊傷害", unique_limit: false },
+    SlateTalentDef { id: "pluto_brand_spd_15", tier: TalentTier::PlutoBrand, god: None, text: "【烙印】+15% 攻擊與施法速度", calc_mod: "+15% 攻擊與施法速度", unique_limit: false },
+    SlateTalentDef { id: "pluto_brand_pen_10", tier: TalentTier::PlutoBrand, god: None, text: "【烙印】+10% 元素抗性穿透", calc_mod: "+10% 元素抗性穿透", unique_limit: false },
+    SlateTalentDef { id: "pluto_brand_dbl_10", tier: TalentTier::PlutoBrand, god: None, text: "【烙印】+10% 雙倍傷害機率", calc_mod: "+10% 雙倍傷害機率", unique_limit: false },
+];
+
+pub fn find_talent(id: &str) -> Option<&'static SlateTalentDef> {
+    SLATE_TALENTS.iter().find(|t| t.id == id)
+}
+
+/// 依照石板類型與槽位索引，回傳該槽位允許選擇的天賦清單與槽位標籤
+pub fn allowed_talents_for_slot(
+    kind: SlateKind,
+    god: GodKind,
+    variant: u8,
+    slot_idx: usize,
+) -> (&'static str, Vec<&'static SlateTalentDef>) {
+    let filter_tiers = |tiers: &[TalentTier], god_filter: Option<GodKind>| -> Vec<&'static SlateTalentDef> {
+        SLATE_TALENTS
+            .iter()
+            .filter(|t| {
+                tiers.contains(&t.tier)
+                    && match god_filter {
+                        Some(g) => t.god.is_none() || t.god == Some(g),
+                        None => true,
+                    }
+            })
+            .collect()
+    };
+
+    match kind {
+        SlateKind::SixGodZ
+        | SlateKind::SixGodL
+        | SlateKind::SixGodT
+        | SlateKind::SixGodSquare => (
+            "固有屬性（小型 / 中型 / 傳奇中型）",
+            filter_tiers(
+                &[TalentTier::Minor, TalentTier::Medium, TalentTier::LegendaryMedium],
+                Some(god),
+            ),
+        ),
+        SlateKind::PedigreeOfGods => match slot_idx {
+            0 | 1 => (
+                "固有屬性（小型 / 中型 / 傳奇中型）",
+                filter_tiers(
+                    &[TalentTier::Minor, TalentTier::Medium, TalentTier::LegendaryMedium],
+                    None,
+                ),
+            ),
+            2 => (
+                "固有屬性（中型 / 傳奇中型 / 核心）",
+                filter_tiers(
+                    &[TalentTier::Medium, TalentTier::LegendaryMedium, TalentTier::Core],
+                    None,
+                ),
+            ),
+            _ => ("核心天賦（含新神吞噬天賦）", filter_tiers(&[TalentTier::Core], None)),
+        },
+        SlateKind::FallingStarlight => match slot_idx {
+            0 | 1 => ("小型天賦", filter_tiers(&[TalentTier::Minor], None)),
+            2 => (
+                "小型 / 中型 / 傳奇中型",
+                filter_tiers(
+                    &[TalentTier::Minor, TalentTier::Medium, TalentTier::LegendaryMedium],
+                    None,
+                ),
+            ),
+            _ => (
+                "中型 / 傳奇中型天賦",
+                filter_tiers(&[TalentTier::Medium, TalentTier::LegendaryMedium], None),
+            ),
+        },
+        SlateKind::CornerOfDivinity => (
+            "傳奇中型天賦（全神系）",
+            filter_tiers(&[TalentTier::LegendaryMedium], None),
+        ),
+        SlateKind::PlutoTrial | SlateKind::PlutoTaint => {
+            if slot_idx < 2 {
+                (
+                    "固定天賦",
+                    filter_tiers(&[TalentTier::Medium, TalentTier::LegendaryMedium], None),
+                )
+            } else {
+                let brand_n = if variant == 1 { 2 } else { 3 };
+                let _ = brand_n;
+                (
+                    "烙印天賦點",
+                    SLATE_TALENTS
+                        .iter()
+                        .filter(|t| t.id.starts_with("pluto_brand_"))
+                        .collect(),
+                )
+            }
+        }
+        SlateKind::PlutoExile => match slot_idx {
+            0 => (
+                "冥王的權柄（放逐流派機制）",
+                SLATE_TALENTS
+                    .iter()
+                    .filter(|t| t.id.starts_with("pluto_exile_"))
+                    .collect(),
+            ),
+            1 => (
+                "冥王的權柄（固定屬性）",
+                filter_tiers(&[TalentTier::Medium, TalentTier::LegendaryMedium], None),
+            ),
+            2 | 3 => (
+                "固定天賦",
+                filter_tiers(&[TalentTier::Medium, TalentTier::LegendaryMedium], None),
+            ),
+            _ => (
+                "烙印天賦點",
+                SLATE_TALENTS
+                    .iter()
+                    .filter(|t| t.id.starts_with("pluto_brand_"))
+                    .collect(),
+            ),
+        },
+        _ => ("", Vec::new()),
+    }
+}
+
+/// 盤面上已置入的單塊神格石板
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlacedSlate {
+    pub uid: u64,
+    pub kind: SlateKind,
+    pub god: GodKind,
+    pub x: i32,
+    pub y: i32,
+    /// 旋轉次數 (0..=3，每次順時針 90°)
+    #[serde(default)]
+    pub rotation: u8,
+    #[serde(default)]
+    pub flip_h: bool,
+    #[serde(default)]
+    pub flip_v: bool,
+    /// 冥王變體（審判/浸染：0=完整3格, 1=殘缺2格；放逐：0=左上, 1=右上, 2=右下, 3=左下）
+    #[serde(default)]
+    pub variant: u8,
+    /// 相鄰複製方向（星星蛾火：上下左右；寰空神隙：左右/上下）
+    #[serde(default)]
+    pub copy_dir: CopyDirection,
+    /// 各天賦槽所選的天賦 ID（None 表示空置）
+    #[serde(default)]
+    pub talent_ids: Vec<Option<String>>,
+    /// 選填：自訂 / OCR 附加詞條（一行一條），相容賽季最新詞條
+    #[serde(default)]
+    pub custom_raw_text: String,
+}
+
+impl PlacedSlate {
+    pub fn new(uid: u64, kind: SlateKind, x: i32, y: i32) -> Self {
+        let count = kind.slot_count(0);
+        Self {
+            uid,
+            kind,
+            god: GodKind::War,
+            x,
+            y,
+            rotation: 0,
+            flip_h: false,
+            flip_v: false,
+            variant: 0,
+            copy_dir: match kind {
+                SlateKind::VoidRift => CopyDirection::Left,
+                _ => CopyDirection::Up,
+            },
+            talent_ids: vec![None; count],
+            custom_raw_text: String::new(),
+        }
+    }
+
+    pub fn ensure_slot_len(&mut self) {
+        let target = self.kind.slot_count(self.variant);
+        self.talent_ids.resize(target, None);
+    }
+
+    /// 計算經過旋轉與翻轉後的正規化相對座標（min_x=0, min_y=0）
+    pub fn local_cells(&self) -> Vec<(i32, i32)> {
+        transform_cells(
+            &self.kind.base_cells(self.variant),
+            self.rotation,
+            self.flip_h,
+            self.flip_v,
+        )
+    }
+
+    /// 計算目前在 6×6 棋盤上的實際佔用格座標
+    pub fn world_cells(&self) -> Vec<(i32, i32)> {
+        self.local_cells()
+            .into_iter()
+            .map(|(dx, dy)| (self.x + dx, self.y + dy))
+            .collect()
+    }
+
+    /// 取得此石板已填入的冥王烙印天賦數量與上限 (filled, required)
+    pub fn pluto_brand_progress(&self) -> (usize, usize) {
+        match self.kind {
+            SlateKind::PlutoTrial | SlateKind::PlutoTaint => {
+                let req = if self.variant == 1 { 2 } else { 3 };
+                let filled = self
+                    .talent_ids
+                    .iter()
+                    .skip(2)
+                    .take(req)
+                    .filter(|s| s.is_some())
+                    .count();
+                (filled, req)
+            }
+            SlateKind::PlutoExile => {
+                let filled = self
+                    .talent_ids
+                    .iter()
+                    .skip(4)
+                    .take(3)
+                    .filter(|s| s.is_some())
+                    .count();
+                (filled, 3)
+            }
+            _ => (0, 0),
+        }
+    }
+}
+
+pub fn transform_cells(
+    base: &[(i32, i32)],
+    rotation: u8,
+    flip_h: bool,
+    flip_v: bool,
+) -> Vec<(i32, i32)> {
+    let mut pts: Vec<(i32, i32)> = base
+        .iter()
+        .map(|&(mut x, mut y)| {
+            if flip_h {
+                x = -x;
+            }
+            if flip_v {
+                y = -y;
+            }
+            for _ in 0..(rotation % 4) {
+                let nx = -y;
+                let ny = x;
+                x = nx;
+                y = ny;
+            }
+            (x, y)
+        })
+        .collect();
+    let min_x = pts.iter().map(|p| p.0).min().unwrap_or(0);
+    let min_y = pts.iter().map(|p| p.1).min().unwrap_or(0);
+    for p in &mut pts {
+        p.0 -= min_x;
+        p.1 -= min_y;
+    }
+    pts
+}
+
+/// 整個 6×6 神格石板盤面配置（直接嵌入 BuildContext 持久化與匯入/匯出）
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SlateBoard {
+    #[serde(default)]
+    pub slates: Vec<PlacedSlate>,
+    #[serde(default = "default_next_uid")]
+    pub next_uid: u64,
+}
+
+fn default_next_uid() -> u64 {
+    1
+}
+
+impl SlateBoard {
+    pub fn has_any_pluto(&self) -> bool {
+        self.slates.iter().any(|s| s.kind.is_pluto())
+    }
+
+    pub fn count_kind(&self, kind: SlateKind) -> usize {
+        self.slates.iter().filter(|s| s.kind == kind).count()
+    }
+
+    /// 檢查是否允許從石板庫再置入此種類石板（含冥王互斥與同名上限 1 規則）
+    pub fn can_add_kind(&self, kind: SlateKind) -> Result<(), String> {
+        if kind.is_pluto() && self.has_any_pluto() {
+            return Err(format!("{} 可置入數量已達上限（冥王的神格限裝 1 塊）", kind.name_zh()));
+        }
+        if let Some(limit) = kind.max_count() {
+            if self.count_kind(kind) >= limit {
+                return Err(format!("{} 可置入數量已達上限（限 {} 塊）", kind.name_zh(), limit));
+            }
+        }
+        Ok(())
+    }
+
+    /// 檢查一組世界座標是否合法且不與其他石板重疊
+    pub fn can_place_cells(&self, cells: &[(i32, i32)], ignore_uid: Option<u64>) -> bool {
+        let mut occupied = HashSet::new();
+        for s in &self.slates {
+            if Some(s.uid) == ignore_uid {
+                continue;
+            }
+            for c in s.world_cells() {
+                occupied.insert(c);
+            }
+        }
+        cells
+            .iter()
+            .all(|&(x, y)| is_playable_cell(x, y) && !occupied.contains(&(x, y)))
+    }
+
+    /// 自動尋找盤面第一個合法空位並置入石板（若預設旋轉放不下，會嘗試旋轉方向）
+    pub fn try_add_slate(&mut self, kind: SlateKind) -> Result<u64, String> {
+        self.can_add_kind(kind)?;
+        let rotations: &[u8] = if kind.can_rotate() { &[0, 1, 2, 3] } else { &[0] };
+        let flips: &[bool] = if kind.can_flip_h() { &[false, true] } else { &[false] };
+
+        for &flip_h in flips {
+            for &rot in rotations {
+                let local = transform_cells(&kind.base_cells(0), rot, flip_h, false);
+                for y in 0..BOARD_SIZE as i32 {
+                    for x in 0..BOARD_SIZE as i32 {
+                        let world: Vec<(i32, i32)> =
+                            local.iter().map(|&(dx, dy)| (x + dx, y + dy)).collect();
+                        if self.can_place_cells(&world, None) {
+                            let uid = self.next_uid.max(1);
+                            self.next_uid = uid + 1;
+                            let mut slate = PlacedSlate::new(uid, kind, x, y);
+                            slate.rotation = rot;
+                            slate.flip_h = flip_h;
+                            self.slates.push(slate);
+                            return Ok(uid);
+                        }
+                    }
+                }
+            }
+        }
+        Err(format!("棋盤空間不足，無法置入「{}」", kind.name_zh()))
+    }
+
+    pub fn get(&self, uid: u64) -> Option<&PlacedSlate> {
+        self.slates.iter().find(|s| s.uid == uid)
+    }
+
+    pub fn get_mut(&mut self, uid: u64) -> Option<&mut PlacedSlate> {
+        self.slates.iter_mut().find(|s| s.uid == uid)
+    }
+
+    pub fn remove(&mut self, uid: u64) -> bool {
+        let before = self.slates.len();
+        self.slates.retain(|s| s.uid != uid);
+        self.slates.len() != before
+    }
+
+    pub fn slate_at_cell(&self, x: i32, y: i32) -> Option<u64> {
+        for s in &self.slates {
+            if s.world_cells().contains(&(x, y)) {
+                return Some(s.uid);
+            }
+        }
+        None
+    }
+
+    pub fn try_move(&mut self, uid: u64, dx: i32, dy: i32) -> bool {
+        let Some(slate) = self.get(uid).cloned() else {
+            return false;
+        };
+        let next_cells: Vec<(i32, i32)> = slate
+            .local_cells()
+            .into_iter()
+            .map(|(lx, ly)| (slate.x + dx + lx, slate.y + dy + ly))
+            .collect();
+        if self.can_place_cells(&next_cells, Some(uid)) {
+            if let Some(s) = self.get_mut(uid) {
+                s.x += dx;
+                s.y += dy;
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn try_move_to(&mut self, uid: u64, nx: i32, ny: i32) -> bool {
+        let Some(slate) = self.get(uid).cloned() else {
+            return false;
+        };
+        let next_cells: Vec<(i32, i32)> = slate
+            .local_cells()
+            .into_iter()
+            .map(|(lx, ly)| (nx + lx, ny + ly))
+            .collect();
+        if self.can_place_cells(&next_cells, Some(uid)) {
+            if let Some(s) = self.get_mut(uid) {
+                s.x = nx;
+                s.y = ny;
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn try_transform(
+        &mut self,
+        uid: u64,
+        next_rot: u8,
+        next_flip_h: bool,
+        next_flip_v: bool,
+        next_variant: u8,
+    ) -> bool {
+        let Some(slate) = self.get(uid).cloned() else {
+            return false;
+        };
+        let local = transform_cells(
+            &slate.kind.base_cells(next_variant),
+            next_rot,
+            next_flip_h,
+            next_flip_v,
+        );
+        // Try current position first, then slight shifts up to ±2 so rotating near edges feels effortless!
+        let shifts = [
+            (0, 0),
+            (-1, 0),
+            (1, 0),
+            (0, -1),
+            (0, 1),
+            (-1, -1),
+            (1, -1),
+            (-1, 1),
+            (1, 1),
+            (-2, 0),
+            (2, 0),
+            (0, -2),
+            (0, 2),
+        ];
+        for (sx, sy) in shifts {
+            let world: Vec<(i32, i32)> = local
+                .iter()
+                .map(|&(lx, ly)| (slate.x + sx + lx, slate.y + sy + ly))
+                .collect();
+            if self.can_place_cells(&world, Some(uid)) {
+                if let Some(s) = self.get_mut(uid) {
+                    s.x += sx;
+                    s.y += sy;
+                    s.rotation = next_rot % 4;
+                    s.flip_h = next_flip_h;
+                    s.flip_v = next_flip_v;
+                    s.variant = next_variant;
+                    s.ensure_slot_len();
+                }
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn has_any_configured_affixes(&self) -> bool {
+        self.slates.iter().any(|s| {
+            s.talent_ids.iter().any(|t| t.is_some()) || !s.custom_raw_text.trim().is_empty()
+        })
+    }
+}
+
+/// 單條盤面結算詞條（用於右側總覽顯示與 DPS 計算）
+#[derive(Debug, Clone)]
+pub struct ResolvedSlateEntry {
+    pub source_slate_uid: u64,
+    pub source_label: String,
+    pub talent_id: Option<String>,
+    pub tier: TalentTier,
+    pub display_text: String,
+    pub calc_mod: String,
+    pub scale_factor: f64,
+    pub unique_limit: bool,
+    pub active: bool,
+    pub inactive_reason: Option<String>,
+}
+
+/// 整個神格石板棋盤的即時結算結果
+#[derive(Debug, Clone, Default)]
+pub struct SlateBoardEval {
+    pub active_entries: Vec<ResolvedSlateEntry>,
+    pub inactive_entries: Vec<ResolvedSlateEntry>,
+    /// 冥王：審判 連線增幅的格子與石板 UID
+    pub trial_line_cells: HashSet<(i32, i32)>,
+    pub trial_boosted_uids: HashSet<u64>,
+    /// 冥王：浸染 正交投影目標石板 UID
+    pub taint_projected_uids: HashSet<u64>,
+    /// 冥王：放逐 相鄰與不相鄰石板統計 (adjacent_count, non_adjacent_count)
+    pub exile_counts: (usize, usize),
+}
+
+impl SlateBoardEval {
+    /// 將所有已生效詞條轉為 ParsedAffix 供 8 大乘區 DPS 計算引擎直接累加
+    pub fn to_parsed_affixes(&self) -> Vec<(String, ParsedAffix)> {
+        let mut out = Vec::new();
+        for entry in &self.active_entries {
+            if entry.calc_mod.trim().is_empty() {
+                continue;
+            }
+            for line in entry.calc_mod.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let mut parsed = parse_affix_line(trimmed, 0.96, 0.85);
+                if (entry.scale_factor - 1.0).abs() > 1e-6 {
+                    for v in &mut parsed.values {
+                        *v = (*v * entry.scale_factor * 100.0).round() / 100.0;
+                    }
+                    parsed.raw_text = format!(
+                        "{} (×{:.2})",
+                        parsed.raw_text, entry.scale_factor
+                    );
+                }
+                if parsed.bucket != DamageBucket::Unclassified
+                    && parsed.verification_status == VerificationStatus::Verified
+                {
+                    out.push((entry.source_label.clone(), parsed));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// 計算兩格之間正交直線上的所有中間格子（用於 冥王的神格：審判）
+fn orthogonal_between(a: (i32, i32), b: (i32, i32)) -> Vec<(i32, i32)> {
+    let mut cells = Vec::new();
+    if a.0 == b.0 {
+        let (lo, hi) = if a.1 < b.1 { (a.1, b.1) } else { (b.1, a.1) };
+        for y in (lo + 1)..hi {
+            cells.push((a.0, y));
+        }
+    } else if a.1 == b.1 {
+        let (lo, hi) = if a.0 < b.0 { (a.0, b.0) } else { (b.0, a.0) };
+        for x in (lo + 1)..hi {
+            cells.push((x, a.1));
+        }
+    }
+    cells
+}
+
+/// 完整結算 6×6 神格石板盤面：自身詞條 → 相鄰複製 → 冥王審判/浸染增幅 → 神格生效上限去重
+pub fn evaluate_slate_board(board: &SlateBoard) -> SlateBoardEval {
+    let mut eval = SlateBoardEval::default();
+    if board.slates.is_empty() {
+        return eval;
+    }
+
+    // Cell -> slate UID map
+    let mut cell_owner: HashMap<(i32, i32), u64> = HashMap::new();
+    for s in &board.slates {
+        for c in s.world_cells() {
+            cell_owner.insert(c, s.uid);
+        }
+    }
+
+    // Helper: get all orthogonally adjacent slate UIDs for a given slate
+    let adjacent_uids = |slate: &PlacedSlate| -> Vec<u64> {
+        let mut seen = Vec::new();
+        for (x, y) in slate.world_cells() {
+            for (dx, dy) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
+                if let Some(&other_uid) = cell_owner.get(&(x + dx, y + dy)) {
+                    if other_uid != slate.uid && !seen.contains(&other_uid) {
+                        seen.push(other_uid);
+                    }
+                }
+            }
+        }
+        seen
+    };
+
+    // Helper: get adjacent slate UIDs strictly in a given direction from a slate
+    let directional_uids = |slate: &PlacedSlate, dir: CopyDirection| -> Vec<u64> {
+        let (dx, dy) = dir.offset();
+        let mut seen = Vec::new();
+        for (x, y) in slate.world_cells() {
+            if let Some(&other_uid) = cell_owner.get(&(x + dx, y + dy)) {
+                if other_uid != slate.uid && !seen.contains(&other_uid) {
+                    seen.push(other_uid);
+                }
+            }
+        }
+        seen
+    };
+
+    // 1. Evaluate Pluto mechanics (審判 / 浸染 / 放逐)
+    let mut pluto_taint_brands: Vec<&'static SlateTalentDef> = Vec::new();
+    for s in &board.slates {
+        match s.kind {
+            SlateKind::PlutoTrial => {
+                let (filled, req) = s.pluto_brand_progress();
+                let nodes = s.world_cells();
+                for i in 0..nodes.len() {
+                    for j in (i + 1)..nodes.len() {
+                        for mid in orthogonal_between(nodes[i], nodes[j]) {
+                            eval.trial_line_cells.insert(mid);
+                            if filled >= req && req > 0 {
+                                if let Some(&target_uid) = cell_owner.get(&mid) {
+                                    if target_uid != s.uid {
+                                        eval.trial_boosted_uids.insert(target_uid);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            SlateKind::PlutoTaint => {
+                let (filled, req) = s.pluto_brand_progress();
+                if filled >= req && req > 0 {
+                    for tid in s.talent_ids.iter().skip(2).flatten() {
+                        if let Some(def) = find_talent(tid) {
+                            pluto_taint_brands.push(def);
+                        }
+                    }
+                    for uid in adjacent_uids(s) {
+                        eval.taint_projected_uids.insert(uid);
+                    }
+                }
+            }
+            SlateKind::PlutoExile => {
+                let adj = adjacent_uids(s);
+                let total_others = board.slates.len().saturating_sub(1);
+                eval.exile_counts = (adj.len(), total_others.saturating_sub(adj.len()));
+            }
+            _ => {}
+        }
+    }
+
+    // 2. Collect inherent talents per slate (before copy)
+    let mut inherent_talents: HashMap<u64, Vec<&'static SlateTalentDef>> = HashMap::new();
+    let mut raw_entries: Vec<ResolvedSlateEntry> = Vec::new();
+
+    for s in &board.slates {
+        let boosted = eval.trial_boosted_uids.contains(&s.uid);
+        let scale = if boosted { 1.70 } else { 1.0 };
+        let label = if s.kind.is_six_god() {
+            format!("{}({})", s.kind.short_label_zh(), s.god.short_zh())
+        } else {
+            s.kind.name_zh().to_string()
+        };
+
+        let mut list = Vec::new();
+        for tid in s.talent_ids.iter().flatten() {
+            if let Some(def) = find_talent(tid) {
+                list.push(def);
+                let disp = if boosted {
+                    format!("{} [審判 +70%]", def.text)
+                } else {
+                    def.text.to_string()
+                };
+                raw_entries.push(ResolvedSlateEntry {
+                    source_slate_uid: s.uid,
+                    source_label: label.clone(),
+                    talent_id: Some(def.id.to_string()),
+                    tier: def.tier,
+                    display_text: disp,
+                    calc_mod: def.calc_mod.to_string(),
+                    scale_factor: scale,
+                    unique_limit: def.unique_limit,
+                    active: true,
+                    inactive_reason: None,
+                });
+            }
+        }
+        inherent_talents.insert(s.uid, list);
+
+        // Optional custom/OCR lines
+        for line in s.custom_raw_text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            raw_entries.push(ResolvedSlateEntry {
+                source_slate_uid: s.uid,
+                source_label: label.clone(),
+                talent_id: None,
+                tier: TalentTier::Medium,
+                display_text: if boosted {
+                    format!("{} [自訂·審判 +70%]", trimmed)
+                } else {
+                    format!("{} [自訂]", trimmed)
+                },
+                calc_mod: trimmed.to_string(),
+                scale_factor: scale,
+                unique_limit: trimmed.contains("神格生效上限：1")
+                    || trimmed.contains("神格生效上限:1"),
+                active: true,
+                inactive_reason: None,
+            });
+        }
+    }
+
+    // 3. Adjacency-copying slates: 星星蛾火 / 蛾火燎原之刻 / 寰空神隙 / 眾星歸所
+    for s in &board.slates {
+        let boosted = eval.trial_boosted_uids.contains(&s.uid);
+        let scale = if boosted { 1.70 } else { 1.0 };
+        match s.kind {
+            SlateKind::MothFire => {
+                // 複製指定方向相鄰石板的「最後一條非核心天賦」
+                for target_uid in directional_uids(s, s.copy_dir) {
+                    if let Some(defs) = inherent_talents.get(&target_uid) {
+                        if let Some(last_non_core) = defs
+                            .iter()
+                            .rev()
+                            .find(|d| d.tier != TalentTier::Core)
+                            .copied()
+                        {
+                            raw_entries.push(ResolvedSlateEntry {
+                                source_slate_uid: s.uid,
+                                source_label: format!("星星蛾火(複製{})", s.copy_dir.label_zh()),
+                                talent_id: Some(last_non_core.id.to_string()),
+                                tier: last_non_core.tier,
+                                display_text: format!("{} [星星蛾火複製]", last_non_core.text),
+                                calc_mod: last_non_core.calc_mod.to_string(),
+                                scale_factor: scale,
+                                unique_limit: last_non_core.unique_limit,
+                                active: true,
+                                inactive_reason: None,
+                            });
+                        }
+                    }
+                }
+            }
+            SlateKind::PrairieFire => {
+                // 複製所有相鄰石板的「最後一條非核心天賦」
+                for target_uid in adjacent_uids(s) {
+                    if let Some(defs) = inherent_talents.get(&target_uid) {
+                        if let Some(last_non_core) = defs
+                            .iter()
+                            .rev()
+                            .find(|d| d.tier != TalentTier::Core)
+                            .copied()
+                        {
+                            raw_entries.push(ResolvedSlateEntry {
+                                source_slate_uid: s.uid,
+                                source_label: "蛾火燎原之刻".to_string(),
+                                talent_id: Some(last_non_core.id.to_string()),
+                                tier: last_non_core.tier,
+                                display_text: format!("{} [蛾火燎原複製]", last_non_core.text),
+                                calc_mod: last_non_core.calc_mod.to_string(),
+                                scale_factor: scale,
+                                unique_limit: last_non_core.unique_limit,
+                                active: true,
+                                inactive_reason: None,
+                            });
+                        }
+                    }
+                }
+            }
+            SlateKind::VoidRift => {
+                // 複製指定側相鄰石板的「中型或傳奇中型天賦」
+                for target_uid in directional_uids(s, s.copy_dir) {
+                    if let Some(defs) = inherent_talents.get(&target_uid) {
+                        for &def in defs {
+                            if matches!(
+                                def.tier,
+                                TalentTier::Medium | TalentTier::LegendaryMedium
+                            ) {
+                                raw_entries.push(ResolvedSlateEntry {
+                                    source_slate_uid: s.uid,
+                                    source_label: format!("寰空神隙({})", s.copy_dir.label_zh()),
+                                    talent_id: Some(def.id.to_string()),
+                                    tier: def.tier,
+                                    display_text: format!("{} [寰空神隙複製]", def.text),
+                                    calc_mod: def.calc_mod.to_string(),
+                                    scale_factor: scale,
+                                    unique_limit: def.unique_limit,
+                                    active: true,
+                                    inactive_reason: None,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            SlateKind::WhereStarsGather => {
+                // 複製全部正交相鄰石板的「普通中型天賦」（不可複製傳奇中型與核心天賦）
+                for target_uid in adjacent_uids(s) {
+                    if let Some(defs) = inherent_talents.get(&target_uid) {
+                        for &def in defs {
+                            if def.tier == TalentTier::Medium {
+                                raw_entries.push(ResolvedSlateEntry {
+                                    source_slate_uid: s.uid,
+                                    source_label: "眾星歸所".to_string(),
+                                    talent_id: Some(def.id.to_string()),
+                                    tier: def.tier,
+                                    display_text: format!("{} [眾星歸所複製]", def.text),
+                                    calc_mod: def.calc_mod.to_string(),
+                                    scale_factor: scale,
+                                    unique_limit: def.unique_limit,
+                                    active: true,
+                                    inactive_reason: None,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // 4. Pluto Taint 20% projection onto each orthogonally adjacent slate
+    if !pluto_taint_brands.is_empty() && !eval.taint_projected_uids.is_empty() {
+        for &target_uid in &eval.taint_projected_uids {
+            for &brand in &pluto_taint_brands {
+                raw_entries.push(ResolvedSlateEntry {
+                    source_slate_uid: target_uid,
+                    source_label: "冥王浸染投影(20%)".to_string(),
+                    talent_id: Some(format!("taint_{}_{}", target_uid, brand.id)),
+                    tier: TalentTier::PlutoBrand,
+                    display_text: format!("{} [浸染 20% 投影]", brand.text),
+                    calc_mod: brand.calc_mod.to_string(),
+                    scale_factor: 0.20,
+                    unique_limit: false,
+                    active: true,
+                    inactive_reason: None,
+                });
+            }
+        }
+    }
+
+    // 5. Deduplicate unique-limit affixes (`神格生效上限：1`) -> split into active vs inactive
+    let mut seen_unique: HashSet<String> = HashSet::new();
+    for mut entry in raw_entries {
+        if entry.unique_limit {
+            let key = entry
+                .talent_id
+                .clone()
+                .unwrap_or_else(|| entry.display_text.clone());
+            if !seen_unique.insert(key) {
+                entry.active = false;
+                entry.inactive_reason = Some("超過「神格生效上限：1」限制".to_string());
+                eval.inactive_entries.push(entry);
+                continue;
+            }
+        }
+        eval.active_entries.push(entry);
+    }
+
+    eval
+}

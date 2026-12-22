@@ -1,6 +1,7 @@
 use tli_assistant::calculator::{calculate_build_dps, calculate_marginal_gains, compare_builds};
 use tli_assistant::models::{
-    BuildContext, DamageBucket, EquipmentItem, GearSlot, SlateNode, VerificationStatus,
+    BuildContext, DamageBucket, EquipmentItem, GearSlot, SkillSetup, SlateNode, SupportCategory,
+    SupportGem, VerificationStatus,
 };
 use tli_assistant::ocr::parse_affix_line;
 
@@ -123,4 +124,136 @@ fn test_skill_link_slots_sync_and_passive_aura_dps() {
     let with_aura = calculate_build_dps(&ctx, false);
     let ratio = with_aura.estimated_dps / base.estimated_dps;
     assert!((ratio - 1.25).abs() < 0.01);
+}
+
+#[test]
+fn test_skill_level_scaling_and_support_category() {
+    let mut spell = SkillSetup::default();
+    assert_eq!(spell.level, 20);
+    assert!(spell.is_spell);
+
+    // Lv.20 exact spell stats
+    spell.apply_skill_level_scaling(100.0, 200.0, 1.40, 2.5, 8.0, true, 20);
+    assert_eq!(spell.level, 20);
+    assert_eq!(spell.verification_status, VerificationStatus::Verified);
+    assert_eq!(spell.base_flat_min, 100.0);
+    assert_eq!(spell.base_flat_max, 200.0);
+    assert_eq!(spell.added_damage_effectiveness, 1.40);
+    assert_eq!(spell.base_speed, 2.5);
+    assert_eq!(spell.base_crit_chance_pct, 8.0);
+
+    // Lv.21 spell: flat * 1.105^1, effectiveness unchanged
+    spell.apply_skill_level_scaling(100.0, 200.0, 1.40, 2.5, 8.0, true, 21);
+    assert_eq!(spell.level, 21);
+    assert!((spell.base_flat_min - 110.5).abs() < 1e-6);
+    assert!((spell.base_flat_max - 221.0).abs() < 1e-6);
+    assert!((spell.added_damage_effectiveness - 1.40).abs() < 1e-9);
+
+    // Lv.30 spell: flat * 1.105^10, effectiveness unchanged
+    spell.apply_skill_level_scaling(100.0, 200.0, 1.40, 2.5, 8.0, true, 30);
+    assert_eq!(spell.level, 30);
+    let expected_lv30_mult = 1.105_f64.powi(10);
+    assert!((spell.base_flat_min - 100.0 * expected_lv30_mult).abs() < 1e-6);
+    assert!((spell.base_flat_max - 200.0 * expected_lv30_mult).abs() < 1e-6);
+    assert!((spell.added_damage_effectiveness - 1.40).abs() < 1e-9);
+
+    // Attack skill (!is_spell): Lv.20 vs Lv.21 vs Lv.30
+    let mut attack = SkillSetup::default();
+    attack.apply_skill_level_scaling(50.0, 90.0, 2.00, 1.8, 7.5, false, 20);
+    assert!(!attack.is_spell);
+    assert_eq!(attack.base_flat_min, 50.0);
+    assert_eq!(attack.added_damage_effectiveness, 2.00);
+
+    attack.apply_skill_level_scaling(50.0, 90.0, 2.00, 1.8, 7.5, false, 21);
+    assert!((attack.base_flat_min - 50.0 * 1.06).abs() < 1e-6);
+    assert!((attack.added_damage_effectiveness - 2.00 * 1.035).abs() < 1e-6);
+
+    attack.apply_skill_level_scaling(50.0, 90.0, 2.00, 1.8, 7.5, false, 30);
+    assert!((attack.base_flat_min - 50.0 * 1.06_f64.powi(10)).abs() < 1e-6);
+    assert!((attack.added_damage_effectiveness - 2.00 * (1.0 + 0.035 * 10.0)).abs() < 1e-6);
+
+    // SupportCategory default & special variants
+    assert_eq!(SupportCategory::default(), SupportCategory::NormalActive);
+    let noble = SupportGem {
+        name: "裂變火球：炎爆 (華貴)".to_string(),
+        icon_url: String::new(),
+        more_pct: 42.0,
+        category: SupportCategory::Noble,
+    };
+    assert_eq!(noble.category, SupportCategory::Noble);
+}
+
+#[test]
+fn test_91tob_slate_board_geometry_copy_dedup_and_dps() {
+    use tli_assistant::slates::{
+        evaluate_slate_board, is_playable_cell, CopyDirection, SlateBoard, SlateKind, BOARD_SIZE,
+    };
+
+    // 1. Verify exact 6×6 octagonal 2-4-6-6-4-2 = 24 playable cells
+    let mut playable = 0;
+    for y in 0..BOARD_SIZE as i32 {
+        for x in 0..BOARD_SIZE as i32 {
+            if is_playable_cell(x, y) {
+                playable += 1;
+            }
+        }
+    }
+    assert_eq!(playable, 24);
+    assert!(!is_playable_cell(0, 0));
+    assert!(is_playable_cell(2, 0));
+    assert!(is_playable_cell(0, 2));
+
+    // 2. Placement limits & Pluto mutual exclusion
+    let mut board = SlateBoard::default();
+    let trial_uid = board.try_add_slate(SlateKind::PlutoTrial).expect("add PlutoTrial");
+    assert!(board.try_add_slate(SlateKind::PlutoTaint).is_err());
+    assert!(board.try_add_slate(SlateKind::PlutoExile).is_err());
+    board.remove(trial_uid);
+
+    // 3. Replicate 91TOB exact scenario:
+    //    SixGodSquare (2×2) at (2, 0) with "+18% 傷害" (Medium) + "格擋回復 (上限:1)" (LegendaryMedium)
+    //    CornerOfDivinity with duplicate "格擋回復 (上限:1)"
+    //    WhereStarsGather adjacent to SixGodSquare -> copies ONLY normal Medium "+18% 傷害", NOT LegendaryMedium!
+    let sq_uid = board.try_add_slate(SlateKind::SixGodSquare).expect("add 2x2");
+    assert!(board.try_move_to(sq_uid, 2, 0));
+    if let Some(s) = board.get_mut(sq_uid) {
+        s.talent_ids[0] = Some("med_dmg_18".to_string());
+        s.talent_ids[1] = Some("leg_block_rec_u1".to_string());
+    }
+
+    let stars_uid = board
+        .try_add_slate(SlateKind::WhereStarsGather)
+        .expect("add WhereStarsGather");
+    // Place WhereStarsGather at (2, 1) so its top arm (4,1) and left arm (2,2) touch SixGodSquare (2..=3, 0..=1)
+    assert!(board.try_move_to(stars_uid, 2, 1));
+    // Cannot add second WhereStarsGather (limit 1)
+    assert!(board.try_add_slate(SlateKind::WhereStarsGather).is_err());
+
+    let corner_uid = board
+        .try_add_slate(SlateKind::CornerOfDivinity)
+        .expect("add CornerOfDivinity");
+    if let Some(s) = board.get_mut(corner_uid) {
+        s.talent_ids[0] = Some("leg_block_rec_u1".to_string()); // duplicate unique_limit!
+        s.talent_ids[1] = Some("leg_more_15_u1".to_string()); // +15% More
+    }
+
+    let eval = evaluate_slate_board(&board);
+    // Active: med_dmg_18 (original) + leg_block_rec_u1 (first) + leg_more_15_u1 + med_dmg_18 (copied by WhereStarsGather) = 4
+    // Inactive: leg_block_rec_u1 (duplicate) = 1
+    assert_eq!(eval.active_entries.len(), 4);
+    assert_eq!(eval.inactive_entries.len(), 1);
+
+    // 4. Verify MothFire copies directional neighbor's last non-core talent and boosts DPS
+    let moth_uid = board.try_add_slate(SlateKind::MothFire).expect("add MothFire");
+    assert!(board.try_move_to(moth_uid, 1, 1)); // directly left of SixGodSquare at (2, 1)
+    if let Some(m) = board.get_mut(moth_uid) {
+        m.copy_dir = CopyDirection::Right;
+    }
+
+    let mut ctx = BuildContext::default();
+    ctx.main_skill.verification_status = VerificationStatus::Verified;
+    let base_dps = calculate_build_dps(&ctx, false).estimated_dps;
+    ctx.slate_board = board;
+    let with_slates_dps = calculate_build_dps(&ctx, false).estimated_dps;
+    assert!(with_slates_dps > base_dps * 1.20);
 }

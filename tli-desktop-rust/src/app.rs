@@ -2,23 +2,27 @@ use crate::assets::{
     default_gear_slot_icon_url, extract_template_numbers, format_affix_template_with_values,
     format_memory_base_stat, memory_base_options, memory_enhance_meta, skill_matches_tag,
     traits_for_hero, IconCache, AFFIX_CATEGORIES, AFFIX_TEMPLATES, GEAR_PRESETS, HERO_PRESETS,
-    MEMORY_FIXED_AFFIXES, MEMORY_RANDOM_AFFIXES, MEMORY_REVIVAL_AFFIXES, PASSIVE_SKILL_PRESETS,
-    SKILL_FILTER_TAGS, SKILL_PRESETS, SUPPORT_PRESETS,
+    MEMORY_FIXED_AFFIXES, MEMORY_RANDOM_AFFIXES, MEMORY_REVIVAL_AFFIXES, SKILL_FILTER_TAGS,
 };
 use crate::calculator::{calculate_marginal_gains, compare_builds, BuildDiff};
 use crate::capture::{capture_clipboard_image_base64, capture_primary_screen_base64};
 use crate::llm::{extract_tooltip_lines_from_image, LlmConfig, LlmProviderKind};
 use crate::models::{
-    BuildContext, DamageBucket, EquipmentItem, GearSlot, ParsedAffix, SkillLinkSlot, SlateNode,
-    SupportGem, VerificationStatus,
+    BuildContext, DamageBucket, EquipmentItem, GearSlot, ParsedAffix, SkillLinkSlot,
+    SupportCategory, SupportGem, VerificationStatus,
 };
 use crate::ocr::parse_affix_block;
+use crate::slate_ui::{show_slate_summary_card, SlateEditorUiState};
+use crate::tlidb_skills::{
+    ActiveSkillEntry, FULL_ACTIVE_SKILLS, FULL_PASSIVE_SKILLS, FULL_SUPPORT_SKILLS,
+};
 use crate::ui_widgets::{
     beveled_panel, paint_beveled_frame, paint_constellation_web, paint_gradient_bar,
-    paint_image_contain, paint_image_cover, paint_segmented_res_bar, paint_skill_hex_slot,
-    paint_support_hex_slot, ARCANE_BLUE, ARCANE_CYAN, BG_CANVAS, BG_INNER_CARD, BG_PANEL_DARK,
-    BG_RAIL, BRONZE_BORDER, BRONZE_DARK, EMBER_GOLD, EMBER_ORANGE, GREEN_UP, RARITY_LEGENDARY,
-    RARITY_PRECIOUS, RARITY_RARE, RED_DOWN, STEEL_BORDER, STEEL_DARK, TEXT_LIGHT, TEXT_MUTED,
+    paint_image_contain, paint_image_cover, paint_memory_emblem, paint_segmented_res_bar,
+    paint_skill_hex_slot, paint_support_hex_slot, titled_bronze_panel, ARCANE_BLUE, ARCANE_CYAN,
+    BG_CANVAS, BG_INNER_CARD, BG_PANEL_DARK, BG_RAIL, BRONZE_BORDER, BRONZE_DARK, EMBER_GOLD,
+    EMBER_ORANGE, GREEN_UP, RARITY_LEGENDARY, RARITY_PRECIOUS, RARITY_RARE, RED_DOWN,
+    STEEL_BORDER, STEEL_DARK, TEXT_LIGHT, TEXT_MUTED,
 };
 use eframe::egui;
 
@@ -73,6 +77,7 @@ enum ActiveModal {
         support_idx: usize,
     },
     Equipment(GearSlot),
+    SlateEditor,
 }
 
 pub struct TliDesktopApp {
@@ -90,15 +95,13 @@ pub struct TliDesktopApp {
     skill_search: String,
     skill_tag_filter: String,
     support_search: String,
+    support_cat_filter: usize, // 0=全部, 1=一般輔助, 2=觸媒, 3=華貴, 4=崇高
+    support_only_matching_target: bool,
     gear_modal_tab: GearModalTab,
     craft_category: String,
     craft_template_idx: usize,
     craft_val1: f64,
     craft_val2: f64,
-    memory_craft_category: String,
-    memory_craft_template_idx: usize,
-    memory_craft_val1: f64,
-    memory_craft_val2: f64,
 
     // Equipment modal buffer
     edit_gear_name: String,
@@ -106,9 +109,8 @@ pub struct TliDesktopApp {
     edit_gear_text: String,
     edit_gear_preview: Vec<ParsedAffix>,
 
-    // Slate editor state
-    new_slate_name: String,
-    new_slate_text: String,
+    // Slate editor state (91TOB 6×6 Divinity Slate Editor)
+    slate_editor_ui: SlateEditorUiState,
 
     // Pluggable LLM config
     llm_config: LlmConfig,
@@ -120,6 +122,17 @@ impl TliDesktopApp {
         configure_cjk_fonts(&cc.egui_ctx);
         apply_style_c_theme(&cc.egui_ctx);
         let mut initial = BuildContext::default();
+        if let Some(fireball) = FULL_ACTIVE_SKILLS.iter().find(|s| s.name == "裂變火球") {
+            initial.main_skill.apply_skill_level_scaling(
+                fireball.lv20_flat_min,
+                fireball.lv20_flat_max,
+                fireball.lv20_effectiveness,
+                fireball.base_speed,
+                fireball.base_crit_pct,
+                fireball.is_spell,
+                20,
+            );
+        }
         initial.sync_main_skill_from_active_slot0();
         let (v1, v2) = AFFIX_TEMPLATES
             .first()
@@ -138,24 +151,60 @@ impl TliDesktopApp {
             skill_search: String::new(),
             skill_tag_filter: "全部".to_string(),
             support_search: String::new(),
+            support_cat_filter: 0,
+            support_only_matching_target: true,
             gear_modal_tab: GearModalTab::QuickPick,
             craft_category: "全部".to_string(),
             craft_template_idx: 0,
             craft_val1: v1,
             craft_val2: v2,
-            memory_craft_category: "全部".to_string(),
-            memory_craft_template_idx: 0,
-            memory_craft_val1: v1,
-            memory_craft_val2: v2,
             edit_gear_name: String::new(),
             edit_gear_icon_url: String::new(),
             edit_gear_text: String::new(),
             edit_gear_preview: Vec::new(),
-            new_slate_name: "神格石板 #1".to_string(),
-            new_slate_text: "額外 +12% 傷害\n+25% 暴擊傷害".to_string(),
+            slate_editor_ui: SlateEditorUiState::default(),
             llm_config: LlmConfig::default(),
-            status_message: "就緒：頂部切換英雄與特性，四象限配置追憶／五連技能／裝備／計算面板；點擊彈窗外部或按 Esc 即可關閉彈窗。".to_string(),
+            status_message: "就緒：三欄統一古銅金軍械庫（左：追憶＋五連技能 / 中：2×5 大圖示裝備 / 右：滿高數值面板），已載入 TLIDB 766 項完整技能！".to_string(),
         }
+    }
+
+    fn apply_active_skill_level(&mut self, slot_idx: usize, level: u32) {
+        let clamped = level.clamp(1, 30);
+        let skill_name = if let Some(slot) = self.sandbox_bd.active_skills.get_mut(slot_idx) {
+            slot.level = clamped;
+            slot.name.clone()
+        } else {
+            return;
+        };
+        if slot_idx == 0 {
+            if let Some(entry) = FULL_ACTIVE_SKILLS.iter().find(|s| s.name == skill_name) {
+                self.sandbox_bd.main_skill.apply_skill_level_scaling(
+                    entry.lv20_flat_min,
+                    entry.lv20_flat_max,
+                    entry.lv20_effectiveness,
+                    entry.base_speed,
+                    entry.base_crit_pct,
+                    entry.is_spell,
+                    clamped,
+                );
+            }
+            self.sandbox_bd.sync_main_skill_from_active_slot0();
+        }
+    }
+
+    fn equip_active_skill_entry(&mut self, slot_idx: usize, entry: &ActiveSkillEntry) {
+        let lv = self
+            .sandbox_bd
+            .active_skills
+            .get(slot_idx)
+            .map(|s| s.level)
+            .unwrap_or(20);
+        if let Some(slot) = self.sandbox_bd.active_skills.get_mut(slot_idx) {
+            slot.name = entry.name.to_string();
+            slot.icon_url = entry.icon_url.to_string();
+            slot.level = lv;
+        }
+        self.apply_active_skill_level(slot_idx, lv);
     }
 
     fn get_skill_slot(&self, sref: SkillSlotRef) -> Option<&SkillLinkSlot> {
@@ -562,20 +611,20 @@ impl eframe::App for TliDesktopApp {
 }
 
 impl TliDesktopApp {
-    /// 2×2 四象限布局：左上追憶 / 左下五連技能 / 右上裝備 / 右下計算面板
+    /// 三欄統一古銅金布局：左（追憶＋五連技能）/ 中（2×5 滿高大圖示裝備）/ 右（滿高數值與計算面板）
     fn ui_armory_quadrant_layout(&mut self, ui: &mut egui::Ui, diff: &BuildDiff) {
         let total_w = ui.available_width();
         let total_h = ui.available_height();
-        let gap = 10.0_f32;
-        // Reserve generous right margin so beveled frames + scrollbars never touch window edge
-        let usable_w = (total_w - gap - 8.0).max(600.0);
-        let left_w = (usable_w * 0.50).floor();
-        let right_w = (usable_w - left_w).floor();
+        let gap = 8.0_f32;
+        let usable_w = (total_w - gap * 2.0 - 6.0).max(900.0);
+        let left_w = (usable_w * 0.39).floor();
+        let mid_w = (usable_w * 0.22).floor().clamp(210.0, 290.0);
+        let right_w = (usable_w - left_w - mid_w).floor().max(320.0);
 
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
 
-            // LEFT COLUMN: Top-Left = 追憶 (Memories), Bottom-Left = 技能 (5 Active + 4 Passive 5-Link)
+            // LEFT COLUMN (~39%): Top = 英雄追憶, Bottom = 技能五連星陣 (both unified bronze-gold!)
             ui.allocate_ui_with_layout(
                 egui::vec2(left_w, total_h),
                 egui::Layout::top_down(egui::Align::Min),
@@ -583,17 +632,15 @@ impl TliDesktopApp {
                     ui.set_min_width(left_w);
                     ui.set_max_width(left_w);
                     egui::ScrollArea::vertical()
-                        .id_salt("left_quadrant_scroll")
+                        .id_salt("left_col_scroll")
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            ui.set_max_width((left_w - 10.0).max(200.0));
-                            // Top-Left: Hero Memories (Lv.45 / Lv.60 / Lv.75)
-                            beveled_panel(ui, BRONZE_BORDER, BRONZE_DARK, |ui| {
+                            ui.set_max_width((left_w - 6.0).max(200.0));
+                            titled_bronze_panel(ui, "英雄追憶", |ui| {
                                 self.ui_memories_quadrant(ui);
                             });
-                            ui.add_space(10.0);
-                            // Bottom-Left: In-Game 5 Active + 4 Passive & 5-Link Constellation
-                            beveled_panel(ui, STEEL_BORDER, STEEL_DARK, |ui| {
+                            ui.add_space(8.0);
+                            titled_bronze_panel(ui, "技能五連星陣", |ui| {
                                 self.ui_skills_5link_quadrant(ui);
                             });
                         });
@@ -602,7 +649,28 @@ impl TliDesktopApp {
 
             ui.add_space(gap);
 
-            // RIGHT COLUMN: Top-Right = 裝備 (5×2 Gear Grid), Bottom-Right = 計算面板 (4 Tabs)
+            // MIDDLE COLUMN (~22%, full height): 2×5 Vertical Large Equipment Armory!
+            ui.allocate_ui_with_layout(
+                egui::vec2(mid_w, total_h),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_min_width(mid_w);
+                    ui.set_max_width(mid_w);
+                    egui::ScrollArea::vertical()
+                        .id_salt("mid_gear_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.set_max_width((mid_w - 6.0).max(180.0));
+                            titled_bronze_panel(ui, "裝備庫", |ui| {
+                                self.ui_equipment_5x2_quadrant(ui);
+                            });
+                        });
+                },
+            );
+
+            ui.add_space(gap);
+
+            // RIGHT COLUMN (~39%, full height): Unified Bronze-Gold Stats & Analytics Panel!
             ui.allocate_ui_with_layout(
                 egui::vec2(right_w, total_h),
                 egui::Layout::top_down(egui::Align::Min),
@@ -610,17 +678,11 @@ impl TliDesktopApp {
                     ui.set_min_width(right_w);
                     ui.set_max_width(right_w);
                     egui::ScrollArea::vertical()
-                        .id_salt("right_quadrant_scroll")
+                        .id_salt("right_col_scroll")
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            ui.set_max_width((right_w - 10.0).max(200.0));
-                            // Top-Right: 5×2 Equipment Armory
-                            beveled_panel(ui, BRONZE_BORDER, BRONZE_DARK, |ui| {
-                                self.ui_equipment_5x2_quadrant(ui);
-                            });
-                            ui.add_space(10.0);
-                            // Bottom-Right: Calculation & Analytics Panel
-                            beveled_panel(ui, STEEL_BORDER, STEEL_DARK, |ui| {
+                            ui.set_max_width((right_w - 6.0).max(240.0));
+                            titled_bronze_panel(ui, "數值與計算面板", |ui| {
                                 self.ui_right_analytics_tabs(ui, diff);
                             });
                         });
@@ -629,28 +691,14 @@ impl TliDesktopApp {
         });
     }
 
-    /// 左上象限：追憶（Lv.45 本源 / Lv.60 守己 / Lv.75 奮進）
+    /// 左上：英雄追憶（3 張圓形徽章卡，含至臻 Lv.50 膠囊）
     fn ui_memories_quadrant(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.colored_label(
-                EMBER_GOLD,
-                egui::RichText::new("✨ 英雄追憶 (Lv.45 / Lv.60 / Lv.75)").size(13.5).strong(),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("編輯特性詞條").clicked() {
-                    self.hero_search.clear();
-                    self.active_modal = ActiveModal::HeroPicker;
-                }
-            });
-        });
-        ui.add_space(6.0);
-
         let total_w = ui.available_width();
         let gap = 8.0_f32;
-        let card_w = ((total_w - gap * 2.0) / 3.0).max(90.0);
-        let card_h = 84.0_f32;
+        let card_w = ((total_w - gap * 2.0) / 3.0).max(84.0);
+        let card_h = 114.0_f32;
         let titles = ["Lv.45 本源追憶", "Lv.60 守己追憶", "Lv.75 奮進追憶"];
-        let accents = [ARCANE_CYAN, RARITY_PRECIOUS, EMBER_GOLD];
+        let accents = [EMBER_ORANGE, ARCANE_CYAN, EMBER_GOLD];
         let mut clicked_mem: Option<usize> = None;
 
         ui.horizontal(|ui| {
@@ -659,10 +707,12 @@ impl TliDesktopApp {
                 let mem = self.sandbox_bd.hero.memories.get(idx);
                 let enabled = mem.map(|m| m.enabled).unwrap_or(true);
                 let name = mem.map(|m| m.name.trim()).unwrap_or("");
+                let enh_lv = mem.map(|m| m.enhance_level).unwrap_or(50);
                 let affixes_cnt = mem
                     .map(|m| m.raw_text.lines().filter(|l| !l.trim().is_empty()).count())
                     .unwrap_or(0);
                 let has_data = !name.is_empty() || affixes_cnt > 0;
+                let (rarity_name, _, _) = memory_enhance_meta(enh_lv);
                 let accent = accents[idx];
 
                 let (rect, resp) =
@@ -673,14 +723,14 @@ impl TliDesktopApp {
                 } else if has_data && enabled {
                     accent
                 } else {
-                    STEEL_BORDER
+                    BRONZE_DARK
                 };
 
                 if (has_data && enabled) || hovered {
                     ui.painter().rect_filled(
                         rect.expand(1.5),
                         egui::Rounding::same(7.0),
-                        border.gamma_multiply(if hovered { 0.25 } else { 0.14 }),
+                        border.gamma_multiply(if hovered { 0.24 } else { 0.12 }),
                     );
                 }
                 ui.painter().rect(
@@ -690,57 +740,56 @@ impl TliDesktopApp {
                     egui::Stroke::new(if hovered || has_data { 1.6_f32 } else { 1.1_f32 }, border),
                 );
 
-                // Top color strip
-                ui.painter().rect_filled(
-                    egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), 20.0)),
-                    egui::Rounding::same(5.0),
-                    accent.gamma_multiply(0.22),
-                );
+                // Circular Arcane Memory Emblem (matching approved mockup!)
+                let emb_center = egui::pos2(rect.center().x, rect.top() + 34.0);
+                paint_memory_emblem(ui.painter(), emb_center, 24.0, idx, has_data && enabled);
+
                 ui.painter().text(
-                    egui::pos2(rect.center().x, rect.top() + 10.0),
+                    egui::pos2(rect.center().x, rect.top() + 72.0),
                     egui::Align2::CENTER_CENTER,
                     titles[idx],
                     egui::FontId::proportional(11.0),
-                    accent,
-                );
-
-                let display_name = if !name.is_empty() {
-                    name
-                } else if affixes_cnt > 0 {
-                    "已自訂追憶"
-                } else {
-                    "＋ 點擊選擇追憶"
-                };
-                ui.painter().text(
-                    egui::pos2(rect.center().x, rect.center().y + 5.0),
-                    egui::Align2::CENTER_CENTER,
-                    display_name,
-                    egui::FontId::proportional(11.5),
                     if has_data { TEXT_LIGHT } else { TEXT_MUTED },
                 );
 
-                let sub = if !enabled {
-                    "已停用".to_string()
-                } else if affixes_cnt > 0 {
-                    format!("{} 條詞綴生效中", affixes_cnt)
+                // Bottom pill showing enhancement tier or empty prompt
+                let pill_rect = egui::Rect::from_center_size(
+                    egui::pos2(rect.center().x, rect.bottom() - 16.0),
+                    egui::vec2((card_w - 16.0).max(58.0), 19.0),
+                );
+                let pill_fill = if has_data && enabled {
+                    egui::Color32::from_rgb(44, 32, 24)
                 } else {
-                    "空槽位".to_string()
+                    egui::Color32::from_rgb(20, 26, 36)
+                };
+                ui.painter().rect(
+                    pill_rect,
+                    egui::Rounding::same(9.0),
+                    pill_fill,
+                    egui::Stroke::new(1.0_f32, if has_data && enabled { accent } else { STEEL_DARK }),
+                );
+                let pill_txt = if !enabled {
+                    "已停用".to_string()
+                } else if has_data {
+                    format!("{} Lv.{}", rarity_name, enh_lv)
+                } else {
+                    "＋ 選擇追憶".to_string()
                 };
                 ui.painter().text(
-                    egui::pos2(rect.center().x, rect.bottom() - 12.0),
+                    pill_rect.center(),
                     egui::Align2::CENTER_CENTER,
-                    sub,
+                    pill_txt,
                     egui::FontId::proportional(10.0),
                     if !enabled {
                         RED_DOWN
-                    } else if affixes_cnt > 0 {
-                        GREEN_UP
+                    } else if has_data {
+                        EMBER_GOLD
                     } else {
                         TEXT_MUTED
                     },
                 );
 
-                if resp.on_hover_text("點擊開啟追憶選擇與詞綴打造彈窗").clicked() {
+                if resp.on_hover_text("點擊開啟構建追憶彈窗").clicked() {
                     clicked_mem = Some(idx);
                 }
             }
@@ -751,23 +800,37 @@ impl TliDesktopApp {
         }
     }
 
-    /// 左下象限：遊戲內 5 主動 + 4 被動直列 ＋ 右側五連星陣圖
+    /// 左下：遊戲內 5 主動 + 4 被動直列 ＋ 右側五連星陣圖（含自動 Lv.20 等級顯示）
     fn ui_skills_5link_quadrant(&mut self, ui: &mut egui::Ui) {
+        // Inline skill level quick bar for currently selected skill (default Lv.20, auto-calculated!)
+        let cur_lv = self
+            .get_skill_slot(self.selected_skill)
+            .map(|s| s.level)
+            .unwrap_or(20);
+        let mut new_lv = cur_lv;
         ui.horizontal(|ui| {
-            ui.colored_label(
-                ARCANE_CYAN,
-                egui::RichText::new("⚡ 技能五連星陣（5 主動 + 4 被動，各含 5 輔助槽）")
-                    .size(13.5)
-                    .strong(),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("⚙ 調整主技基準數值").clicked() {
-                    self.skill_search.clear();
-                    self.active_modal = ActiveModal::SkillPicker(SkillSlotRef::Active(0));
+            ui.weak("技能等級:");
+            ui.add(egui::DragValue::new(&mut new_lv).range(1..=30).prefix("Lv."));
+            for preset_lv in [20u32, 25, 30] {
+                if ui
+                    .selectable_label(new_lv == preset_lv, format!("Lv.{}", preset_lv))
+                    .clicked()
+                {
+                    new_lv = preset_lv;
                 }
-            });
+            }
         });
-        ui.add_space(8.0);
+        if new_lv != cur_lv {
+            match self.selected_skill {
+                SkillSlotRef::Active(i) => self.apply_active_skill_level(i, new_lv),
+                SkillSlotRef::Passive(i) => {
+                    if let Some(s) = self.sandbox_bd.passive_skills.get_mut(i) {
+                        s.level = new_lv;
+                    }
+                }
+            }
+        }
+        ui.add_space(4.0);
 
         let active_badges = ["主", "右", "W", "E", "R"];
         let passive_badges = ["光1", "光2", "光3", "光4"];
@@ -925,17 +988,17 @@ impl TliDesktopApp {
                         clicked_center_skill = true;
                     }
 
-                    // Skill Name & Role Badge right below Center Hexagon (like in-game screenshot!)
+                    // Skill Name · Lv.XX & Role Badge right below Center Hexagon (matching approved mockup!)
                     let title_text = current_slot
                         .as_ref()
                         .filter(|s| !s.name.is_empty())
-                        .map(|s| s.name.as_str())
-                        .unwrap_or("點擊選擇技能");
+                        .map(|s| format!("{} · Lv.{}", s.name, s.level))
+                        .unwrap_or_else(|| "點擊選擇技能".to_string());
                     ui.painter().text(
                         egui::pos2(center.x, center.y + center_r + 14.0),
                         egui::Align2::CENTER_CENTER,
                         title_text,
-                        egui::FontId::proportional(13.0),
+                        egui::FontId::proportional(12.5),
                         TEXT_LIGHT,
                     );
                     let role_badge = match self.selected_skill {
@@ -1000,104 +1063,100 @@ impl TliDesktopApp {
         }
     }
 
-    /// 右上象限：5×2 裝備庫
+    /// 中欄滿高：2 欄 × 5 列大圖示直列裝備庫（消除留白，裝備清晰放大！）
     fn ui_equipment_5x2_quadrant(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.colored_label(
-                EMBER_GOLD,
-                egui::RichText::new("⚔ 裝備庫（點擊任一槽位開彈窗快選 / 打造 / OCR）")
-                    .size(13.5)
-                    .strong(),
-            );
-        });
-        ui.add_space(6.0);
-
         let slots = GearSlot::all();
         let mut clicked_slot: Option<GearSlot> = None;
+        let gap = 8.0_f32;
+        let avail_w = ui.available_width();
+        let tile_w = ((avail_w - gap) / 2.0).clamp(78.0, 124.0);
+        let icon_h = (tile_w * 0.86).clamp(68.0, 102.0);
+        let card_h = icon_h + 24.0;
 
-        egui::Grid::new("armory_5x2_grid")
-            .spacing([8.0, 8.0])
+        egui::Grid::new("armory_2x5_vertical_grid")
+            .spacing([gap, gap])
             .show(ui, |ui| {
-                let tile_w = ((ui.available_width() - 32.0) / 5.0).clamp(58.0, 88.0);
                 for (i, slot) in slots.iter().enumerate() {
                     let item = self.sandbox_bd.equipped.get(slot);
                     let rarity_col = item_rarity_color(item);
                     let equipped = item.is_some();
 
-                    ui.vertical_centered(|ui| {
-                        let (rect, r) =
-                            ui.allocate_exact_size(egui::vec2(tile_w, tile_w), egui::Sense::click());
-                        let hovered = r.hovered();
+                    let (rect, r) =
+                        ui.allocate_exact_size(egui::vec2(tile_w, card_h), egui::Sense::click());
+                    let hovered = r.hovered();
 
-                        if equipped || hovered {
-                            ui.painter().rect_filled(
-                                rect.expand(2.0),
-                                egui::Rounding::same(8.0),
-                                rarity_col.gamma_multiply(if hovered { 0.34 } else { 0.18 }),
-                            );
-                        }
-                        ui.painter().rect(
-                            rect,
-                            egui::Rounding::same(6.0),
-                            egui::Color32::from_rgb(18, 22, 32),
-                            egui::Stroke::new(
-                                if equipped || hovered { 2.0_f32 } else { 1.2_f32 },
-                                rarity_col,
-                            ),
+                    if equipped || hovered {
+                        ui.painter().rect_filled(
+                            rect.expand(2.0),
+                            egui::Rounding::same(8.0),
+                            rarity_col.gamma_multiply(if hovered { 0.34 } else { 0.16 }),
                         );
+                    }
+                    ui.painter().rect(
+                        rect,
+                        egui::Rounding::same(7.0),
+                        BG_INNER_CARD,
+                        egui::Stroke::new(
+                            if equipped || hovered { 2.0_f32 } else { 1.2_f32 },
+                            if equipped || hovered { rarity_col } else { BRONZE_DARK },
+                        ),
+                    );
 
-                        let icon_url = item
-                            .and_then(|it| {
-                                if it.icon_url.is_empty() {
-                                    None
-                                } else {
-                                    Some(it.icon_url.as_str())
-                                }
-                            })
-                            .unwrap_or_else(|| default_gear_slot_icon_url(*slot));
-                        if let Some(tex) = self.icon_cache.get_or_request(ui.ctx(), icon_url) {
-                            paint_image_contain(ui, tex, rect.shrink(5.0), 4.0);
-                        }
+                    let icon_rect = egui::Rect::from_min_size(
+                        egui::pos2(rect.left() + 6.0, rect.top() + 5.0),
+                        egui::vec2(tile_w - 12.0, icon_h - 6.0),
+                    );
+                    let icon_url = item
+                        .and_then(|it| {
+                            if it.icon_url.is_empty() {
+                                None
+                            } else {
+                                Some(it.icon_url.as_str())
+                            }
+                        })
+                        .unwrap_or_else(|| default_gear_slot_icon_url(*slot));
+                    if let Some(tex) = self.icon_cache.get_or_request(ui.ctx(), icon_url) {
+                        paint_image_contain(ui, tex, icon_rect, 4.0);
+                    }
 
-                        let badge = if let Some(it) = item {
-                            format!("{}詞", it.affixes.len())
-                        } else {
-                            "空".to_string()
-                        };
+                    if let Some(it) = item {
                         ui.painter().text(
-                            egui::pos2(rect.right() - 4.0, rect.bottom() - 4.0),
-                            egui::Align2::RIGHT_BOTTOM,
-                            badge,
+                            egui::pos2(rect.right() - 5.0, rect.top() + 5.0),
+                            egui::Align2::RIGHT_TOP,
+                            format!("{}詞", it.affixes.len()),
                             egui::FontId::proportional(9.5),
-                            if equipped { EMBER_GOLD } else { TEXT_MUTED },
+                            EMBER_GOLD,
                         );
+                    }
 
-                        let label = item
-                            .map(|it| it.name.as_str())
-                            .unwrap_or_else(|| slot.label_zh());
-                        ui.colored_label(
-                            if equipped { TEXT_LIGHT } else { TEXT_MUTED },
-                            egui::RichText::new(label).size(10.5),
-                        );
+                    let label = item
+                        .map(|it| it.name.as_str())
+                        .unwrap_or_else(|| slot.label_zh());
+                    ui.painter().text(
+                        egui::pos2(rect.center().x, rect.bottom() - 12.0),
+                        egui::Align2::CENTER_CENTER,
+                        label,
+                        egui::FontId::proportional(11.5),
+                        if equipped { TEXT_LIGHT } else { TEXT_MUTED },
+                    );
 
-                        let tooltip = if let Some(it) = item {
-                            let lines: Vec<String> =
-                                it.affixes.iter().map(|a| format!("• {}", a.raw_text)).collect();
-                            format!(
-                                "【{}】{}\n{}\n\n(點擊編輯或 OCR 替換)",
-                                slot.label_zh(),
-                                it.name,
-                                lines.join("\n")
-                            )
-                        } else {
-                            format!("【{}】空槽位\n點擊開啟裝備快選／打造／OCR 彈窗", slot.label_zh())
-                        };
-                        if r.on_hover_text(tooltip).clicked() {
-                            clicked_slot = Some(*slot);
-                        }
-                    });
+                    let tooltip = if let Some(it) = item {
+                        let lines: Vec<String> =
+                            it.affixes.iter().map(|a| format!("• {}", a.raw_text)).collect();
+                        format!(
+                            "【{}】{}\n{}\n\n(點擊編輯或 OCR 替換)",
+                            slot.label_zh(),
+                            it.name,
+                            lines.join("\n")
+                        )
+                    } else {
+                        format!("【{}】空槽位\n點擊開啟裝備快選／打造／OCR 彈窗", slot.label_zh())
+                    };
+                    if r.on_hover_text(tooltip).clicked() {
+                        clicked_slot = Some(*slot);
+                    }
 
-                    if (i + 1) % 5 == 0 {
+                    if (i + 1) % 2 == 0 {
                         ui.end_row();
                     }
                 }
@@ -1850,11 +1909,11 @@ impl TliDesktopApp {
             }
             ActiveModal::SkillPicker(sref) => {
                 let is_passive = matches!(sref, SkillSlotRef::Passive(_));
-                let win_w = 920.0_f32.min(max_modal_w);
+                let win_w = 960.0_f32.min(max_modal_w);
                 let title = if is_passive {
-                    "🛡 選擇被動 / 光環技能（點擊圖示立即套用 · 點外部關閉）"
+                    "🛡 選擇被動 / 光環技能（編年史全 55 項 · 點擊立即套用）"
                 } else {
-                    "⚡ 選擇主動技能（點擊圖示立即套用 · 無需輸入名稱）"
+                    "⚡ 選擇主動技能（編年史全 214 項 · 預設 Lv.20 自動計算）"
                 };
                 egui::Window::new(title)
                     .order(egui::Order::Foreground)
@@ -1864,21 +1923,32 @@ impl TliDesktopApp {
                     .max_height(max_modal_h)
                     .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                     .show(ctx, |ui| {
-                        ui.horizontal(|ui| {
+                        let cur_lv = self.get_skill_slot(sref).map(|s| s.level).unwrap_or(20);
+                        let mut next_lv = cur_lv;
+
+                        ui.horizontal_wrapped(|ui| {
                             ui.label("🔍 搜尋技能:");
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.skill_search)
-                                    .hint_text("輸入技能關鍵字...")
-                                    .desired_width(240.0),
+                                    .hint_text("輸入技能名稱或標籤...")
+                                    .desired_width(220.0),
                             );
                             if !self.skill_search.is_empty() && ui.small_button("清除").clicked() {
                                 self.skill_search.clear();
+                            }
+                            ui.separator();
+                            ui.strong("技能等級:");
+                            ui.add(egui::DragValue::new(&mut next_lv).range(1..=30).prefix("Lv."));
+                            for lv in [1u32, 20, 25, 30] {
+                                if ui.selectable_label(next_lv == lv, format!("Lv.{}", lv)).clicked() {
+                                    next_lv = lv;
+                                }
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.button("✖ 關閉").clicked() {
                                     close = true;
                                 }
-                                if ui.button("🗑 清空此技能槽").clicked() {
+                                if ui.button("🗑 清空此槽").clicked() {
                                     if let Some(slot) = self.get_skill_slot_mut(sref) {
                                         slot.name.clear();
                                         slot.icon_url.clear();
@@ -1892,6 +1962,17 @@ impl TliDesktopApp {
                             });
                         });
 
+                        if next_lv != cur_lv {
+                            match sref {
+                                SkillSlotRef::Active(i) => self.apply_active_skill_level(i, next_lv),
+                                SkillSlotRef::Passive(i) => {
+                                    if let Some(s) = self.sandbox_bd.passive_skills.get_mut(i) {
+                                        s.level = next_lv;
+                                    }
+                                }
+                            }
+                        }
+
                         if !is_passive {
                             ui.horizontal_wrapped(|ui| {
                                 for tag in SKILL_FILTER_TAGS {
@@ -1903,6 +1984,24 @@ impl TliDesktopApp {
                                 }
                             });
                         }
+
+                        // Auto-computed Lv.XX read-only summary bar (NO manual number inputs!)
+                        if matches!(sref, SkillSlotRef::Active(0)) {
+                            let ms = &self.sandbox_bd.main_skill;
+                            ui.colored_label(
+                                ARCANE_CYAN,
+                                format!(
+                                    "📊 編年史自動計算 [{} · Lv.{}]：基礎點傷 {:.0}~{:.0} | 傷害效用 {:.0}% | 基礎速度 {:.2}/s | 基礎暴率 {:.1}%",
+                                    ms.name,
+                                    ms.level,
+                                    ms.base_flat_min,
+                                    ms.base_flat_max,
+                                    ms.added_damage_effectiveness * 100.0,
+                                    ms.base_speed,
+                                    ms.base_crit_chance_pct
+                                ),
+                            );
+                        }
                         ui.add_space(6.0);
 
                         let q = self.skill_search.trim().to_lowercase();
@@ -1912,25 +2011,25 @@ impl TliDesktopApp {
                             .unwrap_or_default();
 
                         egui::ScrollArea::vertical()
-                            .id_salt("skill_picker_big_scroll")
-                            .max_height((max_modal_h - 240.0).max(220.0))
+                            .id_salt("skill_picker_full_scroll")
+                            .max_height((max_modal_h - 150.0).max(260.0))
                             .show(ui, |ui| {
                                 if is_passive {
-                                    let filtered: Vec<_> = PASSIVE_SKILL_PRESETS
+                                    let filtered: Vec<_> = FULL_PASSIVE_SKILLS
                                         .iter()
                                         .filter(|p| {
                                             q.is_empty()
                                                 || p.name.to_lowercase().contains(&q)
-                                                || p.description.to_lowercase().contains(&q)
+                                                || p.tags.to_lowercase().contains(&q)
                                         })
                                         .collect();
-                                    egui::Grid::new("passive_skill_grid")
+                                    egui::Grid::new("passive_skill_full_grid")
                                         .spacing([10.0, 10.0])
                                         .show(ui, |ui| {
                                             for (i, p) in filtered.iter().enumerate() {
                                                 let selected = cur_name == p.name;
                                                 let (rect, r) = ui.allocate_exact_size(
-                                                    egui::vec2(196.0, 62.0),
+                                                    egui::vec2(215.0, 62.0),
                                                     egui::Sense::click(),
                                                 );
                                                 let hovered = r.hovered();
@@ -1945,7 +2044,7 @@ impl TliDesktopApp {
                                                         } else if hovered {
                                                             ARCANE_CYAN
                                                         } else {
-                                                            STEEL_BORDER
+                                                            BRONZE_DARK
                                                         },
                                                     ),
                                                 );
@@ -1963,10 +2062,10 @@ impl TliDesktopApp {
                                                     egui::Align2::LEFT_CENTER,
                                                     p.name,
                                                     egui::FontId::proportional(13.0),
-                                                    TEXT_LIGHT,
+                                                    if selected { EMBER_GOLD } else { TEXT_LIGHT },
                                                 );
                                                 let sub = if p.default_mod_text.is_empty() {
-                                                    "防禦/功能光環"
+                                                    p.tags
                                                 } else {
                                                     p.default_mod_text
                                                 };
@@ -1977,7 +2076,7 @@ impl TliDesktopApp {
                                                     egui::FontId::proportional(10.5),
                                                     ARCANE_CYAN,
                                                 );
-                                                if r.on_hover_text(p.description).clicked() {
+                                                if r.on_hover_text(format!("{} ({})", p.name, p.tags)).clicked() {
                                                     if let Some(slot) = self.get_skill_slot_mut(sref) {
                                                         slot.name = p.name.to_string();
                                                         slot.icon_url = p.icon_url.to_string();
@@ -1994,20 +2093,25 @@ impl TliDesktopApp {
                                             }
                                         });
                                 } else {
-                                    let filtered: Vec<_> = SKILL_PRESETS
+                                    let filtered: Vec<_> = FULL_ACTIVE_SKILLS
                                         .iter()
                                         .filter(|s| {
-                                            skill_matches_tag(s.name, &self.skill_tag_filter)
-                                                && (q.is_empty() || s.name.to_lowercase().contains(&q))
+                                            (self.skill_tag_filter == "全部"
+                                                || s.tags.contains(&self.skill_tag_filter)
+                                                || skill_matches_tag(s.name, &self.skill_tag_filter))
+                                                && (q.is_empty()
+                                                    || s.name.to_lowercase().contains(&q)
+                                                    || s.tags.to_lowercase().contains(&q))
                                         })
                                         .collect();
-                                    egui::Grid::new("active_skill_big_grid")
-                                        .spacing([10.0, 10.0])
+                                    let mut picked: Option<&ActiveSkillEntry> = None;
+                                    egui::Grid::new("active_skill_full_grid")
+                                        .spacing([8.0, 8.0])
                                         .show(ui, |ui| {
                                             for (i, s) in filtered.iter().enumerate() {
                                                 let selected = cur_name == s.name;
                                                 let (rect, r) = ui.allocate_exact_size(
-                                                    egui::vec2(96.0, 96.0),
+                                                    egui::vec2(104.0, 96.0),
                                                     egui::Sense::click(),
                                                 );
                                                 let hovered = r.hovered();
@@ -2022,13 +2126,13 @@ impl TliDesktopApp {
                                                         } else if hovered {
                                                             ARCANE_CYAN
                                                         } else {
-                                                            STEEL_BORDER
+                                                            BRONZE_DARK
                                                         },
                                                     ),
                                                 );
                                                 let icon_r = egui::Rect::from_center_size(
                                                     egui::pos2(rect.center().x, rect.top() + 36.0),
-                                                    egui::vec2(56.0, 56.0),
+                                                    egui::vec2(54.0, 54.0),
                                                 );
                                                 if let Some(tex) =
                                                     self.icon_cache.get_or_request(ctx, s.icon_url)
@@ -2039,235 +2143,278 @@ impl TliDesktopApp {
                                                     egui::pos2(rect.center().x, rect.bottom() - 14.0),
                                                     egui::Align2::CENTER_CENTER,
                                                     s.name,
-                                                    egui::FontId::proportional(11.5),
+                                                    egui::FontId::proportional(11.0),
                                                     if selected { EMBER_GOLD } else { TEXT_LIGHT },
                                                 );
-                                                if r.clicked() {
-                                                    if let Some(slot) = self.get_skill_slot_mut(sref) {
-                                                        slot.name = s.name.to_string();
-                                                        slot.icon_url = s.icon_url.to_string();
-                                                    }
-                                                    if matches!(sref, SkillSlotRef::Active(0)) {
-                                                        self.sandbox_bd
-                                                            .sync_main_skill_from_active_slot0();
-                                                    }
-                                                    self.status_message =
-                                                        format!("已裝備主動技能：{}", s.name);
-                                                    close = true;
+                                                let tip = format!(
+                                                    "{}\n標籤：{}\nLv.20 效用 {:.0}% | 速度 {:.2}/s",
+                                                    s.name,
+                                                    s.tags,
+                                                    s.lv20_effectiveness * 100.0,
+                                                    s.base_speed
+                                                );
+                                                if r.on_hover_text(tip).clicked() {
+                                                    picked = Some(*s);
                                                 }
                                                 if (i + 1) % 8 == 0 {
                                                     ui.end_row();
                                                 }
                                             }
                                         });
+                                    if let Some(entry) = picked {
+                                        if let SkillSlotRef::Active(idx) = sref {
+                                            self.equip_active_skill_entry(idx, entry);
+                                        }
+                                        self.status_message =
+                                            format!("已裝備主動技能：{} (預設自動計算 Lv.20)", entry.name);
+                                        close = true;
+                                    }
                                 }
                             });
-
-                        // Core Skill numeric tuning (NO skill name text input!)
-                        if matches!(sref, SkillSlotRef::Active(0)) {
-                            ui.separator();
-                            ui.horizontal(|ui| {
-                                ui.colored_label(
-                                    EMBER_GOLD,
-                                    egui::RichText::new(format!(
-                                        "核心技能數值：{}",
-                                        self.sandbox_bd.main_skill.name
-                                    ))
-                                    .strong(),
-                                );
-                                let mut verified = self.sandbox_bd.main_skill.verification_status
-                                    == VerificationStatus::Verified;
-                                if ui.checkbox(&mut verified, "已對照 TLIDB 驗證").changed() {
-                                    self.sandbox_bd.main_skill.verification_status = if verified {
-                                        VerificationStatus::Verified
-                                    } else {
-                                        VerificationStatus::Unverified
-                                    };
-                                }
-                            });
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label("最小點傷:");
-                                ui.add(egui::DragValue::new(&mut self.sandbox_bd.main_skill.base_flat_min).speed(1.0));
-                                ui.label("最大:");
-                                ui.add(egui::DragValue::new(&mut self.sandbox_bd.main_skill.base_flat_max).speed(1.0));
-                                ui.label("點傷效用:");
-                                ui.add(egui::DragValue::new(&mut self.sandbox_bd.main_skill.added_damage_effectiveness).speed(0.05));
-                                ui.label("基礎攻施速:");
-                                ui.add(egui::DragValue::new(&mut self.sandbox_bd.main_skill.base_speed).speed(0.05));
-                                ui.label("基礎暴率%:");
-                                ui.add(egui::DragValue::new(&mut self.sandbox_bd.main_skill.base_crit_chance_pct).speed(0.5));
-                            });
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label("基準 Inc%:");
-                                ui.add(egui::DragValue::new(&mut self.sandbox_bd.baseline.increased_damage_pct).speed(2.0));
-                                ui.label("Taken%:");
-                                ui.add(egui::DragValue::new(&mut self.sandbox_bd.baseline.taken_damage_pct).speed(1.0));
-                                ui.label("暴擊值%:");
-                                ui.add(egui::DragValue::new(&mut self.sandbox_bd.baseline.increased_crit_rating_pct).speed(2.0));
-                                ui.label("暴傷%:");
-                                ui.add(egui::DragValue::new(&mut self.sandbox_bd.baseline.crit_damage_pct).speed(2.0));
-                                ui.label("穿透%:");
-                                ui.add(egui::DragValue::new(&mut self.sandbox_bd.baseline.penetration_pct).speed(1.0));
-                            });
-                        }
                     });
             }
             ActiveModal::SupportPicker { skill, support_idx } => {
-                let win_w = 840.0_f32.min(max_modal_w);
-                egui::Window::new(format!(
-                    "💎 選擇輔助技能（槽位 #{} · 點擊圖示直接套用，無需再點選取）",
-                    support_idx + 1
-                ))
-                .order(egui::Order::Foreground)
-                .collapsible(false)
-                .resizable(true)
-                .default_width(win_w)
-                .max_height(max_modal_h)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .show(ctx, |ui| {
-                    // Top bar: Search + Current slot More% adjustment + Clear button
-                    ui.horizontal(|ui| {
-                        ui.label("🔍 搜尋輔助:");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.support_search)
-                                .hint_text("輸入輔助技能關鍵字...")
-                                .desired_width(220.0),
-                        );
-                        if !self.support_search.is_empty() && ui.small_button("清除").clicked() {
-                            self.support_search.clear();
-                        }
+                let is_passive_skill = matches!(skill, SkillSlotRef::Passive(_));
+                let target_skill_name = self
+                    .get_skill_slot(skill)
+                    .map(|s| s.name.clone())
+                    .unwrap_or_default();
+                let win_w = 940.0_f32.min(max_modal_w);
+                let title = if is_passive_skill {
+                    format!("💎 被動/光環專用輔助（槽位 #{} · 點擊圖示直接套用）", support_idx + 1)
+                } else {
+                    format!("💎 主動技能輔助 / 觸媒 / 華貴 / 崇高（槽位 #{} · 點擊直接套用）", support_idx + 1)
+                };
+                egui::Window::new(title)
+                    .order(egui::Order::Foreground)
+                    .collapsible(false)
+                    .resizable(true)
+                    .default_width(win_w)
+                    .max_height(max_modal_h)
+                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                    .show(ctx, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("🔍 搜尋輔助:");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.support_search)
+                                    .hint_text("輸入名稱、觸媒、華貴、崇高或標籤...")
+                                    .desired_width(220.0),
+                            );
+                            if !self.support_search.is_empty() && ui.small_button("清除").clicked() {
+                                self.support_search.clear();
+                            }
 
-                        if let Some(Some(gem)) = self
-                            .get_skill_slot_mut(skill)
-                            .and_then(|s| s.supports.get_mut(support_idx))
-                        {
-                            ui.separator();
-                            ui.colored_label(EMBER_GOLD, &gem.name);
-                            ui.label("More:");
-                            if ui
-                                .add(egui::DragValue::new(&mut gem.more_pct).speed(0.5).suffix("%"))
-                                .changed()
+                            if let Some(Some(gem)) = self
+                                .get_skill_slot_mut(skill)
+                                .and_then(|s| s.supports.get_mut(support_idx))
                             {
-                                if matches!(skill, SkillSlotRef::Active(0)) {
-                                    self.sandbox_bd.sync_main_skill_from_active_slot0();
-                                }
-                            }
-                        }
-
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("✖ 關閉").clicked() {
-                                close = true;
-                            }
-                            if ui.button("🗑 清空此槽").clicked() {
-                                if let Some(slot) = self.get_skill_slot_mut(skill) {
-                                    slot.supports[support_idx] = None;
-                                }
-                                if matches!(skill, SkillSlotRef::Active(0)) {
-                                    self.sandbox_bd.sync_main_skill_from_active_slot0();
-                                }
-                                close = true;
-                            }
-                        });
-                    });
-                    ui.add_space(6.0);
-
-                    let q = self.support_search.trim().to_lowercase();
-                    let cur_gem_name = self
-                        .get_skill_slot(skill)
-                        .and_then(|s| s.supports[support_idx].as_ref())
-                        .map(|g| g.name.clone())
-                        .unwrap_or_default();
-
-                    let filtered: Vec<_> = SUPPORT_PRESETS
-                        .iter()
-                        .filter(|p| {
-                            q.is_empty()
-                                || p.name.to_lowercase().contains(&q)
-                                || p.description.to_lowercase().contains(&q)
-                        })
-                        .collect();
-
-                    // 1-Click Direct Visual Card Grid (NO "選取" button needed!)
-                    egui::ScrollArea::vertical()
-                        .id_salt("support_picker_1click_scroll")
-                        .max_height((max_modal_h - 110.0).max(260.0))
-                        .show(ui, |ui| {
-                            egui::Grid::new("support_1click_grid")
-                                .spacing([10.0, 10.0])
-                                .show(ui, |ui| {
-                                    for (i, p) in filtered.iter().enumerate() {
-                                        let selected = cur_gem_name == p.name;
-                                        let (rect, r) = ui.allocate_exact_size(
-                                            egui::vec2(190.0, 68.0),
-                                            egui::Sense::click(),
-                                        );
-                                        let hovered = r.hovered();
-                                        ui.painter().rect(
-                                            rect,
-                                            egui::Rounding::same(6.0),
-                                            if hovered {
-                                                egui::Color32::from_rgb(28, 38, 56)
-                                            } else {
-                                                BG_INNER_CARD
-                                            },
-                                            egui::Stroke::new(
-                                                if selected || hovered { 1.8_f32 } else { 1.0_f32 },
-                                                if selected {
-                                                    EMBER_ORANGE
-                                                } else if hovered {
-                                                    ARCANE_CYAN
-                                                } else {
-                                                    STEEL_BORDER
-                                                },
-                                            ),
-                                        );
-                                        let icon_r = egui::Rect::from_min_size(
-                                            egui::pos2(rect.left() + 7.0, rect.top() + 9.0),
-                                            egui::vec2(50.0, 50.0),
-                                        );
-                                        if let Some(tex) =
-                                            self.icon_cache.get_or_request(ctx, p.icon_url)
-                                        {
-                                            paint_image_cover(ui, tex, icon_r, 6.0, 0.5);
-                                        }
-                                        ui.painter().text(
-                                            egui::pos2(icon_r.right() + 8.0, rect.top() + 20.0),
-                                            egui::Align2::LEFT_CENTER,
-                                            p.name,
-                                            egui::FontId::proportional(13.0),
-                                            if selected { EMBER_GOLD } else { TEXT_LIGHT },
-                                        );
-                                        ui.painter().text(
-                                            egui::pos2(icon_r.right() + 8.0, rect.top() + 44.0),
-                                            egui::Align2::LEFT_CENTER,
-                                            format!("額外 +{:.0}% More", p.default_more_pct),
-                                            egui::FontId::proportional(11.0),
-                                            GREEN_UP,
-                                        );
-                                        if r.on_hover_text(p.description).clicked() {
-                                            if let Some(slot) = self.get_skill_slot_mut(skill) {
-                                                slot.supports[support_idx] = Some(SupportGem {
-                                                    name: p.name.to_string(),
-                                                    icon_url: p.icon_url.to_string(),
-                                                    more_pct: p.default_more_pct,
-                                                });
-                                            }
-                                            if matches!(skill, SkillSlotRef::Active(0)) {
-                                                self.sandbox_bd.sync_main_skill_from_active_slot0();
-                                            }
-                                            self.status_message = format!(
-                                                "已裝備輔助技能：{} (+{:.0}%)",
-                                                p.name, p.default_more_pct
-                                            );
-                                            close = true;
-                                        }
-                                        if (i + 1) % 4 == 0 {
-                                            ui.end_row();
-                                        }
+                                ui.separator();
+                                ui.colored_label(EMBER_GOLD, &gem.name);
+                                ui.label("More:");
+                                if ui
+                                    .add(egui::DragValue::new(&mut gem.more_pct).speed(0.5).suffix("%"))
+                                    .changed()
+                                {
+                                    if matches!(skill, SkillSlotRef::Active(0)) {
+                                        self.sandbox_bd.sync_main_skill_from_active_slot0();
                                     }
-                                });
+                                }
+                            }
+
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.button("✖ 關閉").clicked() {
+                                    close = true;
+                                }
+                                if ui.button("🗑 清空此槽").clicked() {
+                                    if let Some(slot) = self.get_skill_slot_mut(skill) {
+                                        slot.supports[support_idx] = None;
+                                    }
+                                    if matches!(skill, SkillSlotRef::Active(0)) {
+                                        self.sandbox_bd.sync_main_skill_from_active_slot0();
+                                    }
+                                    close = true;
+                                }
+                            });
                         });
-                });
+
+                        // Category Filter Tabs (Active vs Passive pools strictly separated!)
+                        ui.horizontal_wrapped(|ui| {
+                            ui.selectable_value(&mut self.support_cat_filter, 0, "全部可用");
+                            ui.selectable_value(
+                                &mut self.support_cat_filter,
+                                1,
+                                if is_passive_skill { "光環/被動輔助" } else { "一般輔助" },
+                            );
+                            if !is_passive_skill {
+                                ui.selectable_value(&mut self.support_cat_filter, 2, "◆ 觸媒 (29)");
+                            } else if self.support_cat_filter == 2 {
+                                self.support_cat_filter = 0;
+                            }
+                            ui.selectable_value(&mut self.support_cat_filter, 3, "★ 華貴");
+                            ui.selectable_value(&mut self.support_cat_filter, 4, "★ 崇高");
+
+                            if !target_skill_name.is_empty()
+                                && (self.support_cat_filter == 0
+                                    || self.support_cat_filter == 3
+                                    || self.support_cat_filter == 4)
+                            {
+                                ui.separator();
+                                ui.checkbox(
+                                    &mut self.support_only_matching_target,
+                                    format!("華貴/崇高僅顯示「{}」專屬", target_skill_name),
+                                );
+                            }
+                        });
+                        ui.add_space(6.0);
+
+                        let q = self.support_search.trim().to_lowercase();
+                        let cur_gem_name = self
+                            .get_skill_slot(skill)
+                            .and_then(|s| s.supports[support_idx].as_ref())
+                            .map(|g| g.name.clone())
+                            .unwrap_or_default();
+
+                        let filtered: Vec<_> = FULL_SUPPORT_SKILLS
+                            .iter()
+                            .filter(|p| {
+                                // 1. Strict Active vs Passive separation
+                                if is_passive_skill {
+                                    if !p.for_passive {
+                                        return false;
+                                    }
+                                } else if !p.for_active {
+                                    return false;
+                                }
+                                // 2. Category tab filter
+                                match self.support_cat_filter {
+                                    1 => matches!(
+                                        p.category,
+                                        SupportCategory::NormalActive | SupportCategory::PassiveOnly
+                                    ),
+                                    2 => p.category == SupportCategory::ActivationMedium,
+                                    3 => p.category == SupportCategory::Noble,
+                                    4 => p.category == SupportCategory::Sublime,
+                                    _ => true,
+                                }
+                            })
+                            .filter(|p| {
+                                // 3. Noble/Sublime target skill filter
+                                if self.support_only_matching_target
+                                    && !target_skill_name.is_empty()
+                                    && matches!(
+                                        p.category,
+                                        SupportCategory::Noble | SupportCategory::Sublime
+                                    )
+                                {
+                                    if !p.target_skill.is_empty() && p.target_skill != target_skill_name {
+                                        return false;
+                                    }
+                                }
+                                // 4. Search text filter
+                                q.is_empty()
+                                    || p.name.to_lowercase().contains(&q)
+                                    || p.tags.to_lowercase().contains(&q)
+                                    || p.target_skill.to_lowercase().contains(&q)
+                            })
+                            .collect();
+
+                        ui.weak(format!("共篩選出 {} 個可用輔助技能：", filtered.len()));
+
+                        egui::ScrollArea::vertical()
+                            .id_salt("support_picker_full_scroll")
+                            .max_height((max_modal_h - 140.0).max(260.0))
+                            .show(ui, |ui| {
+                                egui::Grid::new("support_full_1click_grid")
+                                    .spacing([10.0, 10.0])
+                                    .show(ui, |ui| {
+                                        for (i, p) in filtered.iter().enumerate() {
+                                            let selected = cur_gem_name == p.name;
+                                            let cat_col = match p.category {
+                                                SupportCategory::Noble => RARITY_PRECIOUS,
+                                                SupportCategory::Sublime => EMBER_GOLD,
+                                                SupportCategory::ActivationMedium => ARCANE_CYAN,
+                                                SupportCategory::PassiveOnly => ARCANE_BLUE,
+                                                SupportCategory::NormalActive => BRONZE_BORDER,
+                                            };
+                                            let (rect, r) = ui.allocate_exact_size(
+                                                egui::vec2(215.0, 68.0),
+                                                egui::Sense::click(),
+                                            );
+                                            let hovered = r.hovered();
+                                            ui.painter().rect(
+                                                rect,
+                                                egui::Rounding::same(6.0),
+                                                if hovered {
+                                                    egui::Color32::from_rgb(28, 38, 56)
+                                                } else {
+                                                    BG_INNER_CARD
+                                                },
+                                                egui::Stroke::new(
+                                                    if selected || hovered { 1.8_f32 } else { 1.1_f32 },
+                                                    if selected {
+                                                        EMBER_ORANGE
+                                                    } else if hovered {
+                                                        ARCANE_CYAN
+                                                    } else {
+                                                        cat_col.gamma_multiply(0.75)
+                                                    },
+                                                ),
+                                            );
+                                            let icon_r = egui::Rect::from_min_size(
+                                                egui::pos2(rect.left() + 7.0, rect.top() + 9.0),
+                                                egui::vec2(50.0, 50.0),
+                                            );
+                                            if let Some(tex) =
+                                                self.icon_cache.get_or_request(ctx, p.icon_url)
+                                            {
+                                                paint_image_cover(ui, tex, icon_r, 6.0, 0.5);
+                                            }
+                                            ui.painter().text(
+                                                egui::pos2(icon_r.right() + 8.0, rect.top() + 20.0),
+                                                egui::Align2::LEFT_CENTER,
+                                                p.name,
+                                                egui::FontId::proportional(12.0),
+                                                if selected { EMBER_GOLD } else { TEXT_LIGHT },
+                                            );
+                                            let badge_txt = match p.category {
+                                                SupportCategory::Noble => format!("★華貴 · +{:.0}%", p.default_more_pct),
+                                                SupportCategory::Sublime => format!("★崇高 · +{:.0}%", p.default_more_pct),
+                                                SupportCategory::ActivationMedium => format!("◆觸媒 · +{:.0}%", p.default_more_pct),
+                                                _ => format!("+{:.0}% More", p.default_more_pct),
+                                            };
+                                            ui.painter().text(
+                                                egui::pos2(icon_r.right() + 8.0, rect.top() + 44.0),
+                                                egui::Align2::LEFT_CENTER,
+                                                badge_txt,
+                                                egui::FontId::proportional(10.5),
+                                                cat_col,
+                                            );
+                                            let tip = format!("{}\n標籤：{}", p.name, p.tags);
+                                            if r.on_hover_text(tip).clicked() {
+                                                if let Some(slot) = self.get_skill_slot_mut(skill) {
+                                                    slot.supports[support_idx] = Some(SupportGem {
+                                                        name: p.name.to_string(),
+                                                        icon_url: p.icon_url.to_string(),
+                                                        more_pct: p.default_more_pct,
+                                                        category: p.category,
+                                                    });
+                                                }
+                                                if matches!(skill, SkillSlotRef::Active(0)) {
+                                                    self.sandbox_bd.sync_main_skill_from_active_slot0();
+                                                }
+                                                self.status_message = format!(
+                                                    "已裝備輔助技能：{} (+{:.0}%)",
+                                                    p.name, p.default_more_pct
+                                                );
+                                                close = true;
+                                            }
+                                            if (i + 1) % 4 == 0 {
+                                                ui.end_row();
+                                            }
+                                        }
+                                    });
+                            });
+                    });
             }
             ActiveModal::Equipment(slot) => {
                 let win_w = 880.0_f32.min(max_modal_w);
@@ -2554,6 +2701,27 @@ impl TliDesktopApp {
                         });
                 });
             }
+            ActiveModal::SlateEditor => {
+                let win_w = 1140.0_f32.min(max_modal_w);
+                let win_h = 740.0_f32.min(max_modal_h);
+                egui::Window::new("🪨 神格石板編輯器（91TOB 6×6 棋盤 · 點外部或 Esc 關閉）")
+                    .order(egui::Order::Foreground)
+                    .collapsible(false)
+                    .resizable(true)
+                    .default_size([win_w, win_h])
+                    .max_height(max_modal_h)
+                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                    .show(ctx, |ui| {
+                        if self.slate_editor_ui.show_full_editor(
+                            ui,
+                            &mut self.sandbox_bd.slate_board,
+                            &mut self.status_message,
+                            true,
+                        ) {
+                            close = true;
+                        }
+                    });
+            }
         }
 
         if close {
@@ -2562,41 +2730,19 @@ impl TliDesktopApp {
     }
 
     fn ui_slates_pact_page(&mut self, ui: &mut egui::Ui) {
+        let mut open_modal = false;
         egui::ScrollArea::vertical().show(ui, |ui| {
             beveled_panel(ui, BRONZE_BORDER, BRONZE_DARK, |ui| {
-                ui.colored_label(EMBER_GOLD, egui::RichText::new("🪨 神格石板 / 天賦板").size(15.0).strong());
+                show_slate_summary_card(ui, &self.sandbox_bd.slate_board, &mut open_modal);
+                ui.add_space(10.0);
+                ui.separator();
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.label("石板名稱:");
-                    ui.text_edit_singleline(&mut self.new_slate_name);
-                    if ui.button("➕ 加入石板").clicked() {
-                        let affixes = parse_affix_block(&self.new_slate_text, 0.95, 0.85);
-                        self.sandbox_bd.slates.push(SlateNode {
-                            id: format!("slate_{}", self.sandbox_bd.slates.len() + 1),
-                            name: self.new_slate_name.clone(),
-                            enabled: true,
-                            affixes,
-                        });
-                    }
-                });
-                ui.add(egui::TextEdit::multiline(&mut self.new_slate_text).desired_rows(2).desired_width(f32::INFINITY));
-                let mut remove_idx: Option<usize> = None;
-                for (idx, slate) in self.sandbox_bd.slates.iter_mut().enumerate() {
-                    ui.group(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.checkbox(&mut slate.enabled, &slate.name);
-                            if ui.small_button("刪除").clicked() {
-                                remove_idx = Some(idx);
-                            }
-                        });
-                        for affix in &slate.affixes {
-                            ui.label(format!("  • {} ({})", affix.raw_text, affix.bucket.label_zh()));
-                        }
-                    });
-                }
-                if let Some(idx) = remove_idx {
-                    self.sandbox_bd.slates.remove(idx);
-                }
+                let _ = self.slate_editor_ui.show_full_editor(
+                    ui,
+                    &mut self.sandbox_bd.slate_board,
+                    &mut self.status_message,
+                    false,
+                );
             });
 
             ui.add_space(12.0);
@@ -2621,6 +2767,10 @@ impl TliDesktopApp {
                 });
             });
         });
+
+        if open_modal {
+            self.active_modal = ActiveModal::SlateEditor;
+        }
     }
 
     fn ui_custom_defense_page(&mut self, ui: &mut egui::Ui) {
