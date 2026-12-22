@@ -119,7 +119,7 @@ pub struct SlateNode {
     pub affixes: Vec<ParsedAffix>,
 }
 
-/// 英雄特性與追憶 (Lv.1 / Lv.45 / Lv.60 / Lv.75)
+/// 英雄特性與追憶 (Lv.1 / Lv.45 本源 / Lv.60 守己 / Lv.75 奮進)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HeroMemorySlot {
     pub level: u32,
@@ -127,6 +127,22 @@ pub struct HeroMemorySlot {
     pub name: String,
     pub enabled: bool,
     pub raw_text: String,
+    #[serde(default = "default_enhance_level")]
+    pub enhance_level: u32,
+    #[serde(default)]
+    pub profit_loss_active: bool,
+    #[serde(default)]
+    pub base_stat_idx: usize,
+    #[serde(default)]
+    pub revival_idx: usize,
+    #[serde(default)]
+    pub fixed_affixes: [(usize, f64); 2],
+    #[serde(default)]
+    pub random_affixes: [(usize, f64); 2],
+}
+
+fn default_enhance_level() -> u32 {
+    50
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -158,6 +174,12 @@ impl Default for HeroConfig {
                     name: String::new(),
                     enabled: true,
                     raw_text: String::new(),
+                    enhance_level: 50,
+                    profit_loss_active: false,
+                    base_stat_idx: 0,
+                    revival_idx: 0,
+                    fixed_affixes: [(0, 0.0), (0, 0.0)],
+                    random_affixes: [(0, 0.0), (0, 0.0)],
                 },
                 HeroMemorySlot {
                     level: 60,
@@ -165,6 +187,12 @@ impl Default for HeroConfig {
                     name: String::new(),
                     enabled: true,
                     raw_text: String::new(),
+                    enhance_level: 50,
+                    profit_loss_active: false,
+                    base_stat_idx: 0,
+                    revival_idx: 0,
+                    fixed_affixes: [(0, 0.0), (0, 0.0)],
+                    random_affixes: [(0, 0.0), (0, 0.0)],
                 },
                 HeroMemorySlot {
                     level: 75,
@@ -172,6 +200,12 @@ impl Default for HeroConfig {
                     name: String::new(),
                     enabled: true,
                     raw_text: String::new(),
+                    enhance_level: 50,
+                    profit_loss_active: false,
+                    base_stat_idx: 0,
+                    revival_idx: 0,
+                    fixed_affixes: [(0, 0.0), (0, 0.0)],
+                    random_affixes: [(0, 0.0), (0, 0.0)],
                 },
             ],
         }

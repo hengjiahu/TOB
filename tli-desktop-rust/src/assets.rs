@@ -288,92 +288,106 @@ pub const GEAR_PRESETS: &[GearPreset] = &[
     GearPreset { name: "號令指環 (右戒)", slot: GearSlot::RingRight, rarity_label: "傳奇", icon_url: "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/EquipCommon/NoAtlas_112_160/Icon_Equip_Ring_Epic_407_112.webp", default_affixes: &["額外 +10% 傷害", "+40% 暴擊傷害"] },
 ];
 
-pub const MEMORY_PRESETS: &[MemoryPreset] = &[
-    // Lv.45 本源的追憶
-    MemoryPreset {
-        level: 45,
-        name: "本源追憶·烈焰爆發",
-        description: "強化基礎點傷與元素增傷，開荒至中期萬用",
-        default_affixes: &[
-            "附加 20 - 40 點火焰傷害",
-            "+45% 元素傷害",
+#[derive(Debug, Clone)]
+pub struct MemoryBaseOption {
+    pub label: &'static str,
+    pub max_val_lv50: f64,
+    pub unit: &'static str,
+    pub mod_suffix: &'static str,
+}
+
+#[derive(Debug, Clone)]
+pub struct MemoryAffixOption {
+    pub label: &'static str,
+    pub min_val: f64,
+    pub max_val: f64,
+    pub template: &'static str, // uses "{v}" placeholder
+}
+
+pub fn memory_base_options(level: u32) -> &'static [MemoryBaseOption] {
+    match level {
+        45 => &[
+            MemoryBaseOption { label: "+% 傷害", max_val_lv50: 132.0, unit: "%", mod_suffix: "傷害" },
+            MemoryBaseOption { label: "+% 召喚物傷害", max_val_lv50: 132.0, unit: "%", mod_suffix: "召喚物傷害" },
+            MemoryBaseOption { label: "+ 力量", max_val_lv50: 110.0, unit: "", mod_suffix: "力量" },
+            MemoryBaseOption { label: "+ 敏捷", max_val_lv50: 110.0, unit: "", mod_suffix: "敏捷" },
+            MemoryBaseOption { label: "+ 智慧", max_val_lv50: 110.0, unit: "", mod_suffix: "智慧" },
         ],
-    },
-    MemoryPreset {
-        level: 45,
-        name: "本源追憶·疾速節奏",
-        description: "提供攻施速與暴擊值，優化手感與暴率",
-        default_affixes: &[
-            "+18% 攻擊與施法速度",
-            "+60% 暴擊值",
+        60 => &[
+            MemoryBaseOption { label: "+ 最大生命", max_val_lv50: 403.0, unit: "", mod_suffix: "最大生命" },
+            MemoryBaseOption { label: "+ 最大護盾", max_val_lv50: 642.0, unit: "", mod_suffix: "最大護盾" },
+            MemoryBaseOption { label: "+ 護甲值", max_val_lv50: 5280.0, unit: "", mod_suffix: "護甲值" },
+            MemoryBaseOption { label: "+ 閃避值", max_val_lv50: 5280.0, unit: "", mod_suffix: "閃避值" },
+            MemoryBaseOption { label: "+ 最大魔力", max_val_lv50: 220.0, unit: "", mod_suffix: "最大魔力" },
         ],
-    },
-    MemoryPreset {
-        level: 45,
-        name: "本源追憶·鋒芒初露",
-        description: "物理與攻擊流派專用點傷追憶",
-        default_affixes: &[
-            "附加 25 - 50 點物理傷害",
-            "+40% 攻擊傷害",
+        _ => &[
+            MemoryBaseOption { label: "+% 攻擊速度", max_val_lv50: 44.0, unit: "%", mod_suffix: "攻擊速度" },
+            MemoryBaseOption { label: "+% 施法速度", max_val_lv50: 44.0, unit: "%", mod_suffix: "施法速度" },
+            MemoryBaseOption { label: "+% 移動速度", max_val_lv50: 30.0, unit: "%", mod_suffix: "移動速度" },
+            MemoryBaseOption { label: "+% 召喚物攻擊速度", max_val_lv50: 44.0, unit: "%", mod_suffix: "召喚物攻擊速度" },
+            MemoryBaseOption { label: "+% 召喚物施法速度", max_val_lv50: 44.0, unit: "%", mod_suffix: "召喚物施法速度" },
         ],
-    },
-    // Lv.60 守己的追憶
-    MemoryPreset {
-        level: 60,
-        name: "守己追憶·致命直覺",
-        description: "高額暴擊傷害與暴擊值，暴擊流核心追憶",
-        default_affixes: &[
-            "+55% 暴擊傷害",
-            "+70% 暴擊值",
-        ],
-    },
-    MemoryPreset {
-        level: 60,
-        name: "守己追憶·破甲貫穿",
-        description: "穿透敵人抗性並附帶額外傷害",
-        default_affixes: &[
-            "+15% 元素抗性穿透",
-            "額外 +12% 傷害",
-        ],
-    },
-    MemoryPreset {
-        level: 60,
-        name: "守己追憶·弱點洞察",
-        description: "令敵人承受額外傷害並提升雙倍機率",
-        default_affixes: &[
-            "敵人承受 +12% 傷害",
-            "+10% 雙倍傷害機率",
-        ],
-    },
-    // Lv.75 奮進的追憶
-    MemoryPreset {
-        level: 75,
-        name: "奮進追憶·終焉增幅",
-        description: "後期畢業增傷追憶，雙獨立乘區（More + 雙倍）",
-        default_affixes: &[
-            "額外 +20% 傷害",
-            "+15% 雙倍傷害機率",
-        ],
-    },
-    MemoryPreset {
-        level: 75,
-        name: "奮進追憶·極速狂瀾",
-        description: "額外攻施速 + 額外傷害，爆發輸出極大化",
-        default_affixes: &[
-            "額外 +12% 攻擊與施法速度",
-            "額外 +14% 傷害",
-        ],
-    },
-    MemoryPreset {
-        level: 75,
-        name: "奮進追憶·元素審判",
-        description: "高抗性穿透 + 敵人承受傷害，針對高抗 Boss",
-        default_affixes: &[
-            "+20% 元素抗性穿透",
-            "敵人承受 +15% 傷害",
-        ],
-    },
+    }
+}
+
+pub fn memory_enhance_meta(enhance_level: u32) -> (&'static str, u32, f64) {
+    match enhance_level {
+        0..=24 => ("魔法", 1, 0.45),
+        25..=34 => ("稀有", 2, 0.65),
+        35..=44 => ("卓越", 2, 0.82),
+        _ => ("至臻", 3, 1.00),
+    }
+}
+
+pub fn format_memory_base_stat(level: u32, base_idx: usize, enhance_level: u32, profit_loss: bool) -> String {
+    let opts = memory_base_options(level);
+    let opt = opts.get(base_idx).unwrap_or(&opts[0]);
+    let (_, _, scale) = memory_enhance_meta(enhance_level);
+    let mut val = opt.max_val_lv50 * scale;
+    if profit_loss {
+        val *= 1.30;
+    }
+    format!("+{:.0}{} {}", val.round(), opt.unit, opt.mod_suffix)
+}
+
+pub const MEMORY_REVIVAL_AFFIXES: &[(&str, &str)] = &[
+    ("（無復甦詞綴）", ""),
+    ("額外 +12% 傷害（特性核心復甦）", "額外 +12% 傷害"),
+    ("敵人承受 +10% 傷害（近敵增傷復甦）", "敵人承受 +10% 傷害"),
+    ("+10% 雙倍傷害機率（爆發復甦）", "+10% 雙倍傷害機率"),
+    ("+12% 元素抗性穿透（穿透復甦）", "+12% 元素抗性穿透"),
+    ("額外 +8% 攻擊與施法速度（極速復甦）", "額外 +8% 攻擊與施法速度"),
 ];
+
+pub const MEMORY_FIXED_AFFIXES: &[MemoryAffixOption] = &[
+    MemoryAffixOption { label: "（未選擇固有詞綴）", min_val: 0.0, max_val: 0.0, template: "" },
+    MemoryAffixOption { label: "+% 攻擊與施法速度 (T0)", min_val: 8.0, max_val: 20.0, template: "+{v}% 攻擊與施法速度" },
+    MemoryAffixOption { label: "+% 暴擊傷害 (T0)", min_val: 20.0, max_val: 55.0, template: "+{v}% 暴擊傷害" },
+    MemoryAffixOption { label: "+% 暴擊值 (T0)", min_val: 30.0, max_val: 80.0, template: "+{v}% 暴擊值" },
+    MemoryAffixOption { label: "+% 元素抗性穿透 (T0)", min_val: 6.0, max_val: 16.0, template: "+{v}% 元素抗性穿透" },
+    MemoryAffixOption { label: "額外 +% 傷害 (T0)", min_val: 6.0, max_val: 16.0, template: "額外 +{v}% 傷害" },
+    MemoryAffixOption { label: "敵人承受 +% 傷害 (T0)", min_val: 5.0, max_val: 14.0, template: "敵人承受 +{v}% 傷害" },
+    MemoryAffixOption { label: "+% 雙倍傷害機率 (T0)", min_val: 5.0, max_val: 14.0, template: "+{v}% 雙倍傷害機率" },
+    MemoryAffixOption { label: "+% 冷卻回復速度 (T0)", min_val: 10.0, max_val: 28.0, template: "+{v}% 冷卻回復速度" },
+    MemoryAffixOption { label: "+% 最大生命 (T0)", min_val: 8.0, max_val: 20.0, template: "+{v}% 最大生命" },
+    MemoryAffixOption { label: "+% 最大護盾 (T0)", min_val: 10.0, max_val: 24.0, template: "+{v}% 最大護盾" },
+];
+
+pub const MEMORY_RANDOM_AFFIXES: &[MemoryAffixOption] = &[
+    MemoryAffixOption { label: "（未選擇隨機詞綴）", min_val: 0.0, max_val: 0.0, template: "" },
+    MemoryAffixOption { label: "+% 暴擊值 (T0)", min_val: 25.0, max_val: 75.0, template: "+{v}% 暴擊值" },
+    MemoryAffixOption { label: "+% 暴擊傷害 (T0)", min_val: 18.0, max_val: 48.0, template: "+{v}% 暴擊傷害" },
+    MemoryAffixOption { label: "+% 攻擊與施法速度 (T0)", min_val: 6.0, max_val: 18.0, template: "+{v}% 攻擊與施法速度" },
+    MemoryAffixOption { label: "+% 元素傷害 (T0)", min_val: 25.0, max_val: 65.0, template: "+{v}% 元素傷害" },
+    MemoryAffixOption { label: "+% 火焰傷害 (T0)", min_val: 25.0, max_val: 70.0, template: "+{v}% 火焰傷害" },
+    MemoryAffixOption { label: "+% 冰冷傷害 (T0)", min_val: 25.0, max_val: 70.0, template: "+{v}% 冰冷傷害" },
+    MemoryAffixOption { label: "+% 閃電傷害 (T0)", min_val: 25.0, max_val: 70.0, template: "+{v}% 閃電傷害" },
+    MemoryAffixOption { label: "+% 物理傷害 (T0)", min_val: 25.0, max_val: 70.0, template: "+{v}% 物理傷害" },
+    MemoryAffixOption { label: "+% 腐蝕傷害 (T0)", min_val: 25.0, max_val: 70.0, template: "+{v}% 腐蝕傷害" },
+    MemoryAffixOption { label: "+% 最大生命 / 護盾 (T0)", min_val: 6.0, max_val: 18.0, template: "+{v}% 最大生命" },
+];
+
+pub const MEMORY_PRESETS: &[MemoryPreset] = &[];
 
 pub const AFFIX_CATEGORIES: &[&str] = &[
     "全部",
