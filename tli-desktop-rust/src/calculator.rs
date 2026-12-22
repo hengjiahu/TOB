@@ -1,6 +1,7 @@
 use crate::models::{BuildContext, DamageBucket, ParsedAffix, VerificationStatus};
 use crate::ocr::parse_affix_block;
 use crate::slates::evaluate_slate_board;
+use crate::tlidb_traits::find_hero_trait_spec;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -310,11 +311,42 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         );
     }
 
-    // 3. Hero Trait & Memories
-    collect_text_block(&mut agg, &ctx.hero.trait_raw_text, "英雄特性", include_unverified);
-    for mem in &ctx.hero.memories {
-        if mem.enabled {
-            collect_text_block(&mut agg, &mem.raw_text, &mem.slot_label, include_unverified);
+    // 3. Hero Trait (Lv.1 core + unlocked Lv.45/60/75 trait nodes) & Prerequisite-Gated Memories
+    collect_text_block(&mut agg, &ctx.hero.trait_raw_text, "英雄特性自訂", include_unverified);
+    let trait_spec = find_hero_trait_spec(&ctx.hero.hero_name, &ctx.hero.trait_name);
+    if let Some(spec) = trait_spec {
+        if !spec.lv1.calc_mod_text.is_empty() {
+            collect_text_block(
+                &mut agg,
+                spec.lv1.calc_mod_text,
+                &format!("英雄特性:Lv.1 {}", spec.lv1.name),
+                include_unverified,
+            );
+        }
+    }
+    let tier_labels = ["Lv.45", "Lv.60", "Lv.75"];
+    for (idx, mem) in ctx.hero.memories.iter().enumerate() {
+        // Strict prerequisite chain: Lv.60/75 memories & traits only take effect when prior memories are equipped!
+        if !ctx.hero.is_trait_tier_unlocked(idx) {
+            continue;
+        }
+        collect_text_block(&mut agg, &mem.raw_text, &mem.slot_label, include_unverified);
+        if let Some(spec) = trait_spec {
+            let nodes = spec.tier_nodes(idx);
+            if !nodes.is_empty() {
+                let picked = ctx.hero.selected_trait_nodes[idx]
+                    .unwrap_or(0)
+                    .min(nodes.len() - 1);
+                let node = &nodes[picked];
+                if !node.calc_mod_text.is_empty() {
+                    collect_text_block(
+                        &mut agg,
+                        node.calc_mod_text,
+                        &format!("英雄特性:{} {}", tier_labels[idx], node.name),
+                        include_unverified,
+                    );
+                }
+            }
         }
     }
 

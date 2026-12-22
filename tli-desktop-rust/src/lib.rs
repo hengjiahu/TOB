@@ -9,4 +9,5 @@ pub mod slate_ui;
 pub mod slates;
 pub mod tlidb_skills;
 pub mod tlidb_slates;
+pub mod tlidb_traits;
 pub mod ui_widgets;

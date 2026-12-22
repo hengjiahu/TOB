@@ -11,6 +11,7 @@ mod slate_ui;
 mod slates;
 mod tlidb_skills;
 mod tlidb_slates;
+mod tlidb_traits;
 mod ui_widgets;
 
 use app::TliDesktopApp;

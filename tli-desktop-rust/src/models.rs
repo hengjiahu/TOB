@@ -153,6 +153,46 @@ pub struct HeroConfig {
     pub icon_url: String,
     pub trait_raw_text: String,
     pub memories: Vec<HeroMemorySlot>,
+    /// Lv.45 / Lv.60 / Lv.75 各階選中的英雄特性天賦節點索引（需對應追憶已裝備才會生效）
+    #[serde(default = "default_selected_trait_nodes")]
+    pub selected_trait_nodes: [Option<usize>; 3],
+}
+
+fn default_selected_trait_nodes() -> [Option<usize>; 3] {
+    [Some(0), Some(0), Some(0)]
+}
+
+impl HeroConfig {
+    /// 檢查單一追憶槽是否已裝備且啟用
+    pub fn is_memory_equipped(&self, idx: usize) -> bool {
+        self.memories.get(idx).is_some_and(|m| {
+            m.enabled && (!m.name.trim().is_empty() || !m.raw_text.trim().is_empty())
+        })
+    }
+
+    /// 前置追憶未安裝，後面的追憶槽不能安裝（Lv.45 -> Lv.60 -> Lv.75）
+    pub fn is_memory_slot_unlocked(&self, idx: usize) -> bool {
+        match idx {
+            0 => true,
+            1 => self.is_memory_equipped(0),
+            2 => self.is_memory_equipped(0) && self.is_memory_equipped(1),
+            _ => false,
+        }
+    }
+
+    /// 有裝備對應追憶（且前置追憶皆已安裝）才能開啟該階英雄特性天賦
+    pub fn is_trait_tier_unlocked(&self, tier_idx: usize) -> bool {
+        match tier_idx {
+            0 => self.is_memory_equipped(0),
+            1 => self.is_memory_equipped(0) && self.is_memory_equipped(1),
+            2 => {
+                self.is_memory_equipped(0)
+                    && self.is_memory_equipped(1)
+                    && self.is_memory_equipped(2)
+            }
+            _ => false,
+        }
+    }
 }
 
 fn default_hero_icon_url() -> String {
@@ -208,6 +248,7 @@ impl Default for HeroConfig {
                     random_affixes: [(0, 0.0), (0, 0.0)],
                 },
             ],
+            selected_trait_nodes: default_selected_trait_nodes(),
         }
     }
 }
