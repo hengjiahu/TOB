@@ -299,6 +299,8 @@ pub struct SupportGem {
     pub more_pct: f64,
     #[serde(default)]
     pub category: SupportCategory,
+    #[serde(default)]
+    pub desc: String,
 }
 
 fn default_skill_level() -> u32 {
@@ -349,18 +351,21 @@ pub fn default_active_skills() -> Vec<SkillLinkSlot> {
                     icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/Icon_Support_SpellConcentration_128.webp".to_string(),
                     more_pct: 30.0,
                     category: SupportCategory::NormalActive,
+                    desc: "輔助範圍法術技能。；被輔助技能 -15% 技能範圍；被輔助技能額外 +30% 傷害".to_string(),
                 }),
                 Some(SupportGem {
                     name: "過載".to_string(),
                     icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_Overload_Icon_128.webp".to_string(),
                     more_pct: 32.0,
                     category: SupportCategory::NormalActive,
+                    desc: "輔助法術技能。；每有 1 層聚能祝福，被輔助技能額外 +4% 傷害，上限 8 層".to_string(),
                 }),
                 Some(SupportGem {
                     name: "提高暴擊傷害".to_string(),
                     icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/Icon_Support_IncreasedCriticalDamage_128.webp".to_string(),
-                    more_pct: 28.0,
+                    more_pct: 35.5,
                     category: SupportCategory::NormalActive,
+                    desc: "輔助擊中敵人的技能。；被輔助技能暴擊時，額外 35.5% 傷害".to_string(),
                 }),
                 None,
                 None,

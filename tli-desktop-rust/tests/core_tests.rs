@@ -114,7 +114,7 @@ fn test_skill_link_slots_sync_and_passive_aura_dps() {
     );
     assert_eq!(
         ctx.main_skill.support_more_multipliers_pct,
-        vec![30.0, 32.0, 28.0]
+        vec![30.0, 32.0, 35.5]
     );
 
     // Passive aura raw text should apply to DPS calculation
@@ -179,6 +179,7 @@ fn test_skill_level_scaling_and_support_category() {
         icon_url: String::new(),
         more_pct: 42.0,
         category: SupportCategory::Noble,
+        desc: String::new(),
     };
     assert_eq!(noble.category, SupportCategory::Noble);
 }
@@ -256,4 +257,49 @@ fn test_91tob_slate_board_geometry_copy_dedup_and_dps() {
     ctx.slate_board = board;
     let with_slates_dps = calculate_build_dps(&ctx, false).estimated_dps;
     assert!(with_slates_dps > base_dps * 1.20);
+}
+
+#[test]
+fn test_tlidb_full_slate_pool_god_reset_and_unique_limit_dps() {
+    use tli_assistant::slates::{
+        allowed_talents_for_slot, evaluate_slate_board, GodKind, SlateBoard, SlateKind,
+    };
+    use tli_assistant::tlidb_slates::FULL_SLATE_TALENTS;
+
+    // 1. Full TLIDB catalog has > 1,200 talents and distinct per-god pools
+    assert!(FULL_SLATE_TALENTS.len() >= 1200);
+    let (_, might_pool) = allowed_talents_for_slot(SlateKind::SixGodSquare, GodKind::Might, 0, 0);
+    let (_, know_pool) = allowed_talents_for_slot(SlateKind::SixGodSquare, GodKind::Knowledge, 0, 0);
+    assert!(might_pool.len() >= 140);
+    assert!(know_pool.len() >= 140);
+    assert_ne!(might_pool[0].id, know_pool[0].id);
+
+    // 2. Switching Six Gods resets selected affixes on that slate
+    let mut board = SlateBoard::default();
+    let uid1 = board.try_add_slate(SlateKind::SixGodSquare).unwrap();
+    {
+        let s = board.get_mut(uid1).unwrap();
+        s.god = GodKind::Might;
+        s.talent_ids[0] = Some(might_pool[0].id.to_string());
+        assert!(s.set_god_and_reset_talents(GodKind::Knowledge));
+        assert!(s.talent_ids.iter().all(|t| t.is_none()));
+    }
+
+    // 3. Unique limit ("限1" / "神格生效上限：1") ONLY applies ONCE to total DPS!
+    let uid2 = board.try_add_slate(SlateKind::CornerOfDivinity).unwrap();
+    board.get_mut(uid1).unwrap().custom_raw_text = "額外 +20% 傷害 （限1）".to_string();
+    board.get_mut(uid2).unwrap().custom_raw_text = "額外 +20% 傷害 （限1）".to_string();
+
+    let eval = evaluate_slate_board(&board);
+    assert_eq!(eval.active_entries.len(), 1);
+    assert_eq!(eval.inactive_entries.len(), 1);
+
+    let mut ctx = BuildContext::default();
+    ctx.main_skill.verification_status = VerificationStatus::Verified;
+    let base_dps = calculate_build_dps(&ctx, false).estimated_dps;
+    ctx.slate_board = board;
+    let unique_dps = calculate_build_dps(&ctx, false).estimated_dps;
+    // Exactly 1.20x (NOT 1.20 * 1.20 = 1.44x!)
+    let ratio = unique_dps / base_dps;
+    assert!((ratio - 1.20).abs() < 0.01, "expected 1.20x, got {}", ratio);
 }

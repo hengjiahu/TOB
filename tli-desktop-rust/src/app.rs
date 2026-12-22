@@ -12,7 +12,7 @@ use crate::models::{
     SupportCategory, SupportGem, VerificationStatus,
 };
 use crate::ocr::parse_affix_block;
-use crate::slate_ui::{show_slate_summary_card, SlateEditorUiState};
+use crate::slate_ui::{SlateEditorUiState, SLATE_EDITOR_BODY_H, SLATE_EDITOR_TOTAL_W};
 use crate::tlidb_skills::{
     ActiveSkillEntry, FULL_ACTIVE_SKILLS, FULL_PASSIVE_SKILLS, FULL_SUPPORT_SKILLS,
 };
@@ -29,7 +29,8 @@ use eframe::egui;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NavPage {
     Armory,
-    SlatesAndPact,
+    Slates,
+    PactAndFate,
     CustomAndDefense,
     Settings,
 }
@@ -38,7 +39,8 @@ impl NavPage {
     fn all() -> &'static [(NavPage, &'static str, &'static str)] {
         &[
             (NavPage::Armory, "🔥", "軍械庫"),
-            (NavPage::SlatesAndPact, "🪨", "石板契靈"),
+            (NavPage::Slates, "🪨", "神格石板"),
+            (NavPage::PactAndFate, "🐾", "契靈天命"),
             (NavPage::CustomAndDefense, "📝", "詞條生存"),
             (NavPage::Settings, "⚙", "設定"),
         ]
@@ -600,7 +602,8 @@ impl eframe::App for TliDesktopApp {
             .frame(egui::Frame::none().fill(BG_CANVAS).inner_margin(egui::Margin::same(12.0)))
             .show(ctx, |ui| match self.nav_page {
                 NavPage::Armory => self.ui_armory_quadrant_layout(ui, &diff),
-                NavPage::SlatesAndPact => self.ui_slates_pact_page(ui),
+                NavPage::Slates => self.ui_slates_page(ui),
+                NavPage::PactAndFate => self.ui_pact_fate_page(ui),
                 NavPage::CustomAndDefense => self.ui_custom_defense_page(ui),
                 NavPage::Settings => self.ui_settings_page(ui),
             });
@@ -810,7 +813,8 @@ impl TliDesktopApp {
         let mut new_lv = cur_lv;
         ui.horizontal(|ui| {
             ui.weak("技能等級:");
-            ui.add(egui::DragValue::new(&mut new_lv).range(1..=30).prefix("Lv."));
+            ui.spacing_mut().slider_width = 140.0;
+            ui.add(egui::Slider::new(&mut new_lv, 1..=30).text("級"));
             for preset_lv in [20u32, 25, 30] {
                 if ui
                     .selectable_label(new_lv == preset_lv, format!("Lv.{}", preset_lv))
@@ -937,10 +941,13 @@ impl TliDesktopApp {
                     let ring_rx = (avail_w * 0.31).clamp(88.0, 142.0);
                     let ring_ry = 118.0_f32;
 
-                    // Exact 5 pentagon angles matching the in-game screenshot:
-                    // 0: Top (-90°), 1: Top-Right (-18°), 2: Bottom-Right (+54°),
-                    // 3: Bottom-Left (+126°), 4: Top-Left (-162°)
-                    let angles_deg: [f32; 5] = [-90.0, -18.0, 54.0, 126.0, -162.0];
+                    // 5 pentagon slots starting from Top and counting COUNTER-CLOCKWISE:
+                    // 0 (① 上): -90°  -> 觸媒專屬位 (+一般輔助)
+                    // 1 (② 左上): -162° -> 一般輔助
+                    // 2 (③ 左下): +126° -> 崇高專屬位 (+一般輔助)
+                    // 3 (④ 右下): +54°  -> 一般輔助
+                    // 4 (⑤ 右上): -18°  -> 華貴專屬位 (+一般輔助)
+                    let angles_deg: [f32; 5] = [-90.0, -162.0, 126.0, 54.0, -18.0];
                     let mut support_centers = [egui::Pos2::ZERO; 5];
                     for (idx, deg) in angles_deg.iter().enumerate() {
                         let rad = deg.to_radians();
@@ -1035,10 +1042,25 @@ impl TliDesktopApp {
                         let mut sup_ui = ui.new_child(egui::UiBuilder::new().max_rect(sup_rect));
                         let (s_resp, _) =
                             paint_support_hex_slot(&mut sup_ui, &mut self.icon_cache, gem, sup_r, idx);
+                        let slot_rule_hint = match idx {
+                            0 => "第 1 格（上方）：可裝一般輔助 / ◆觸媒",
+                            2 => "第 3 格（左下）：可裝一般輔助 / ★崇高",
+                            4 => "第 5 格（右上）：可裝一般輔助 / ★華貴",
+                            _ => "一般輔助槽位（僅可裝一般輔助）",
+                        };
                         let tip = if let Some(g) = gem {
-                            format!("{} (+{:.0}%)\n點擊直接更換或清空", g.name, g.more_pct)
+                            let more_txt = if g.more_pct.abs() < 0.05 {
+                                "功能/詞綴".to_string()
+                            } else {
+                                format!("{:+.1}%", g.more_pct)
+                            };
+                            if g.desc.is_empty() {
+                                format!("{} ({})\n{}\n點擊更換或清空", g.name, more_txt, slot_rule_hint)
+                            } else {
+                                format!("{} ({})\n{}\n\n{}\n點擊更換或清空", g.name, more_txt, g.desc, slot_rule_hint)
+                            }
                         } else {
-                            "空輔助槽位（點擊一鍵選擇輔助技能）".to_string()
+                            format!("{}\n點擊一鍵選擇輔助技能", slot_rule_hint)
                         };
                         if s_resp.on_hover_text(tip).clicked() {
                             clicked_support = Some(idx);
@@ -1938,7 +1960,8 @@ impl TliDesktopApp {
                             }
                             ui.separator();
                             ui.strong("技能等級:");
-                            ui.add(egui::DragValue::new(&mut next_lv).range(1..=30).prefix("Lv."));
+                            ui.spacing_mut().slider_width = 135.0;
+                            ui.add(egui::Slider::new(&mut next_lv, 1..=30).text("級"));
                             for lv in [1u32, 20, 25, 30] {
                                 if ui.selectable_label(next_lv == lv, format!("Lv.{}", lv)).clicked() {
                                     next_lv = lv;
@@ -2175,15 +2198,33 @@ impl TliDesktopApp {
             }
             ActiveModal::SupportPicker { skill, support_idx } => {
                 let is_passive_skill = matches!(skill, SkillSlotRef::Passive(_));
+                let allow_medium = !is_passive_skill && support_idx == 0;
+                let allow_sublime = support_idx == 2;
+                let allow_noble = support_idx == 4;
+                let slot_special_tag = match support_idx {
+                    0 => if is_passive_skill { "第 1 格 · 上方" } else { "第 1 格 · 上方（觸媒專屬位）" },
+                    1 => "第 2 格 · 左上（一般輔助位）",
+                    2 => "第 3 格 · 左下（崇高專屬位）",
+                    3 => "第 4 格 · 右下（一般輔助位）",
+                    4 => "第 5 格 · 右上（華貴專屬位）",
+                    _ => "輔助槽位",
+                };
+                // Auto-reset category tab if the current slot doesn't allow it
+                if (self.support_cat_filter == 2 && !allow_medium)
+                    || (self.support_cat_filter == 3 && !allow_noble)
+                    || (self.support_cat_filter == 4 && !allow_sublime)
+                {
+                    self.support_cat_filter = 0;
+                }
                 let target_skill_name = self
                     .get_skill_slot(skill)
                     .map(|s| s.name.clone())
                     .unwrap_or_default();
                 let win_w = 940.0_f32.min(max_modal_w);
                 let title = if is_passive_skill {
-                    format!("💎 被動/光環專用輔助（槽位 #{} · 點擊圖示直接套用）", support_idx + 1)
+                    format!("💎 被動/光環專用輔助（{} · 點擊立即套用）", slot_special_tag)
                 } else {
-                    format!("💎 主動技能輔助 / 觸媒 / 華貴 / 崇高（槽位 #{} · 點擊直接套用）", support_idx + 1)
+                    format!("💎 主動技能輔助選擇（{} · 點擊立即套用）", slot_special_tag)
                 };
                 egui::Window::new(title)
                     .order(egui::Order::Foreground)
@@ -2237,7 +2278,7 @@ impl TliDesktopApp {
                             });
                         });
 
-                        // Category Filter Tabs (Active vs Passive pools strictly separated!)
+                        // Category Filter Tabs (strictly enforcing Slot 1=觸媒, Slot 3=崇高, Slot 5=華貴!)
                         ui.horizontal_wrapped(|ui| {
                             ui.selectable_value(&mut self.support_cat_filter, 0, "全部可用");
                             ui.selectable_value(
@@ -2245,23 +2286,21 @@ impl TliDesktopApp {
                                 1,
                                 if is_passive_skill { "光環/被動輔助" } else { "一般輔助" },
                             );
-                            if !is_passive_skill {
-                                ui.selectable_value(&mut self.support_cat_filter, 2, "◆ 觸媒 (29)");
-                            } else if self.support_cat_filter == 2 {
-                                self.support_cat_filter = 0;
+                            if allow_medium {
+                                ui.selectable_value(&mut self.support_cat_filter, 2, "◆ 觸媒 (1號位專屬)");
                             }
-                            ui.selectable_value(&mut self.support_cat_filter, 3, "★ 華貴");
-                            ui.selectable_value(&mut self.support_cat_filter, 4, "★ 崇高");
+                            if allow_sublime {
+                                ui.selectable_value(&mut self.support_cat_filter, 4, "★ 崇高 (3號位專屬)");
+                            }
+                            if allow_noble {
+                                ui.selectable_value(&mut self.support_cat_filter, 3, "★ 華貴 (5號位專屬)");
+                            }
 
-                            if !target_skill_name.is_empty()
-                                && (self.support_cat_filter == 0
-                                    || self.support_cat_filter == 3
-                                    || self.support_cat_filter == 4)
-                            {
+                            if !target_skill_name.is_empty() && (allow_sublime || allow_noble) {
                                 ui.separator();
                                 ui.checkbox(
                                     &mut self.support_only_matching_target,
-                                    format!("華貴/崇高僅顯示「{}」專屬", target_skill_name),
+                                    format!("僅顯示「{}」專屬", target_skill_name),
                                 );
                             }
                         });
@@ -2285,7 +2324,17 @@ impl TliDesktopApp {
                                 } else if !p.for_active {
                                     return false;
                                 }
-                                // 2. Category tab filter
+                                // 2. Strict Slot Position Rule:
+                                //    觸媒 -> 僅限第 1 格 (idx 0)
+                                //    崇高 -> 僅限第 3 格 (idx 2)
+                                //    華貴 -> 僅限第 5 格 (idx 4)
+                                match p.category {
+                                    SupportCategory::ActivationMedium if !allow_medium => return false,
+                                    SupportCategory::Sublime if !allow_sublime => return false,
+                                    SupportCategory::Noble if !allow_noble => return false,
+                                    _ => {}
+                                }
+                                // 3. Category tab filter
                                 match self.support_cat_filter {
                                     1 => matches!(
                                         p.category,
@@ -2376,11 +2425,18 @@ impl TliDesktopApp {
                                                 egui::FontId::proportional(12.0),
                                                 if selected { EMBER_GOLD } else { TEXT_LIGHT },
                                             );
+                                            let more_txt = if p.default_more_pct.abs() < 0.05 {
+                                                "功能/詞綴".to_string()
+                                            } else if (p.default_more_pct - p.default_more_pct.round()).abs() < 0.05 {
+                                                format!("{:+.0}%", p.default_more_pct)
+                                            } else {
+                                                format!("{:+.1}%", p.default_more_pct)
+                                            };
                                             let badge_txt = match p.category {
-                                                SupportCategory::Noble => format!("★華貴 · +{:.0}%", p.default_more_pct),
-                                                SupportCategory::Sublime => format!("★崇高 · +{:.0}%", p.default_more_pct),
-                                                SupportCategory::ActivationMedium => format!("◆觸媒 · +{:.0}%", p.default_more_pct),
-                                                _ => format!("+{:.0}% More", p.default_more_pct),
+                                                SupportCategory::Noble => format!("★華貴 · {}", more_txt),
+                                                SupportCategory::Sublime => format!("★崇高 · {}", more_txt),
+                                                SupportCategory::ActivationMedium => format!("◆觸媒 · {}", more_txt),
+                                                _ => format!("{} More", more_txt),
                                             };
                                             ui.painter().text(
                                                 egui::pos2(icon_r.right() + 8.0, rect.top() + 44.0),
@@ -2389,7 +2445,11 @@ impl TliDesktopApp {
                                                 egui::FontId::proportional(10.5),
                                                 cat_col,
                                             );
-                                            let tip = format!("{}\n標籤：{}", p.name, p.tags);
+                                            let tip = if p.desc.is_empty() {
+                                                format!("{}\n標籤：{}", p.name, p.tags)
+                                            } else {
+                                                format!("{}\n{}\n標籤：{}", p.name, p.desc, p.tags)
+                                            };
                                             if r.on_hover_text(tip).clicked() {
                                                 if let Some(slot) = self.get_skill_slot_mut(skill) {
                                                     slot.supports[support_idx] = Some(SupportGem {
@@ -2397,14 +2457,15 @@ impl TliDesktopApp {
                                                         icon_url: p.icon_url.to_string(),
                                                         more_pct: p.default_more_pct,
                                                         category: p.category,
+                                                        desc: p.desc.to_string(),
                                                     });
                                                 }
                                                 if matches!(skill, SkillSlotRef::Active(0)) {
                                                     self.sandbox_bd.sync_main_skill_from_active_slot0();
                                                 }
                                                 self.status_message = format!(
-                                                    "已裝備輔助技能：{} (+{:.0}%)",
-                                                    p.name, p.default_more_pct
+                                                    "已裝備輔助技能：{} ({})",
+                                                    p.name, more_txt
                                                 );
                                                 close = true;
                                             }
@@ -2702,19 +2763,20 @@ impl TliDesktopApp {
                 });
             }
             ActiveModal::SlateEditor => {
-                let win_w = 1140.0_f32.min(max_modal_w);
-                let win_h = 740.0_f32.min(max_modal_h);
+                // 嚴格固定 PX 寬高（不使用響應式寬度，徹底防止超出視窗邊界）
+                let win_w = SLATE_EDITOR_TOTAL_W + 24.0;
+                let win_h = SLATE_EDITOR_BODY_H + 86.0;
                 egui::Window::new("🪨 神格石板編輯器（91TOB 6×6 棋盤 · 點外部或 Esc 關閉）")
                     .order(egui::Order::Foreground)
                     .collapsible(false)
-                    .resizable(true)
-                    .default_size([win_w, win_h])
-                    .max_height(max_modal_h)
+                    .resizable(false)
+                    .fixed_size([win_w, win_h])
                     .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                     .show(ctx, |ui| {
                         if self.slate_editor_ui.show_full_editor(
                             ui,
                             &mut self.sandbox_bd.slate_board,
+                            &mut self.icon_cache,
                             &mut self.status_message,
                             true,
                         ) {
@@ -2729,48 +2791,81 @@ impl TliDesktopApp {
         }
     }
 
-    fn ui_slates_pact_page(&mut self, ui: &mut egui::Ui) {
+    /// 獨立分頁 1：神格石板（固定 PX 寬度 1030px，避免超出版面）
+    fn ui_slates_page(&mut self, ui: &mut egui::Ui) {
         let mut open_modal = false;
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            beveled_panel(ui, BRONZE_BORDER, BRONZE_DARK, |ui| {
-                show_slate_summary_card(ui, &self.sandbox_bd.slate_board, &mut open_modal);
-                ui.add_space(10.0);
-                ui.separator();
-                ui.add_space(6.0);
-                let _ = self.slate_editor_ui.show_full_editor(
-                    ui,
-                    &mut self.sandbox_bd.slate_board,
-                    &mut self.status_message,
-                    false,
-                );
-            });
-
-            ui.add_space(12.0);
-            beveled_panel(ui, STEEL_BORDER, STEEL_DARK, |ui| {
-                ui.colored_label(ARCANE_CYAN, egui::RichText::new("🐾 契靈 & 命運 (3 槽位)").size(15.0).strong());
-                ui.columns(3, |cols| {
-                    for (idx, pact) in self.sandbox_bd.pactspirits.iter_mut().enumerate() {
-                        if let Some(col) = cols.get_mut(idx) {
-                            col.group(|ui| {
-                                ui.horizontal(|ui| {
-                                    ui.checkbox(&mut pact.enabled, "");
-                                    ui.text_edit_singleline(&mut pact.name);
-                                });
-                                ui.add(
-                                    egui::TextEdit::multiline(&mut pact.raw_text)
-                                        .desired_rows(3)
-                                        .desired_width(f32::INFINITY),
-                                );
-                            });
-                        }
-                    }
+        egui::ScrollArea::both()
+            .id_salt("slates_dedicated_page_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.set_min_width(SLATE_EDITOR_TOTAL_W + 44.0);
+                ui.set_max_width(SLATE_EDITOR_TOTAL_W + 44.0);
+                beveled_panel(ui, BRONZE_BORDER, BRONZE_DARK, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(
+                            TEXT_MUTED,
+                            "獨立神格石板作業區（固定 PX 版面配置，支援 91TOB 貼圖與編年史 1,246 條完整詞庫）",
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("🪟 以獨立彈窗開啟").clicked() {
+                                open_modal = true;
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+                    let _ = self.slate_editor_ui.show_full_editor(
+                        ui,
+                        &mut self.sandbox_bd.slate_board,
+                        &mut self.icon_cache,
+                        &mut self.status_message,
+                        false,
+                    );
                 });
             });
-        });
 
         if open_modal {
             self.active_modal = ActiveModal::SlateEditor;
         }
+    }
+
+    /// 獨立分頁 2：契靈 & 天命
+    fn ui_pact_fate_page(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical()
+            .id_salt("pact_fate_dedicated_page_scroll")
+            .show(ui, |ui| {
+                beveled_panel(ui, STEEL_BORDER, STEEL_DARK, |ui| {
+                    ui.colored_label(
+                        ARCANE_CYAN,
+                        egui::RichText::new("🐾 契靈 & 天命（3 契靈槽位）")
+                            .size(16.0)
+                            .strong(),
+                    );
+                    ui.colored_label(
+                        TEXT_MUTED,
+                        "獨立管理契靈與天命詞條（一行一條，即時匯入 8 大乘區 DPS 計算引擎）。",
+                    );
+                    ui.add_space(10.0);
+                    ui.columns(3, |cols| {
+                        for (idx, pact) in self.sandbox_bd.pactspirits.iter_mut().enumerate() {
+                            if let Some(col) = cols.get_mut(idx) {
+                                col.group(|ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.checkbox(&mut pact.enabled, "");
+                                        ui.text_edit_singleline(&mut pact.name);
+                                    });
+                                    ui.add_space(4.0);
+                                    ui.add(
+                                        egui::TextEdit::multiline(&mut pact.raw_text)
+                                            .desired_rows(6)
+                                            .desired_width(f32::INFINITY)
+                                            .hint_text("輸入契靈或天命詞條，例如：\n額外 +12% 傷害\n+30% 暴擊傷害"),
+                                    );
+                                });
+                            }
+                        }
+                    });
+                });
+            });
     }
 
     fn ui_custom_defense_page(&mut self, ui: &mut egui::Ui) {

@@ -863,10 +863,18 @@ pub fn paint_support_hex_slot(
     ));
 
     if let Some(g) = gem {
-        let more_label = if g.more_pct >= 0.0 {
-            format!("+{:.0}%", g.more_pct)
+        let more_label = if g.more_pct.abs() < 0.05 {
+            "功能/詞綴".to_string()
+        } else if (g.more_pct - g.more_pct.round()).abs() < 0.05 {
+            if g.more_pct > 0.0 {
+                format!("+{:.0}%", g.more_pct)
+            } else {
+                format!("{:.0}%", g.more_pct)
+            }
+        } else if g.more_pct > 0.0 {
+            format!("+{:.1}%", g.more_pct)
         } else {
-            format!("{:.0}%", g.more_pct)
+            format!("{:.1}%", g.more_pct)
         };
         let img_rect =
             egui::Rect::from_center_size(hex_center, egui::vec2(radius * 1.26, radius * 1.26));
@@ -943,19 +951,27 @@ pub fn paint_support_hex_slot(
             gem_col,
         );
     } else {
+        let (empty_label, empty_col) = match slot_idx {
+            0 => ("① 觸媒/輔助", ARCANE_CYAN.gamma_multiply(0.85)),
+            1 => ("② 輔助槽", TEXT_MUTED.gamma_multiply(0.75)),
+            2 => ("③ 崇高/輔助", EMBER_GOLD.gamma_multiply(0.88)),
+            3 => ("④ 輔助槽", TEXT_MUTED.gamma_multiply(0.75)),
+            4 => ("⑤ 華貴/輔助", RARITY_PRECIOUS.gamma_multiply(0.88)),
+            _ => ("空輔助槽", TEXT_MUTED.gamma_multiply(0.75)),
+        };
         ui.painter().text(
             hex_center,
             egui::Align2::CENTER_CENTER,
             "+",
             egui::FontId::proportional((radius * 0.62).clamp(14.0, 20.0)),
-            if hovered { ARCANE_CYAN } else { TEXT_MUTED },
+            if hovered { ARCANE_CYAN } else { empty_col },
         );
         ui.painter().text(
             egui::pos2(rect.center().x, hex_center.y + radius + 11.0),
             egui::Align2::CENTER_CENTER,
-            "空輔助槽",
-            egui::FontId::proportional(10.0),
-            TEXT_MUTED.gamma_multiply(0.75),
+            empty_label,
+            egui::FontId::proportional(9.8),
+            if hovered { TEXT_LIGHT } else { empty_col },
         );
     }
 
