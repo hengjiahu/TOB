@@ -12,10 +12,10 @@ use crate::models::{
 use crate::ocr::parse_affix_block;
 use crate::ui_widgets::{
     beveled_panel, paint_beveled_frame, paint_cyan_circuit_lines, paint_geared_hex_socket,
-    paint_gradient_bar, paint_segmented_res_bar, paint_support_gem_socket, ARCANE_BLUE,
-    ARCANE_CYAN, BG_CANVAS, BG_INNER_CARD, BG_PANEL_DARK, BG_RAIL, BRONZE_BORDER, BRONZE_DARK,
-    EMBER_GOLD, EMBER_ORANGE, GREEN_UP, RARITY_LEGENDARY, RARITY_PRECIOUS, RARITY_RARE, RED_DOWN,
-    STEEL_BORDER, STEEL_DARK, TEXT_LIGHT, TEXT_MUTED,
+    paint_gradient_bar, paint_image_contain, paint_image_cover, paint_segmented_res_bar,
+    paint_support_gem_socket, ARCANE_BLUE, ARCANE_CYAN, BG_CANVAS, BG_INNER_CARD, BG_PANEL_DARK,
+    BG_RAIL, BRONZE_BORDER, BRONZE_DARK, EMBER_GOLD, EMBER_ORANGE, GREEN_UP, RARITY_LEGENDARY,
+    RARITY_PRECIOUS, RARITY_RARE, RED_DOWN, STEEL_BORDER, STEEL_DARK, TEXT_LIGHT, TEXT_MUTED,
 };
 use eframe::egui;
 
@@ -604,9 +604,7 @@ impl TliDesktopApp {
                 egui::pos2(h_rect.right() - 3.0, h_rect.bottom() - 28.0),
             );
             if let Some(tex) = self.icon_cache.get_or_request(ui.ctx(), &self.sandbox_bd.hero.icon_url) {
-                egui::Image::new(tex)
-                    .rounding(egui::Rounding::same(4.0))
-                    .paint_at(ui, img_rect);
+                paint_image_cover(ui, tex, img_rect, 4.0, 0.22);
             }
             let bar_rect = egui::Rect::from_min_max(
                 egui::pos2(h_rect.left() + 2.0, h_rect.bottom() - 28.0),
@@ -923,9 +921,7 @@ impl TliDesktopApp {
                                     .and_then(|it| if it.icon_url.is_empty() { None } else { Some(it.icon_url.as_str()) })
                                     .unwrap_or_else(|| default_gear_slot_icon_url(*slot));
                                 if let Some(tex) = self.icon_cache.get_or_request(ui.ctx(), icon_url) {
-                                    egui::Image::new(tex)
-                                        .rounding(egui::Rounding::same(4.0))
-                                        .paint_at(ui, rect.shrink(6.0));
+                                    paint_image_contain(ui, tex, rect.shrink(5.0), 4.0);
                                 }
 
                                 // Small corner tag showing affix count or empty
@@ -1328,9 +1324,7 @@ impl TliDesktopApp {
                                                 if let Some(tex) =
                                                     self.icon_cache.get_or_request(ctx, preset.icon_url)
                                                 {
-                                                    egui::Image::new(tex)
-                                                        .rounding(egui::Rounding::same(4.0))
-                                                        .paint_at(ui, img_rect);
+                                                    paint_image_cover(ui, tex, img_rect, 4.0, 0.22);
                                                 }
                                                 let bar = egui::Rect::from_min_max(
                                                     egui::pos2(rect.left() + 2.0, rect.bottom() - 28.0),
@@ -2007,9 +2001,7 @@ impl TliDesktopApp {
                                 self.edit_gear_icon_url.as_str()
                             };
                             if let Some(tex) = self.icon_cache.get_or_request(ctx, icon_url) {
-                                egui::Image::new(tex)
-                                    .rounding(egui::Rounding::same(4.0))
-                                    .paint_at(ui, i_rect.shrink(3.0));
+                                paint_image_contain(ui, tex, i_rect.shrink(3.0), 4.0);
                             }
                             ui.label("裝備名稱:");
                             ui.text_edit_singleline(&mut self.edit_gear_name);
@@ -2090,9 +2082,7 @@ impl TliDesktopApp {
                                                             .icon_cache
                                                             .get_or_request(ctx, preset.icon_url)
                                                         {
-                                                            egui::Image::new(tex)
-                                                                .rounding(egui::Rounding::same(4.0))
-                                                                .paint_at(ui, p_rect.shrink(3.0));
+                                                            paint_image_contain(ui, tex, p_rect.shrink(3.0), 4.0);
                                                         }
 
                                                         ui.vertical(|ui| {

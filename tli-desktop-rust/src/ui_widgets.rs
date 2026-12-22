@@ -436,3 +436,64 @@ pub fn lerp_color(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
     let mix = |x: u8, y: u8| -> u8 { ((x as f32) + ((y as f32) - (x as f32)) * t).round() as u8 };
     egui::Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
 }
+
+/// 等比例填滿裁切（CSS object-fit: cover），避免頭像在長方形卡片內被拉扁或壓縮。
+/// `vertical_bias`: 0.0 靠上對齊（保留頭部/臉部）、0.5 置中、1.0 靠下。
+pub fn paint_image_cover(
+    ui: &egui::Ui,
+    tex: &egui::TextureHandle,
+    rect: egui::Rect,
+    rounding: f32,
+    vertical_bias: f32,
+) {
+    let [tw, th] = tex.size();
+    if tw == 0 || th == 0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    let tex_aspect = (tw as f32) / (th as f32);
+    let rect_aspect = rect.width() / rect.height();
+
+    let uv = if rect_aspect > tex_aspect {
+        // Container is wider than texture -> crop top/bottom
+        let vis_h = (tex_aspect / rect_aspect).clamp(0.05, 1.0);
+        let y0 = (1.0 - vis_h) * vertical_bias.clamp(0.0, 1.0);
+        egui::Rect::from_min_max(egui::pos2(0.0, y0), egui::pos2(1.0, y0 + vis_h))
+    } else {
+        // Container is taller than texture -> crop left/right symmetrically
+        let vis_w = (rect_aspect / tex_aspect).clamp(0.05, 1.0);
+        let x0 = (1.0 - vis_w) * 0.5;
+        egui::Rect::from_min_max(egui::pos2(x0, 0.0), egui::pos2(x0 + vis_w, 1.0))
+    };
+
+    egui::Image::new(tex)
+        .uv(uv)
+        .rounding(egui::Rounding::same(rounding))
+        .paint_at(ui, rect);
+}
+
+/// 等比例完整置中縮放（CSS object-fit: contain），避免長條裝備圖示在正方形格子內被拉寬變形。
+pub fn paint_image_contain(
+    ui: &egui::Ui,
+    tex: &egui::TextureHandle,
+    rect: egui::Rect,
+    rounding: f32,
+) {
+    let [tw, th] = tex.size();
+    if tw == 0 || th == 0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    let tex_aspect = (tw as f32) / (th as f32);
+    let rect_aspect = rect.width() / rect.height();
+
+    let fitted = if rect_aspect > tex_aspect {
+        let w = rect.height() * tex_aspect;
+        egui::Rect::from_center_size(rect.center(), egui::vec2(w, rect.height()))
+    } else {
+        let h = rect.width() / tex_aspect;
+        egui::Rect::from_center_size(rect.center(), egui::vec2(rect.width(), h))
+    };
+
+    egui::Image::new(tex)
+        .rounding(egui::Rounding::same(rounding))
+        .paint_at(ui, fitted);
+}
