@@ -569,11 +569,13 @@ impl TliDesktopApp {
     /// 1. 91TOB 精簡結構：左側英雄頭像卡 + 右側 3 枚追憶卡 (Lv.45 / Lv.60 / Lv.75)
     fn ui_hero_and_memories_row(&mut self, ui: &mut egui::Ui) {
         let total_w = ui.available_width();
-        let hero_w = (total_w * 0.30).clamp(118.0, 152.0);
+        let img_side = 82.0_f32;
+        let label_h = 28.0_f32;
+        let hero_w = img_side + 6.0;
+        let row_h = img_side + label_h + 6.0;
         let gap = 8.0_f32;
         let mem_area_w = (total_w - hero_w - gap).max(210.0);
         let mem_card_w = ((mem_area_w - gap * 2.0) / 3.0).max(66.0);
-        let row_h = 92.0_f32;
 
         let mut clicked_hero = false;
         let mut clicked_memory: Option<usize> = None;
@@ -599,12 +601,12 @@ impl TliDesktopApp {
                 ),
             );
 
-            let img_rect = egui::Rect::from_min_max(
+            let img_rect = egui::Rect::from_min_size(
                 egui::pos2(h_rect.left() + 3.0, h_rect.top() + 3.0),
-                egui::pos2(h_rect.right() - 3.0, h_rect.bottom() - 28.0),
+                egui::vec2(img_side, img_side),
             );
             if let Some(tex) = self.icon_cache.get_or_request(ui.ctx(), &self.sandbox_bd.hero.icon_url) {
-                paint_image_cover(ui, tex, img_rect, 4.0, 0.22);
+                paint_image_cover(ui, tex, img_rect, 4.0, 0.25);
             }
             let bar_rect = egui::Rect::from_min_max(
                 egui::pos2(h_rect.left() + 2.0, h_rect.bottom() - 28.0),
@@ -1278,7 +1280,7 @@ impl TliDesktopApp {
 
                         egui::ScrollArea::vertical()
                             .id_salt("modal_hero_grid_scroll")
-                            .max_height(240.0)
+                            .max_height(300.0)
                             .show(ui, |ui| {
                                 if filtered.is_empty() {
                                     ui.colored_label(TEXT_MUTED, "查無符合條件的英雄。");
@@ -1291,7 +1293,7 @@ impl TliDesktopApp {
                                                     self.sandbox_bd.hero.hero_name == preset.hero_name
                                                         && self.sandbox_bd.hero.trait_name == preset.trait_name;
                                                 let (rect, r) = ui.allocate_exact_size(
-                                                    egui::vec2(106.0, 92.0),
+                                                    egui::vec2(94.0, 120.0),
                                                     egui::Sense::click(),
                                                 );
                                                 let hovered = r.hovered();
@@ -1317,14 +1319,14 @@ impl TliDesktopApp {
                                                         },
                                                     ),
                                                 );
-                                                let img_rect = egui::Rect::from_min_max(
+                                                let img_rect = egui::Rect::from_min_size(
                                                     egui::pos2(rect.left() + 3.0, rect.top() + 3.0),
-                                                    egui::pos2(rect.right() - 3.0, rect.bottom() - 28.0),
+                                                    egui::vec2(88.0, 88.0),
                                                 );
                                                 if let Some(tex) =
                                                     self.icon_cache.get_or_request(ctx, preset.icon_url)
                                                 {
-                                                    paint_image_cover(ui, tex, img_rect, 4.0, 0.22);
+                                                    paint_image_cover(ui, tex, img_rect, 4.0, 0.25);
                                                 }
                                                 let bar = egui::Rect::from_min_max(
                                                     egui::pos2(rect.left() + 2.0, rect.bottom() - 28.0),
