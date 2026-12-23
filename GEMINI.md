@@ -43,8 +43,8 @@
 ## 4. 編譯、產物統一位置、版本顯示與 Git 工作流
 凡是在本專案完成程式碼修改後，必須依序執行以下流程：
 
-1. **先編譯、自動化測試與視覺驗證（凡修改介面必做）**：
-   - Rust 桌面版執行 `cargo test`（含 `core_tests` 與 `ui_regression_tests`）與 `cargo build --release`（Node 專案執行 `npm test`），確認編譯與所有自動化測試全數通過。
+1. **先自動化測試，通過後再編譯與視覺驗證（凡修改介面必做）**：
+   - **嚴禁先編譯後測試**：所有變更皆必須先在本地通過 `cargo test`（含 `core_tests` 與 `ui_regression_tests`），確認無誤後才允許執行 `cargo build --release`（Node 專案執行 `npm test`）。建議直接使用統一腳本 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-local.ps1`（自動依序執行 `cargo test` → `cargo build --release` → 覆寫至 `tli-desktop-rust/dist/tli-assistant.exe`；加 `-VerifyUi -VerifyDir <目錄>` 可接續擷取截圖）。CI 發布腳本 `scripts/ci-build-release.ps1` 亦強制先執行 `cargo test` 再編譯。
    - **強制真實畫面視覺驗證**：凡本次修改有動到任何 UI / 介面程式碼（`app.rs`、`gear_ui.rs`、`slate_ui.rs`、`pact_ui.rs`、`ui_widgets.rs` 等），**必須**先複製最新 `.exe` 後執行 `tli-desktop-rust\dist\tli-assistant.exe --verify-ui <暫存截圖目錄>` 自動擷取各核心畫面與彈窗的真實渲染 PNG（軍械庫、武器／腰帶選擇器、腰帶／手套詞條編輯器、神格石板、契靈天命等），並使用 `read_file` **逐張肉眼檢視真實截圖**確認零跑版、零裁切、零重疊後，才可視為完成並交付給使用者。
 2. **統一編譯產物位置與版本顯示**：
    - 依 `.cargo/config.toml`，Cargo 的 `target-dir` 位於 `C:/Users/JC/.gemini/antigravity/scratch/tli-desktop-rust/target`；每次 `cargo build --release` 後，**一律從該 `target/release/tli-assistant.exe` 複製覆寫至 `tli-desktop-rust/dist/tli-assistant.exe`**，**禁止**放在 `tli-desktop-rust/` 根目錄或其他 `dist/` 以外位置；若發現 `dist/` 外殘留舊 `.exe` 應一併清理。
