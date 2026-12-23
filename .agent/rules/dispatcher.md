@@ -52,3 +52,7 @@ trigger: always_on
 - **嚴禁直接在 `main` 或 `release` 分支上開發或提交**；也嚴禁直接推送程式碼或進行破壞性修改（如 `push --force`、`reset --hard`）到 `main` 與 `release`。
 - **嚴禁手動執行 `git tag`**：無論在 `feature/*`、`temp/*` 或 `main`，都禁止手動建立本地或遠端標籤；版本號計算、Tag 建立與打包發布 `.exe`，一律只在「`main` 合併至 `release`」時交由 GitHub Actions 自動處理。
 - 開發新任務前，若目前工作區位在 `main` 或 `release`，**必須**先提醒使用者或主動從 `main` 切出新的 `feature/*`（或 `temp/*`）分支後再開始動工。
+
+## 8. CI/CD 監控規範：禁止長時輪詢 CI/CD（省 Token）
+- 觸發 GitHub Actions（如合併至 `release` 觸發自動編譯）後，**只回報 Actions 執行進度頁網址即結束回合**。
+- **嚴禁**使用計時器（timer）或迴圈持續輪詢建置狀態；僅在使用者主動回報建置失敗或要求檢查時，才去讀取失敗步驟的 Log。
