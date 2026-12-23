@@ -1083,7 +1083,7 @@ fn show_item_editor_view(
                     if state.kind == GearKind::Vorax {
                         egui::Frame::none()
                             .fill(egui::Color32::from_rgb(44, 18, 24))
-                            .stroke(egui::Stroke::new(1.2, VORAX_CRIMSON))
+                            .stroke(egui::Stroke::new(1.2_f32, VORAX_CRIMSON))
                             .rounding(egui::Rounding::same(6.0))
                             .inner_margin(egui::Margin::same(8.0))
                             .show(ui, |ui| {
@@ -1156,7 +1156,7 @@ fn show_item_editor_view(
                 egui::Frame::none()
                     .fill(BG_PANEL_DARK)
                     .stroke(egui::Stroke::new(
-                        1.6,
+                        1.6_f32,
                         if state.corroded {
                             CORRODED_RED
                         } else {
@@ -1207,7 +1207,7 @@ fn show_corroded_base_section(ui: &mut egui::Ui, slot: GearSlot, state: &mut Gea
 
     egui::Frame::none()
         .fill(egui::Color32::from_rgb(28, 16, 22))
-        .stroke(egui::Stroke::new(1.0, CORRODED_RED.gamma_multiply(0.65)))
+        .stroke(egui::Stroke::new(1.0_f32, CORRODED_RED.gamma_multiply(0.65)))
         .rounding(egui::Rounding::same(6.0))
         .inner_margin(egui::Margin::same(8.0))
         .show(ui, |ui| {
@@ -1322,7 +1322,7 @@ fn show_legendary_affix_editor(ui: &mut egui::Ui, state: &mut GearEditorState) {
 
     egui::Frame::none()
         .fill(BG_INNER_CARD)
-        .stroke(egui::Stroke::new(1.0, RARITY_LEGENDARY.gamma_multiply(0.6)))
+        .stroke(egui::Stroke::new(1.0_f32, RARITY_LEGENDARY.gamma_multiply(0.6)))
         .rounding(egui::Rounding::same(6.0))
         .inner_margin(egui::Margin::same(8.0))
         .show(ui, |ui| {
@@ -1521,7 +1521,7 @@ fn show_crafted_affix_editor(ui: &mut egui::Ui, state: &mut GearEditorState, is_
         .collect();
     egui::Frame::none()
         .fill(BG_INNER_CARD)
-        .stroke(egui::Stroke::new(1.0, ARCANE_CYAN.gamma_multiply(0.45)))
+        .stroke(egui::Stroke::new(1.0_f32, ARCANE_CYAN.gamma_multiply(0.45)))
         .rounding(egui::Rounding::same(6.0))
         .inner_margin(egui::Margin::same(8.0))
         .show(ui, |ui| {
@@ -1635,7 +1635,7 @@ fn show_prefix_or_suffix_section(
 
     egui::Frame::none()
         .fill(BG_INNER_CARD)
-        .stroke(egui::Stroke::new(1.0, STEEL_BORDER))
+        .stroke(egui::Stroke::new(1.0_f32, STEEL_BORDER))
         .rounding(egui::Rounding::same(6.0))
         .inner_margin(egui::Margin::same(8.0))
         .show(ui, |ui| {
@@ -1667,7 +1667,7 @@ fn show_prefix_or_suffix_section(
                 egui::Frame::none()
                     .fill(egui::Color32::from_rgb(20, 26, 38))
                     .stroke(egui::Stroke::new(
-                        1.0,
+                        1.0_f32,
                         if entry.is_corroded {
                             CORRODED_RED
                         } else {
@@ -1725,7 +1725,7 @@ fn show_prefix_or_suffix_section(
                                     entry.sync_values_to_active_template();
                                 }
 
-                                // Quick 侵蝕升階 T0+ Toggle (matching 91TOB's 未侵蚀 switch!)
+                                // Quick 侵蝕升階 T0+ Toggle (matching 91TOB's 未侵蝕 switch!)
                                 if fam.has_t0_plus() {
                                     let btn = egui::Button::new(
                                         egui::RichText::new(if entry.is_corroded {
@@ -1805,7 +1805,7 @@ fn show_vorax_organ_section(ui: &mut egui::Ui, state: &mut GearEditorState) {
 
     egui::Frame::none()
         .fill(egui::Color32::from_rgb(34, 16, 22))
-        .stroke(egui::Stroke::new(1.1, VORAX_CRIMSON))
+        .stroke(egui::Stroke::new(1.1_f32, VORAX_CRIMSON))
         .rounding(egui::Rounding::same(6.0))
         .inner_margin(egui::Margin::same(8.0))
         .show(ui, |ui| {
@@ -1857,7 +1857,7 @@ fn show_affix_entry_row(
     egui::Frame::none()
         .fill(egui::Color32::from_rgb(20, 25, 36))
         .stroke(egui::Stroke::new(
-            1.0,
+            1.0_f32,
             if is_red { CORRODED_RED } else { STEEL_DARK },
         ))
         .rounding(egui::Rounding::same(5.0))
@@ -1959,7 +1959,7 @@ fn show_inline_affix_picker(
 
     egui::Frame::none()
         .fill(BG_INNER_CARD)
-        .stroke(egui::Stroke::new(1.4, ARCANE_CYAN))
+        .stroke(egui::Stroke::new(1.4_f32, ARCANE_CYAN))
         .rounding(egui::Rounding::same(6.0))
         .inner_margin(egui::Margin::same(8.0))
         .show(ui, |ui| {
@@ -2066,7 +2066,7 @@ fn show_inline_affix_picker(
                                     .color(CORRODED_RED),
                             )
                             .fill(egui::Color32::from_rgb(32, 16, 22))
-                            .stroke(egui::Stroke::new(0.8, CORRODED_RED.gamma_multiply(0.5)))
+                            .stroke(egui::Stroke::new(0.8_f32, CORRODED_RED.gamma_multiply(0.5)))
                             .min_size(egui::vec2(ui.available_width() - 8.0, 26.0));
                             if ui.add(btn).clicked() {
                                 state.entries.push(GearAffixEntry::from_template(
@@ -2354,7 +2354,7 @@ fn show_right_live_preview_card(
             i_rect,
             egui::Rounding::same(6.0),
             BG_INNER_CARD,
-            egui::Stroke::new(1.5, if state.corroded { CORRODED_RED } else { rarity_col }),
+            egui::Stroke::new(1.5_f32, if state.corroded { CORRODED_RED } else { rarity_col }),
         );
         let url = if state.icon_url.is_empty() {
             default_gear_slot_icon_url(slot)

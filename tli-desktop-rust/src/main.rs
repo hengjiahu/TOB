@@ -40,10 +40,15 @@ fn main() -> eframe::Result<()> {
                 .unwrap_or_else(|| std::path::PathBuf::from("verify_shots"))
         });
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1480.0, 880.0])
+        .with_min_inner_size([1180.0, 720.0]);
+    if let Some(icon) = load_app_icon() {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
+
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1480.0, 880.0])
-            .with_min_inner_size([1180.0, 720.0]),
+        viewport,
         ..Default::default()
     };
 
@@ -63,4 +68,15 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(app))
         }),
     )
+}
+
+fn load_app_icon() -> Option<egui::IconData> {
+    let bytes = include_bytes!("../assets/tob_icon.png");
+    let img = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let (width, height) = img.dimensions();
+    Some(egui::IconData {
+        rgba: img.into_raw(),
+        width,
+        height,
+    })
 }

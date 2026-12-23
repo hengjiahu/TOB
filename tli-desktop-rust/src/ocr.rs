@@ -41,7 +41,13 @@ fn classify_damage_stat_id(prefix: &str, text: &str) -> String {
     {
         parts.push("dot");
     }
-    if text.contains("召喚物") || text.contains("召唤物") || text.to_ascii_lowercase().contains("minion") {
+    let has_minion = text.contains("召喚物") || text.contains("召唤物") || text.to_ascii_lowercase().contains("minion");
+    let has_both_dmg_and_minion = text.contains("傷害和召喚物")
+        || text.contains("傷害與召喚物")
+        || text.contains("伤害和召唤物")
+        || text.contains("伤害与召唤物")
+        || text.to_ascii_lowercase().contains("damage and minion");
+    if has_minion && !has_both_dmg_and_minion {
         parts.push("minion");
     }
 
@@ -93,7 +99,15 @@ fn classify_element_tag(text: &str) -> &'static str {
 
 fn compile_rules() -> Vec<PatternRule> {
     vec![
-        // 1. 傷害轉化（必須在一般傷害加成之前攔截）
+        // 0. 承受傷害轉化（受到的物理/元素/腐蝕轉化為...；必須在 damage_conversion 之前攔截）
+        PatternRule {
+            stat_id: "incoming_conv",
+            bucket: DamageBucket::IncomingDamageConversion,
+            regex: Regex::new(
+                r"(?i)(?:受到的|承受的)\s*(\d+(?:\.\d+)?)%\s*(?:的)?(?:物理|火焰|冰冷|[閃闪][電电]|元素|腐[蝕蚀])[傷伤]害?[轉转]化[為为](?:物理|火焰|冰冷|[閃闪][電电]|元素|腐[蝕蚀])[傷伤]害?|(\d+(?:\.\d+)?)%\s*(?:的)?(?:物理|火焰|冰冷|[閃闪][電电]|元素|腐[蝕蚀])[傷伤]害?[轉转]化[為为]受到的(?:物理|火焰|冰冷|[閃闪][電电]|元素|腐[蝕蚀])[傷伤]害?"
+            ).unwrap(),
+        },
+        // 1. 傷害轉化（必須在一般傷害加成之前攔截；排除「受到的/承受的」）
         PatternRule {
             stat_id: "damage_conversion",
             bucket: DamageBucket::DamageConversion,
@@ -146,7 +160,7 @@ fn compile_rules() -> Vec<PatternRule> {
             stat_id: "more_speed",
             bucket: DamageBucket::MoreSpeed,
             regex: Regex::new(
-                r"(?i)(?:[額额]外\s*([+-]?\d+(?:\.\d+)?)%\s*(?:[攻进][擊击][與与]施法速度|[攻进][擊击]速度|施法速度)|([+-]?\d+(?:\.\d+)?)%\s*additional\s*(?:Attack and Cast Speed|Attack Speed|Cast Speed))"
+                r"(?i)(?:[額额]外\s*([+-]?\d+(?:\.\d+)?)%\s*(?:[攻进][擊击][與与和]施法速度|[攻进][擊击]速度|施法速度|攻速)|([+-]?\d+(?:\.\d+)?)%\s*additional\s*(?:Attack and Cast Speed|Attack Speed|Cast Speed))"
             ).unwrap(),
         },
         // 8. 額外暴擊值（More Crit Rating — 疊乘）
@@ -194,7 +208,7 @@ fn compile_rules() -> Vec<PatternRule> {
             stat_id: "attack_cast_speed",
             bucket: DamageBucket::AttackCastSpeed,
             regex: Regex::new(
-                r"(?i)(?:([+-]?\d+(?:\.\d+)?)%\s*(?:[攻进][擊击][與与]施法速度|[攻进][擊击]速度|施法速度)|([+-]?\d+(?:\.\d+)?)%\s*(?:Attack and Cast Speed|Attack Speed|Cast Speed))"
+                r"(?i)(?:([+-]?\d+(?:\.\d+)?)%\s*(?:[攻进][擊击][與与和]施法速度|[攻进][擊击]速度|施法速度|攻速)|([+-]?\d+(?:\.\d+)?)%\s*(?:Attack and Cast Speed|Attack Speed|Cast Speed))"
             ).unwrap(),
         },
         // 14. 抗性穿透 & 護甲減傷穿透
@@ -285,6 +299,12 @@ fn compile_rules() -> Vec<PatternRule> {
             bucket: DamageBucket::ManaFlat,
             regex: Regex::new(r"(?i)([+-]?\d+(?:\.\d+)?)\s*(?:[點点])?最大魔力").unwrap(),
         },
+        // 21b. 非物理護甲有效率（必須在一般護甲值之前攔截，避免被 armor_inc 搶先匹配）
+        PatternRule {
+            stat_id: "non_phys_armor_eff",
+            bucket: DamageBucket::NonPhysArmorEffPct,
+            regex: Regex::new(r"(?i)(?:[對对]非物理[傷伤]害[，,]?\s*)?([+-]?\d+(?:\.\d+)?)%\s*[護护]甲有效率").unwrap(),
+        },
         // 22. 護甲值（More / Inc / Flat）
         PatternRule {
             stat_id: "armor_more",
@@ -359,6 +379,49 @@ fn compile_rules() -> Vec<PatternRule> {
             bucket: DamageBucket::SealedManaCompPct,
             regex: Regex::new(r"(?i)([+-]?\d+(?:\.\d+)?)%\s*魔力封印[補补][償偿]").unwrap(),
         },
+        // 25b. 格擋比例 / 受傷緩衝 / 防禦值加成 / 非物理護甲有效率 / 避免元素異常狀態
+        PatternRule {
+            stat_id: "block_ratio",
+            bucket: DamageBucket::BlockRatioPct,
+            regex: Regex::new(r"(?i)(?:([+-]?\d+(?:\.\d+)?)%\s*格[擋挡]比例|格[擋挡]比例\s*([+-]?\d+(?:\.\d+)?)%)").unwrap(),
+        },
+        PatternRule {
+            stat_id: "damage_buffer",
+            bucket: DamageBucket::DamageBufferPct,
+            regex: Regex::new(r"(?i)(?:([+-]?\d+(?:\.\d+)?)%\s*受[傷伤][緩缓][衝冲]|受[傷伤][緩缓][衝冲]\s*([+-]?\d+(?:\.\d+)?)%)").unwrap(),
+        },
+        PatternRule {
+            stat_id: "defense_pct",
+            bucket: DamageBucket::DefensePct,
+            regex: Regex::new(r"(?i)(?:([+-]?\d+(?:\.\d+)?)%\s*防[禦御]值|防[禦御]值\s*([+-]?\d+(?:\.\d+)?)%)").unwrap(),
+        },
+        PatternRule {
+            stat_id: "ailment_avoid",
+            bucket: DamageBucket::AilmentAvoidPct,
+            regex: Regex::new(r"(?i)(?:([+-]?\d+(?:\.\d+)?)%\s*(?:[機机幾几]率)?避免元素[異异]常[狀状][態态]|避免元素[異异]常[狀状][態态]\s*([+-]?\d+(?:\.\d+)?)%)").unwrap(),
+        },
+        // 25c. 技能等級 / 冷卻恢復速度 / 技能效果持續時間
+        PatternRule {
+            stat_id: "skill_level",
+            bucket: DamageBucket::SkillLevel,
+            regex: Regex::new(r"(?i)(?:([+-]?\d+)\s*(?:級|级)?\s*(?:所有|全部|火焰|冰冷|[閃闪][電电]|物理|腐[蝕蚀]|元素|法[術术]|[攻进][擊击]|投射物|核心|被[動动]|主[動动]|位移|射[線线]|激[發发]|防[護护]|地面|召喚|召唤)?技能等[級级]|(?:所有|全部|火焰|冰冷|[閃闪][電电]|物理|腐[蝕蚀]|元素|法[術术]|[攻进][擊击]|投射物|核心|被[動动]|主[動动]|位移|射[線线]|激[發发]|防[護护]|地面|召喚|召唤)?技能等[級级]\s*([+-]?\d+))").unwrap(),
+        },
+        PatternRule {
+            stat_id: "skill_cooldown",
+            bucket: DamageBucket::SkillCooldownPct,
+            regex: Regex::new(r"(?i)(?:([+-]?\d+(?:\.\d+)?)%\s*冷[卻却]恢[復复]速度|冷[卻却]恢[復复]速度\s*([+-]?\d+(?:\.\d+)?)%)").unwrap(),
+        },
+        PatternRule {
+            stat_id: "skill_duration",
+            bucket: DamageBucket::SkillDurationPct,
+            regex: Regex::new(r"(?i)(?:([+-]?\d+(?:\.\d+)?)%\s*(?:技能效果)?持[續续][時时][間间]|(?:技能效果)?持[續续][時时][間间]\s*([+-]?\d+(?:\.\d+)?)%)").unwrap(),
+        },
+        // 25d. 幸運效果（暴擊幸運 / 傷害幸運 / 格擋幸運）
+        PatternRule {
+            stat_id: "lucky_effect",
+            bucket: DamageBucket::LuckyEffect,
+            regex: Regex::new(r"(?i)(暴[擊击]幸運|暴[击击]幸运|[傷伤]害幸運|[伤]害幸运|格[擋挡]幸運|格[挡]幸运)").unwrap(),
+        },
         // 26. 非額外百分比傷害加成（Increased Damage — 嚴格加算 Inc！）
         // 必須放在最後，且 parse_affix_line 會額外防護避免「額外 / 受到 / 減免 / 反射 / 轉化」被誤判
         PatternRule {
@@ -395,15 +458,22 @@ fn refine_stat_id(base_id: &str, bucket: DamageBucket, text: &str) -> String {
             }
         }
         DamageBucket::AttackCastSpeed | DamageBucket::MoreSpeed => {
-            let has_atk = text.contains("攻擊") || text.contains("攻击") || text.to_ascii_lowercase().contains("attack");
-            let has_cast = text.contains("施法") || text.to_ascii_lowercase().contains("cast");
-            if has_atk && !has_cast {
+            let lower = text.to_ascii_lowercase();
+            let is_minion_only = (text.contains("召喚物") || text.contains("召唤物") || lower.contains("minion"))
+                && !(text.contains("你和召喚物") || text.contains("自身和召喚物") || text.contains("你與召喚物"));
+            let has_atk = text.contains("攻擊") || text.contains("攻击") || text.contains("攻速") || lower.contains("attack");
+            let has_cast = text.contains("施法") || lower.contains("cast");
+            let mut id = if has_atk && !has_cast {
                 format!("{}_attack", base_id)
             } else if has_cast && !has_atk {
                 format!("{}_cast", base_id)
             } else {
                 base_id.to_string()
+            };
+            if is_minion_only {
+                id.push_str("_minion");
             }
+            id
         }
         DamageBucket::Penetration => {
             if text.contains("護甲") || text.contains("护甲") || text.to_ascii_lowercase().contains("armor") {
@@ -451,9 +521,13 @@ fn refine_stat_id(base_id: &str, bucket: DamageBucket, text: &str) -> String {
                 "dr_global".to_string()
             }
         }
-        DamageBucket::DamageConversion | DamageBucket::GainAsExtra => {
-            // 擷取來源與目標元素，例如 conv_phys_to_fire / gain_phys_to_fire
-            let prefix = if bucket == DamageBucket::DamageConversion { "conv" } else { "gain" };
+        DamageBucket::DamageConversion | DamageBucket::IncomingDamageConversion | DamageBucket::GainAsExtra => {
+            // 擷取來源與目標元素，例如 conv_phys_to_fire / inconv_phys_to_fire / gain_phys_to_fire
+            let prefix = match bucket {
+                DamageBucket::DamageConversion => "conv",
+                DamageBucket::IncomingDamageConversion => "inconv",
+                _ => "gain",
+            };
             let split_kw = if text.contains("轉化為") {
                 "轉化為"
             } else if text.contains("转化为") {
@@ -467,6 +541,46 @@ fn refine_stat_id(base_id: &str, bucket: DamageBucket, text: &str) -> String {
                 format!("{}_{}_to_{}", prefix, classify_element_tag(lhs), classify_element_tag(rhs))
             } else {
                 base_id.to_string()
+            }
+        }
+        DamageBucket::SkillLevel => {
+            if text.contains("所有") || text.contains("全部") {
+                "skill_lv_all".to_string()
+            } else if text.contains("主動") || text.contains("主动") {
+                "skill_lv_active".to_string()
+            } else if text.contains("法術") || text.contains("法术") {
+                "skill_lv_spell".to_string()
+            } else if text.contains("攻擊") || text.contains("攻击") {
+                "skill_lv_attack".to_string()
+            } else if text.contains("投射物") {
+                "skill_lv_proj".to_string()
+            } else if text.contains("核心") {
+                "skill_lv_core".to_string()
+            } else if text.contains("被動") || text.contains("被动") {
+                "skill_lv_passive".to_string()
+            } else if text.contains("火焰") {
+                "skill_lv_fire".to_string()
+            } else if text.contains("冰冷") {
+                "skill_lv_cold".to_string()
+            } else if text.contains("閃電") || text.contains("闪电") {
+                "skill_lv_lightning".to_string()
+            } else if text.contains("物理") {
+                "skill_lv_phys".to_string()
+            } else if text.contains("腐蝕") || text.contains("腐蚀") || text.contains("侵蝕") {
+                "skill_lv_erosion".to_string()
+            } else if text.contains("元素") {
+                "skill_lv_elem".to_string()
+            } else {
+                "skill_lv_other".to_string()
+            }
+        }
+        DamageBucket::LuckyEffect => {
+            if text.contains("暴擊") || text.contains("暴击") {
+                "lucky_crit".to_string()
+            } else if text.contains("格擋") || text.contains("格挡") {
+                "lucky_block".to_string()
+            } else {
+                "lucky_damage".to_string()
             }
         }
         _ => base_id.to_string(),
@@ -488,6 +602,12 @@ pub fn parse_affix_line(raw_text: &str, confidence: f32, threshold: f32) -> Pars
     }
 
     for rule in rules() {
+        // 防誤判：DamageConversion 不可匹配「受到的/承受的」承受傷害轉化
+        if rule.bucket == DamageBucket::DamageConversion
+            && (text.contains("受到") || text.contains("承受"))
+        {
+            continue;
+        }
         // 防誤判：召喚物 / 哨衛專用暴擊詞綴不可誤套至角色本體技能
         if matches!(
             rule.bucket,
@@ -525,12 +645,15 @@ pub fn parse_affix_line(raw_text: &str, confidence: f32, threshold: f32) -> Pars
         }
 
         if let Some(caps) = rule.regex.captures(text) {
-            let values: Vec<f64> = caps
-                .iter()
-                .skip(1)
-                .flatten()
-                .filter_map(|m| m.as_str().parse::<f64>().ok())
-                .collect();
+            let values: Vec<f64> = if rule.bucket == DamageBucket::LuckyEffect {
+                vec![1.0]
+            } else {
+                caps.iter()
+                    .skip(1)
+                    .flatten()
+                    .filter_map(|m| m.as_str().parse::<f64>().ok())
+                    .collect()
+            };
 
             let is_verified = confidence >= threshold && !values.is_empty();
             let refined_id = refine_stat_id(rule.stat_id, rule.bucket, text);
@@ -565,10 +688,184 @@ pub fn parse_affix_line(raw_text: &str, confidence: f32, threshold: f32) -> Pars
     }
 }
 
+/// 判斷詞條是否為動態縮放詞綴（例如「每 10 點力量，額外 +8% 火焰傷害」），
+/// 避免被靜態 regex 誤當成常駐固定數值。
+pub fn is_scaling_affix_line(text: &str) -> bool {
+    let t = text.trim();
+    t.contains("每 ")
+        || t.contains("每擁有")
+        || t.contains("每有 ")
+        || t.contains("每層")
+        || t.contains("每1")
+}
+
+/// 判斷詞條是否為「條件觸發」詞條（應顯示在右側「條件」面板供手動勾選生效，不可無條件常駐套用）
+pub fn is_conditional_affix_line(text: &str) -> bool {
+    let t = text.trim();
+    if t.is_empty() {
+        return false;
+    }
+    // 動態公式（「每 10 點力量」/「每擁有 27% 有效元素抗性」）由 calculator 依角色屬性自動計算，不當作勾選開關
+    if (t.contains("每 ") || t.contains("每擁有"))
+        && !t.contains("移動")
+        && !t.contains("靜止")
+        && !t.contains("消耗")
+        && !t.contains("擊殺")
+        && !t.contains("敵人")
+    {
+        return false;
+    }
+    let triggers = [
+        "如果最近", "最近", "滿血時", "低血時", "滿護盾時", "非滿魔時", "空手時",
+        "只裝備了一個", "副手為空", "格擋過", "使用位移技能後", "持續期間",
+        "對冰結", "對麻痺", "對點燃", "對創傷", "對致盲", "周圍有", "周圍沒有",
+        "引導時", "連續攻擊", "輪流獲得", "至少擁有", "處於", "移動時", "靜止時",
+        "受到傷害後", "造成暴擊後", "擊殺後", "使用技能後", "消耗生命後", "擊中時",
+        "攻擊時", "施法時", "暴擊時", "格擋時", "閃避時", "擁有戰意", "具有迷蹤",
+        "擁有屏障", "每移動", "每靜止", "每消耗", "每有一種",
+    ];
+    triggers.iter().any(|kw| t.contains(kw))
+}
+
+/// 將複合多屬性詞條拆解為獨立單項詞條（例如「+20 力量與智慧」→ 兩條獨立詞條）
+pub fn expand_affix_lines(raw_text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in raw_text.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        // 1. 複合屬性: +16 力量與智慧 / +10 點敏捷與智慧 / +20 力量與敏捷
+        static COMP_ATTR_RE: OnceLock<Regex> = OnceLock::new();
+        let attr_re = COMP_ATTR_RE.get_or_init(|| {
+            Regex::new(r"^([+-]?\d+(?:\.\d+)?)\s*(?:點|点)?\s*(力量|敏捷|智慧)[與和与](力量|敏捷|智慧)$").unwrap()
+        });
+        if let Some(c) = attr_re.captures(t) {
+            out.push(format!("{} {}", &c[1], &c[2]));
+            out.push(format!("{} {}", &c[1], &c[3]));
+            continue;
+        }
+        // 2. 複合生命/魔力/護盾 & 雙抗性 & 元素+腐蝕抗性上限
+        static COMP_POOL_RE: OnceLock<Regex> = OnceLock::new();
+        let pool_re = COMP_POOL_RE.get_or_init(|| {
+            Regex::new(r"^([+-]?\d+(?:\.\d+)?%)\s*(.+)$").unwrap()
+        });
+        if let Some(c) = pool_re.captures(t) {
+            let pct = &c[1];
+            let rest = &c[2];
+            if (rest.contains("最大生命") && (rest.contains("最大護盾") || rest.contains("最大魔力")))
+                || (rest.contains("最大護盾") && rest.contains("最大魔力"))
+            {
+                if rest.contains("最大生命") { out.push(format!("{} 最大生命", pct)); }
+                if rest.contains("最大魔力") { out.push(format!("{} 最大魔力", pct)); }
+                if rest.contains("最大護盾") { out.push(format!("{} 最大護盾", pct)); }
+                continue;
+            }
+            if rest.contains("抗性上限") && rest.contains("元素") && (rest.contains("腐蝕") || rest.contains("腐蚀")) {
+                out.push(format!("{} 元素抗性上限", pct));
+                out.push(format!("{} 腐蝕抗性上限", pct));
+                continue;
+            }
+            if rest.contains("抗性") && !rest.contains("抗性上限") && (rest.contains("和") || rest.contains("與") || rest.contains("与")) {
+                let mut elems = Vec::new();
+                if rest.contains("火焰") { elems.push("火焰抗性"); }
+                if rest.contains("冰冷") { elems.push("冰冷抗性"); }
+                if rest.contains("閃電") || rest.contains("闪电") { elems.push("閃電抗性"); }
+                if rest.contains("元素") { elems.push("元素抗性"); }
+                if rest.contains("腐蝕") || rest.contains("腐蚀") { elems.push("腐蝕抗性"); }
+                if elems.len() >= 2 {
+                    for e in elems {
+                        out.push(format!("{} {}", pct, e));
+                    }
+                    continue;
+                }
+            }
+        }
+        // 3. 複合護甲和閃避值: +2080 點護甲和閃避值
+        static COMP_DEF_RE: OnceLock<Regex> = OnceLock::new();
+        let def_re = COMP_DEF_RE.get_or_init(|| {
+            Regex::new(r"^([+-]?\d+(?:\.\d+)?)\s*(?:點|点)?\s*[護护]甲[與和与][閃闪]避值?$").unwrap()
+        });
+        if let Some(c) = def_re.captures(t) {
+            out.push(format!("{} 護甲值", &c[1]));
+            out.push(format!("{} 閃避值", &c[1]));
+            continue;
+        }
+        // 4. 複合多元素點傷: 法術附加 48 - 60 點冰冷，火焰，閃電和物理傷害
+        static COMP_FLAT_RE: OnceLock<Regex> = OnceLock::new();
+        let flat_re = COMP_FLAT_RE.get_or_init(|| {
+            Regex::new(r"(?i)^(法術|攻擊)?附加\s*(\d+(?:\.\d+)?)\s*[-~到至]\s*(\d+(?:\.\d+)?)\s*[點点]?(.+)[傷伤]害$").unwrap()
+        });
+        if let Some(c) = flat_re.captures(t) {
+            let prefix = c.get(1).map(|m| m.as_str()).unwrap_or("");
+            let min_v = &c[2];
+            let max_v = &c[3];
+            let elems_s = &c[4];
+            let mut elems = Vec::new();
+            if elems_s.contains("物理") { elems.push("物理"); }
+            if elems_s.contains("火焰") { elems.push("火焰"); }
+            if elems_s.contains("冰冷") { elems.push("冰冷"); }
+            if elems_s.contains("閃電") || elems_s.contains("闪电") { elems.push("閃電"); }
+            if elems_s.contains("腐蝕") || elems_s.contains("腐蚀") { elems.push("腐蝕"); }
+            if elems.len() >= 2 {
+                for e in elems {
+                    out.push(format!("{}附加 {} - {} 點{}傷害", prefix, min_v, max_v, e));
+                }
+                continue;
+            }
+        }
+        // 5. 複合三速詞條（例如「擁有迅捷時， +18% 攻擊速度、施法速度和移動速度」或「+10% 攻擊速度、施法速度和移動速度」）
+        static COMP_TRISPEED_RE: OnceLock<Regex> = OnceLock::new();
+        let trispeed_re = COMP_TRISPEED_RE.get_or_init(|| {
+            Regex::new(r"([+-]?\d+(?:\.\d+)?)%\s*[攻进][擊击]速度[、,，]\s*施法速度[和與与]移[動动]速度").unwrap()
+        });
+        if let Some(c) = trispeed_re.captures(t) {
+            let prefix = &t[..c.get(0).unwrap().start()];
+            let pct = &c[1];
+            out.push(format!("{}{}% 攻擊與施法速度", prefix, pct));
+            out.push(format!("{}{}% 移動速度", prefix, pct));
+            continue;
+        }
+        // 6. 黏連的雙段詞條（例如「+6% 攻擊與施法速度+6% 召喚物攻擊與施法速度」、「...技能等級額外 +21% 元素傷害」）
+        if let Some(pos) = t.find("技能等級額外") {
+            let split_at = pos + "技能等級".len();
+            let left = t[..split_at].trim();
+            let right = t[split_at..].trim();
+            if !left.is_empty() && !right.is_empty() {
+                out.push(left.to_string());
+                out.push(right.to_string());
+                continue;
+            }
+        }
+        if let Some(pos) = t.find('+').and_then(|first| {
+            t[first + 1..].find('+').map(|rel| first + 1 + rel)
+        }) {
+            let right = &t[pos..];
+            if right.contains("召喚物") || right.contains("召唤物") {
+                let mut left = t[..pos].trim();
+                let mut right_str = right.trim().to_string();
+                for kw in ["額外", "额外"] {
+                    if let Some(stripped) = left.strip_suffix(kw) {
+                        left = stripped.trim_end();
+                        right_str = format!("{} {}", kw, right_str);
+                        break;
+                    }
+                }
+                if !left.is_empty() {
+                    out.push(left.to_string());
+                    out.push(right_str);
+                    continue;
+                }
+            }
+        }
+        out.push(t.to_string());
+    }
+    out
+}
+
 pub fn parse_affix_block(text: &str, confidence: f32, threshold: f32) -> Vec<ParsedAffix> {
-    text.lines()
-        .map(|l| l.trim())
-        .filter(|l| !l.is_empty())
-        .map(|l| parse_affix_line(l, confidence, threshold))
+    expand_affix_lines(text)
+        .into_iter()
+        .map(|l| parse_affix_line(&l, confidence, threshold))
         .collect()
 }

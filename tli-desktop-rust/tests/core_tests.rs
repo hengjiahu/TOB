@@ -1349,4 +1349,313 @@ fn test_spell_crit_rating_formula_and_affix_parsing() {
         "盛氣凌人最終暴擊率應為 32.55%，實際為 {}",
         tp_res.buckets.effective_crit_chance_pct
     );
+
+    // 8. 舊存檔殘留 base_crit_chance_pct = 7.0 時，法術初始暴擊值仍必須強制校正為 500 (5.0%)
+    let mut legacy_spell = BuildContext::blank();
+    legacy_spell.active_skills[0].name = "裂變火球".into();
+    legacy_spell.main_skill.name = "裂變火球".into();
+    legacy_spell.main_skill.is_spell = true;
+    legacy_spell.main_skill.base_crit_chance_pct = 7.0;
+    let legacy_res = calculate_build_dps(&legacy_spell, false);
+    assert!(
+        (legacy_res.sheet.effective_crit_rating - 500.0).abs() < 1e-6,
+        "即使舊存檔殘留 7.0%，法術初始暴擊值仍須為 500，實際為 {}",
+        legacy_res.sheet.effective_crit_rating
+    );
+    legacy_spell.sync_main_skill_from_active_slot0();
+    assert!((legacy_spell.main_skill.base_crit_chance_pct - 5.0).abs() < 1e-6);
+}
+
+#[test]
+fn test_equipment_affix_comprehensive_fixes() {
+    use tli_assistant::calculator::discover_conditional_debuffs;
+    use tli_assistant::models::ConditionBuff;
+    use tli_assistant::ocr::parse_affix_block;
+
+    // 1. Compound affix splitting
+    let comp_attr = parse_affix_block("+20 力量與智慧", 0.95, 0.85);
+    assert_eq!(comp_attr.len(), 2);
+    assert_eq!(comp_attr[0].bucket, DamageBucket::AttributeFlat);
+    assert_eq!(comp_attr[1].bucket, DamageBucket::AttributeFlat);
+
+    let comp_pool = parse_affix_block("+25% 最大生命、最大魔力和最大護盾", 0.95, 0.85);
+    assert_eq!(comp_pool.len(), 3);
+    assert_eq!(comp_pool[0].bucket, DamageBucket::LifeInc);
+    assert_eq!(comp_pool[1].bucket, DamageBucket::ManaInc);
+    assert_eq!(comp_pool[2].bucket, DamageBucket::EnergyShieldInc);
+
+    let comp_def = parse_affix_block("+2080 點護甲和閃避值", 0.95, 0.85);
+    assert_eq!(comp_def.len(), 2);
+    assert_eq!(comp_def[0].bucket, DamageBucket::ArmorFlat);
+    assert_eq!(comp_def[1].bucket, DamageBucket::EvasionFlat);
+
+    let comp_max_res = parse_affix_block("+2% 元素和腐蝕抗性上限", 0.95, 0.85);
+    assert_eq!(comp_max_res.len(), 2);
+    assert_eq!(comp_max_res[0].stat_id.as_deref(), Some("max_resistance_elem"));
+    assert_eq!(comp_max_res[1].stat_id.as_deref(), Some("max_resistance_erosion"));
+
+    // 2. Incoming damage conversion must NOT be treated as outgoing attack conversion
+    let in_conv = parse_affix_line("受到的 50% 物理傷害轉化為火焰傷害", 0.95, 0.85);
+    assert_eq!(in_conv.bucket, DamageBucket::IncomingDamageConversion);
+
+    // 3. Mixed "傷害和召喚物傷害" must apply to non-minion builds
+    let mixed = parse_affix_line("額外 +20% 傷害和召喚物傷害", 0.95, 0.85);
+    assert_eq!(mixed.bucket, DamageBucket::MoreDamage);
+    assert!(!mixed.stat_id.as_deref().unwrap_or("").contains("minion"));
+
+    // 4. Conditional affix gating + auto-discovery in Conditions panel
+    let mut ctx = BuildContext::default();
+    ctx.main_skill.verification_status = VerificationStatus::Verified;
+    let base_dps = calculate_build_dps(&ctx, false).estimated_dps;
+
+    let cond_line = "滿血時，額外 +30% 傷害";
+    ctx.equipped.insert(
+        GearSlot::Helm,
+        EquipmentItem {
+            id: "h_cond".into(),
+            name: "條件頭盔".into(),
+            slot: GearSlot::Helm,
+            icon_url: String::new(),
+            kind: GearKind::Legendary,
+            is_two_handed: false,
+            base_type: "頭部".into(),
+            corroded: false,
+            req_level: 86,
+            base_stats: String::new(),
+            structured_affixes: Vec::new(),
+            affixes: vec![parse_affix_line(cond_line, 0.95, 0.85)],
+        },
+    );
+    // Before toggling ON in Conditions panel, DPS must NOT change
+    let before_toggle = calculate_build_dps(&ctx, false).estimated_dps;
+    assert!((before_toggle - base_dps).abs() < 0.01);
+
+    // discover_conditional_debuffs must auto-surface it
+    let discovered = discover_conditional_debuffs(&ctx);
+    assert!(discovered.iter().any(|(_, raw)| raw == cond_line));
+
+    // After toggling ON in Conditions panel, DPS increases by 1.30x
+    ctx.conditions.push(ConditionBuff {
+        id: "test_cond".into(),
+        name: "滿血測試".into(),
+        description: String::new(),
+        enabled: true,
+        raw_text: cond_line.to_string(),
+    });
+    let after_toggle = calculate_build_dps(&ctx, false).estimated_dps;
+    assert!(((after_toggle / base_dps) - 1.30).abs() < 0.01);
+
+    // 5. Dynamic scaling ("每 10 點力量，額外 +8% 火焰傷害") + new buckets
+    let mut scale_ctx = BuildContext::default();
+    scale_ctx.main_skill.verification_status = VerificationStatus::Verified;
+    scale_ctx.defense.strength = 50.0; // 5 stacks -> +40% More fire
+    scale_ctx.defense.armor = 30000.0;
+    scale_ctx.equipped.insert(
+        GearSlot::Chest,
+        EquipmentItem {
+            id: "c_scale".into(),
+            name: "縮放測試胸甲".into(),
+            slot: GearSlot::Chest,
+            icon_url: String::new(),
+            kind: GearKind::Legendary,
+            is_two_handed: false,
+            base_type: "胸甲".into(),
+            corroded: false,
+            req_level: 86,
+            base_stats: String::new(),
+            structured_affixes: Vec::new(),
+            affixes: vec![
+                parse_affix_line("每 10 點力量，額外 +8% 火焰傷害", 0.95, 0.85),
+                parse_affix_line("+20% 格擋比例", 0.95, 0.85),
+                parse_affix_line("+35% 避免元素異常狀態", 0.95, 0.85),
+                parse_affix_line("對非物理傷害，+15% 護甲有效率", 0.95, 0.85),
+                parse_affix_line("+2 火焰技能等級", 0.95, 0.85),
+                parse_affix_line("暴擊幸運", 0.95, 0.85),
+            ],
+        },
+    );
+    let sr = calculate_build_dps(&scale_ctx, false);
+    assert!((sr.sheet.block_ratio_pct - 70.0).abs() < 0.01);
+    assert!(sr.sheet.ailment_avoid_pct >= 35.0);
+    assert!((sr.sheet.non_phys_armor_eff_pct - 15.0).abs() < 0.01);
+    assert_eq!(sr.sheet.skill_level_bonus, 2);
+    assert!(sr.sheet.lucky_crit);
+}
+
+#[test]
+fn test_sealed_mana_life_and_comp_stat_sources() {
+    use tli_assistant::models::{SkillLinkSlot, SupportCategory, SupportGem};
+
+    let mut ctx = BuildContext::blank();
+    ctx.main_skill.name = "寒冰環".to_string();
+    ctx.main_skill.is_spell = true;
+    ctx.defense.intelligence = 200.0;
+    ctx.custom_mods_text = "+30% 魔力封印補償\n+20% 光環效果".to_string();
+
+    let mut mana_aura = SkillLinkSlot::empty(true);
+    mana_aura.name = "元素抵抗".to_string();
+    mana_aura.enabled = true;
+    mana_aura.supports[0] = Some(SupportGem {
+        name: "節流".to_string(),
+        icon_url: String::new(),
+        more_pct: 0.0,
+        category: SupportCategory::Normal,
+        desc: "+10% 魔力封印補償".to_string(),
+    });
+
+    let mut life_aura = SkillLinkSlot::empty(true);
+    life_aura.name = "能量壁壘".to_string();
+    life_aura.enabled = true;
+    life_aura.supports[0] = Some(SupportGem {
+        name: "封印轉化".to_string(),
+        icon_url: String::new(),
+        more_pct: 0.0,
+        category: SupportCategory::Normal,
+        desc: "該技能的魔力封印替代為生命封印".to_string(),
+    });
+
+    ctx.passive_skills = vec![mana_aura, life_aura];
+
+    let res = calculate_build_dps(&ctx, false);
+    assert!((res.sheet.sealed_mana_comp_pct - 30.0).abs() < 1e-6);
+    assert!((res.sheet.aura_effect_pct - 20.0).abs() < 1e-6);
+    assert!(res.sheet.sealed_mana_pct > 0.0);
+    assert!(res.sheet.sealed_life_pct > 0.0);
+
+    let comp_srcs = res.stat_sources.get("魔力封印補償").expect("魔力封印補償應有來源");
+    assert!(!comp_srcs.is_empty());
+    assert!(comp_srcs.iter().any(|s| s.value_text.contains("+30.0%")));
+
+    let aura_srcs = res.stat_sources.get("光環效果").expect("光環效果應有來源");
+    assert!(!aura_srcs.is_empty());
+    assert!(aura_srcs.iter().any(|s| s.value_text.contains("+20.0%")));
+
+    let mana_seal_srcs = res.stat_sources.get("已封印魔力").expect("已封印魔力應有來源");
+    assert_eq!(mana_seal_srcs.len(), 1);
+    assert_eq!(mana_seal_srcs[0].source, "被動:元素抵抗");
+    assert!(mana_seal_srcs[0].detail.contains("全域 +30.0%"));
+    assert!(mana_seal_srcs[0].detail.contains("局部 +10.0%"));
+
+    let life_seal_srcs = res.stat_sources.get("已封印生命").expect("已封印生命應有來源");
+    assert_eq!(life_seal_srcs.len(), 1);
+    assert_eq!(life_seal_srcs[0].source, "被動:能量壁壘");
+    assert!(life_seal_srcs[0].detail.contains("封印轉化"));
+
+    let energy_srcs = res.stat_sources.get("能量").expect("能量應有來源");
+    assert_eq!(energy_srcs.len(), 2);
+}
+
+#[test]
+fn test_cr_fixes_scaling_dirge_swiftness_elixir_ocr() {
+    use tli_assistant::assets::memory_enhance_meta;
+    use tli_assistant::models::{HerbSelection, HeroMemorySlot, SkillLinkSlot};
+    use tli_assistant::ocr::expand_affix_lines;
+
+    // 1. memory_enhance_meta(0) 應回傳 0 加成，Lv.1..=19 才回傳 +1
+    assert_eq!(memory_enhance_meta(0), ("普通", 0, 0.0));
+    assert_eq!(memory_enhance_meta(1), ("普通", 1, 0.2727));
+
+    // 2. expand_affix_lines 保留條件前綴與黏連「額外」字樣
+    let tri = expand_affix_lines("擁有迅捷時， +18% 攻擊速度、施法速度和移動速度");
+    assert_eq!(
+        tri,
+        vec![
+            "擁有迅捷時， +18% 攻擊與施法速度".to_string(),
+            "擁有迅捷時， +18% 移動速度".to_string(),
+        ]
+    );
+    let glued = expand_affix_lines("+6% 攻擊與施法速度額外 +10% 召喚物傷害");
+    assert_eq!(
+        glued,
+        vec![
+            "+6% 攻擊與施法速度".to_string(),
+            "額外 +10% 召喚物傷害".to_string(),
+        ]
+    );
+
+    // 3. 動態點傷縮放（每 10 點力量，附加 3 - 5 點火焰傷害）應進入 added_fire，不可誤算入 Inc%
+    let mut flat_ctx = BuildContext::blank();
+    flat_ctx.main_skill.name = "裂變火球".to_string();
+    flat_ctx.main_skill.is_spell = true;
+    flat_ctx.defense.strength = 100.0; // 10 層 -> +30 - 50 火焰點傷
+    flat_ctx.custom_mods_text =
+        "每 10 點力量，附加 3 - 5 點火焰傷害\n每擁有 50 點力量，額外 +10% 火焰傷害".to_string();
+    let flat_res = calculate_build_dps(&flat_ctx, false);
+    assert!(
+        (flat_res.sheet.added_fire.0 - 30.0).abs() < 1e-6
+            && (flat_res.sheet.added_fire.1 - 50.0).abs() < 1e-6,
+        "動態附加點傷應為 (30, 50)，實際為 {:?}",
+        flat_res.sheet.added_fire
+    );
+    assert!(
+        flat_res.buckets.total_inc_pct.abs() < 1e-6,
+        "動態附加點傷不可誤算入 Inc%，實際 total_inc_pct = {}",
+        flat_res.buckets.total_inc_pct
+    );
+    assert!(
+        (flat_res.buckets.more_factor - 1.20).abs() < 1e-3,
+        "每擁有 50 點力量額外 +10%（2 層 = +20%），實際 more_factor = {}",
+        flat_res.buckets.more_factor
+    );
+
+    // 4. 征戰之神的悼言支援「暴擊時」侵蝕詞綴 + 迅捷寫入正確 stat_sources 鍵名
+    let mut dirge_ctx = BuildContext::blank();
+    dirge_ctx.main_skill.name = "裂變火球".to_string();
+    dirge_ctx.main_skill.is_spell = true;
+    dirge_ctx.custom_mods_text = "征戰之神的悼言\n暴擊時，額外 +20% 傷害\n擁有迅捷".to_string();
+    let dirge_res = calculate_build_dps(&dirge_ctx, false);
+    assert!((dirge_res.buckets.effective_crit_chance_pct - 100.0).abs() < 1e-6);
+    assert!(
+        (dirge_res.buckets.more_factor - 1.20).abs() < 1e-3,
+        "征戰之神的悼言「暴擊時」應套用 ×1.20 More，實際為 {}",
+        dirge_res.buckets.more_factor
+    );
+    assert!(dirge_res.sheet.move_speed_inc_pct >= 10.0);
+    assert!(dirge_res.stat_sources.contains_key("移動速度加成"));
+    assert!(dirge_res.stat_sources.contains_key("移動速度 (增加)"));
+
+    // 5. 人造月亮僅作用於甘草前調藥香瓶，不影響全域主動靈藥（如疾速滴露）
+    let mut moon_ctx = BuildContext::blank();
+    moon_ctx.main_skill.name = "裂變火球".to_string();
+    moon_ctx.main_skill.is_spell = true;
+    moon_ctx.hero.hero_name = "藥香師 賽琪".to_string();
+    moon_ctx.hero.trait_name = "甘草前調".to_string();
+    // 啟用 Lv.45 槽位的人造月亮復甦（索引 1: moon_origin），並於 Lv.1 額外追憶裝上 Lv.50 (+3) + 詞綴 +1 達成 Lv.5
+    moon_ctx.hero.memories[0].name = "本源追憶".to_string();
+    moon_ctx.hero.memories[0].enabled = true;
+    moon_ctx.hero.memories[0].revival_idx = 1;
+    moon_ctx.hero.lv1_extra_memory = Some(HeroMemorySlot {
+        level: 45,
+        slot_label: "本源的追憶 (Lv.1 額外)".to_string(),
+        name: "測試本源".to_string(),
+        enabled: true,
+        raw_text: "+1 英雄特性等級".to_string(),
+        enhance_level: 50,
+        profit_loss_active: false,
+        base_stat_idx: 0,
+        revival_idx: 0,
+        fixed_affixes: [(0, 0.0); 2],
+        random_affixes: [(0, 0.0); 2],
+    });
+    moon_ctx.hero.herb_choices[0] = Some(HerbSelection {
+        herb_id: "sharp_leaf".to_string(),
+        level: 5,
+    });
+    let mut haste_elixir = SkillLinkSlot::empty(false);
+    haste_elixir.name = "疾速滴露".to_string();
+    haste_elixir.enabled = true;
+    moon_ctx.active_skills.push(haste_elixir);
+    let moon_res = calculate_build_dps(&moon_ctx, false);
+    assert_eq!(moon_res.sheet.trait_levels[0], 5);
+    assert!(moon_res.sheet.elixir_bottle_moon_active);
+    assert!(
+        (moon_res.sheet.elixir_effect_mult - 1.0).abs() < 1e-6,
+        "全域靈藥倍率不應混入人造月亮 1.12，實際為 {}",
+        moon_res.sheet.elixir_effect_mult
+    );
+    assert!(
+        (moon_res.sheet.move_speed_inc_pct - 32.0).abs() < 1e-6,
+        "疾速滴露應維持基礎 +32% 移速（不受人造月亮影響），實際為 {}",
+        moon_res.sheet.move_speed_inc_pct
+    );
 }

@@ -53,6 +53,16 @@ pub enum DamageBucket {
     ReapRecoveryPct,
     AuraEffectPct,
     SealedManaCompPct,
+    BlockRatioPct,
+    DamageBufferPct,
+    DefensePct,
+    NonPhysArmorEffPct,
+    AilmentAvoidPct,
+    SkillLevel,
+    SkillCooldownPct,
+    SkillDurationPct,
+    IncomingDamageConversion,
+    LuckyEffect,
     #[serde(other)]
     Unclassified,
 }
@@ -102,6 +112,16 @@ impl DamageBucket {
             DamageBucket::ReapRecoveryPct => "收割冷卻回復",
             DamageBucket::AuraEffectPct => "光環效果",
             DamageBucket::SealedManaCompPct => "魔力封印補償",
+            DamageBucket::BlockRatioPct => "格擋比例",
+            DamageBucket::DamageBufferPct => "受傷緩衝",
+            DamageBucket::DefensePct => "防禦值加成",
+            DamageBucket::NonPhysArmorEffPct => "非物理護甲有效率",
+            DamageBucket::AilmentAvoidPct => "避免元素異常狀態",
+            DamageBucket::SkillLevel => "技能等級",
+            DamageBucket::SkillCooldownPct => "冷卻恢復速度",
+            DamageBucket::SkillDurationPct => "技能持續時間",
+            DamageBucket::IncomingDamageConversion => "承受傷害轉化",
+            DamageBucket::LuckyEffect => "幸運效果",
             DamageBucket::Unclassified => "未分類",
         }
     }
@@ -521,7 +541,7 @@ pub const LICORICE_HERB_DEFS: &[HerbDef] = &[
         name: "銳葉草",
         category: HerbCategory::Damage,
         values: [8.0, 9.0, 10.0, 11.0, 12.0],
-        desc_fmt: "你和召喚物爆擊時，額外 +{v}% 傷害",
+        desc_fmt: "你和召喚物暴擊時，額外 +{v}% 傷害",
         calc_mod_fmt: "額外 +{v}% 傷害",
     },
     HerbDef {
@@ -571,7 +591,7 @@ pub const LICORICE_HERB_DEFS: &[HerbDef] = &[
         name: "莢果殼",
         category: HerbCategory::Utility,
         values: [3.0, 4.0, 5.0, 5.0, 6.0],
-        desc_fmt: "爆擊時，該技能獲得 {v} 充能進度（不受靈藥技能效果影響，間隔 0.5 秒）",
+        desc_fmt: "暴擊時，該技能獲得 {v} 充能進度（不受靈藥技能效果影響，間隔 0.5 秒）",
         calc_mod_fmt: "",
     },
     HerbDef {
@@ -1295,6 +1315,15 @@ impl BuildContext {
             self.main_skill.name = slot0.name.clone();
             self.main_skill.icon_url = slot0.icon_url.clone();
             self.main_skill.level = slot0.level.clamp(1, 30);
+            if let Some(entry) = crate::tlidb_skills::FULL_ACTIVE_SKILLS
+                .iter()
+                .find(|s| s.name == slot0.name)
+            {
+                self.main_skill.is_spell = entry.is_spell;
+                self.main_skill.base_crit_chance_pct = entry.base_crit_pct;
+            } else if self.main_skill.is_spell {
+                self.main_skill.base_crit_chance_pct = 5.0;
+            }
             self.main_skill.support_more_multipliers_pct.clear();
             self.main_skill.support_names.clear();
             for gem in slot0.supports.iter().flatten() {

@@ -261,7 +261,7 @@ fn show_left_sidebar(
 
         egui::Frame::none()
             .fill(bg)
-            .stroke(egui::Stroke::new(if is_active { 1.6 } else { 1.0 }, border))
+            .stroke(egui::Stroke::new(if is_active { 1.6 } else { 1.0_f32 }, border))
             .rounding(egui::Rounding::same(6.0))
             .inner_margin(egui::Margin::symmetric(8.0, 6.0))
             .show(ui, |ui| {
@@ -328,7 +328,7 @@ fn show_left_sidebar(
                 let line_end = if slot_idx == 0 { c2.x } else { c1.x };
                 painter.line_segment(
                     [egui::pos2(c0.x, cy), egui::pos2(line_end, cy)],
-                    egui::Stroke::new(3.0, egui::Color32::from_rgb(60, 60, 63)),
+                    egui::Stroke::new(3.0_f32, egui::Color32::from_rgb(60, 60, 63)),
                 );
 
                 // 圓槽 0：天賦盤圖示
@@ -542,7 +542,7 @@ fn paint_circle_slot(
     painter.circle_stroke(
         center,
         radius,
-        egui::Stroke::new(if hovered { 2.2 } else { 1.6 }, if hovered { EMBER_GOLD } else { border_color }),
+        egui::Stroke::new(if hovered { 2.2 } else { 1.6_f32 }, if hovered { EMBER_GOLD } else { border_color }),
     );
 
     if hovered && !tooltip.is_empty() {
@@ -627,7 +627,7 @@ fn show_tree_picker(
                                 );
                                 egui::Frame::none()
                                     .fill(BG_INNER_CARD)
-                                    .stroke(egui::Stroke::new(1.4, theme.linear_multiply(0.75)))
+                                    .stroke(egui::Stroke::new(1.4_f32, theme.linear_multiply(0.75)))
                                     .rounding(egui::Rounding::same(6.0))
                                     .inner_margin(egui::Margin::same(10.0))
                                     .show(ui, |ui| {
@@ -901,7 +901,7 @@ fn show_active_tree_editor(
         ui.add_space(4.0);
         egui::Frame::none()
             .fill(egui::Color32::from_rgba_unmultiplied(22, 101, 52, 190))
-            .stroke(egui::Stroke::new(1.2, GREEN_UP))
+            .stroke(egui::Stroke::new(1.2_f32, GREEN_UP))
             .rounding(egui::Rounding::same(6.0))
             .inner_margin(egui::Margin::symmetric(8.0, 6.0))
             .show(ui, |ui| {
@@ -989,7 +989,7 @@ fn show_active_tree_editor(
                 egui::pos2(cx, canvas_rect.top() + 24.0),
                 egui::pos2(cx, canvas_rect.bottom() - 10.0),
             ],
-            egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(60, 62, 72, 45)),
+            egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(60, 62, 72, 45)),
         );
     }
 
@@ -1027,11 +1027,11 @@ fn show_active_tree_editor(
             let a_pts = board.node_points(slot_idx, px, py, false);
             let b_pts = board.node_points(slot_idx, node.x, node.y, false);
             let stroke = if a_pts > 0 && b_pts > 0 {
-                egui::Stroke::new(3.0, egui::Color32::from_rgb(203, 213, 225))
+                egui::Stroke::new(3.0_f32, egui::Color32::from_rgb(203, 213, 225))
             } else if a_pts > 0 {
-                egui::Stroke::new(2.4, egui::Color32::from_rgb(130, 140, 155))
+                egui::Stroke::new(2.4_f32, egui::Color32::from_rgb(130, 140, 155))
             } else {
-                egui::Stroke::new(2.2, egui::Color32::from_rgb(60, 60, 63))
+                egui::Stroke::new(2.2_f32, egui::Color32::from_rgb(60, 60, 63))
             };
             painter.line_segment([p1, p2], stroke);
         }
@@ -1169,15 +1169,15 @@ fn show_active_tree_editor(
             (
                 egui::Color32::from_rgb(28, 28, 32),
                 egui::Color32::from_rgb(64, 64, 70),
-                1.4,
+                1.4_f32,
             )
         };
 
         // 搜尋命中發光外環
         if search_hit {
-            painter.circle_stroke(center, draw_r + 5.0, egui::Stroke::new(2.5, EMBER_GOLD));
+            painter.circle_stroke(center, draw_r + 5.0, egui::Stroke::new(2.5_f32, EMBER_GOLD));
         } else if hovered {
-            painter.circle_stroke(center, draw_r + 4.0, egui::Stroke::new(2.0, GREEN_UP));
+            painter.circle_stroke(center, draw_r + 4.0, egui::Stroke::new(2.0_f32, GREEN_UP));
         }
 
         painter.circle_filled(center, draw_r, fill);
@@ -1242,7 +1242,7 @@ fn show_active_tree_editor(
                 pill_rect,
                 egui::Rounding::same(6.0),
                 egui::Stroke::new(
-                    1.0,
+                    1.0_f32,
                     if pts > 0 { EMBER_GOLD } else { STEEL_BORDER },
                 ));
             painter.text(
@@ -1554,7 +1554,7 @@ fn paint_area_box(
     painter.rect_stroke(
         rect,
         egui::Rounding::same(6.0),
-        egui::Stroke::new(2.0, color));
+        egui::Stroke::new(2.0_f32, color));
     painter.text(
         egui::pos2(rect.left() + 8.0, rect.top() + 8.0),
         egui::Align2::LEFT_TOP,
@@ -1628,7 +1628,7 @@ fn show_core_talent_modal(
                                 BG_INNER_CARD
                             })
                             .stroke(egui::Stroke::new(
-                                if selected { 1.8 } else { 1.0 },
+                                if selected { 1.8 } else { 1.0_f32 },
                                 if selected { EMBER_GOLD } else { STEEL_BORDER },
                             ))
                             .rounding(egui::Rounding::same(6.0))
@@ -1883,7 +1883,7 @@ fn show_prism_creator_tab(
                 egui::Frame::none()
                     .fill(BG_INNER_CARD)
                     .stroke(egui::Stroke::new(
-                        1.2,
+                        1.2_f32,
                         if state.create_kind == PrismCreateKind::InverseImage {
                             RARITY_LEGENDARY
                         } else {
@@ -2074,40 +2074,98 @@ fn show_ethereal_prism_form(ui: &mut egui::Ui, state: &mut TalentUiState) {
     let p = &mut state.draft_prism;
     let cur_item = find_prism_item(&p.item_slug).unwrap_or(&TLIDB_PRISM_ITEMS[0]);
 
-    // 1. 異度稜鏡基底（24 種，含搜尋）
+    // 1. 異度稜鏡基底（24 種，點擊搜尋框不會收起下拉）
     ui.label(egui::RichText::new("1. 異度稜鏡基底").strong().color(EMBER_GOLD));
-    egui::ComboBox::from_id_salt("prism_item_combo")
-        .width(ui.available_width() - 8.0)
-        .selected_text(cur_item.name)
-        .show_ui(ui, |ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut state.prism_item_search)
-                    .hint_text("搜尋稜鏡名稱..."),
-            );
+    let item_w = (ui.available_width() - 8.0).max(160.0);
+    let item_popup_id = ui.make_persistent_id("prism_item_combo_popup");
+    let item_btn = ui.add(
+        egui::Button::new(format!("{}  ▾", cur_item.name))
+            .min_size(egui::vec2(item_w, 24.0))
+            .truncate(),
+    );
+    if item_btn.clicked() {
+        ui.memory_mut(|mem| mem.toggle_popup(item_popup_id));
+    }
+    egui::popup_below_widget(
+        ui,
+        item_popup_id,
+        &item_btn,
+        egui::PopupCloseBehavior::CloseOnClickOutside,
+        |ui| {
+            ui.set_min_width(item_w.max(260.0));
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.prism_item_search)
+                        .hint_text("搜尋稜鏡名稱...")
+                        .desired_width((item_w - 58.0).max(160.0)),
+                );
+                if !state.prism_item_search.is_empty() && ui.small_button("清除").clicked() {
+                    state.prism_item_search.clear();
+                }
+            });
+            ui.separator();
             let q = state.prism_item_search.trim().to_lowercase();
-            for item in TLIDB_PRISM_ITEMS {
-                if !q.is_empty() && !item.name.to_lowercase().contains(&q) {
-                    continue;
-                }
-                if ui.selectable_label(p.item_slug == item.slug, item.name).clicked() {
-                    p.item_slug = item.slug.to_string();
-                    // 同步基底支援的稀有度與固定基礎詞條
-                    if !item.supports_rare && item.supports_legendary {
-                        p.rarity = PrismRarity::Legendary;
-                    } else if item.supports_rare && !item.supports_legendary {
-                        p.rarity = PrismRarity::Rare;
+            egui::ScrollArea::vertical()
+                .id_salt("prism_item_scroll")
+                .max_height(260.0)
+                .show(ui, |ui| {
+                    for item in TLIDB_PRISM_ITEMS {
+                        if !q.is_empty() && !item.name.to_lowercase().contains(&q) {
+                            continue;
+                        }
+                        if ui.selectable_label(p.item_slug == item.slug, item.name).clicked() {
+                            p.item_slug = item.slug.to_string();
+                            // 同步基底支援的稀有度與固定基礎詞條
+                            if !item.supports_rare && item.supports_legendary {
+                                p.rarity = PrismRarity::Legendary;
+                            } else if item.supports_rare && !item.supports_legendary {
+                                p.rarity = PrismRarity::Rare;
+                            }
+                            if let Some(fixed) = item.fixed_base_affix_id {
+                                p.base_affix_id = fixed.to_string();
+                            } else if let Some(first) = TLIDB_PRISM_BASE_AFFIXES
+                                .iter()
+                                .find(|a| a.kind == "additional_effect")
+                            {
+                                p.base_affix_id = first.modifier_id.to_string();
+                            }
+                            // 切換是否為「詭幻」時，避免殘留不相容的傳奇校尺詞綴
+                            let is_ph = item.slug == "Ethereal_Prism:_Phantasmagoria";
+                            if is_ph {
+                                p.keep_original_core_penalty = None;
+                                let invalid = p
+                                    .legendary_gauge_affix_id
+                                    .as_deref()
+                                    .map(|id| id.starts_with("121431"))
+                                    .unwrap_or(true);
+                                if invalid {
+                                    p.legendary_gauge_affix_id = TLIDB_PRISM_GAUGE_AFFIXES
+                                        .iter()
+                                        .find(|a| a.is_legendary && a.modifier_id.starts_with("122431"))
+                                        .map(|a| a.modifier_id.to_string());
+                                }
+                            } else {
+                                if item.slug == "Ethereal_Prism:_Haze" {
+                                    p.keep_original_core_penalty = None;
+                                }
+                                let invalid = p
+                                    .legendary_gauge_affix_id
+                                    .as_deref()
+                                    .map(|id| id.starts_with("122431"))
+                                    .unwrap_or(false);
+                                if invalid {
+                                    p.legendary_gauge_affix_id = TLIDB_PRISM_GAUGE_AFFIXES
+                                        .iter()
+                                        .find(|a| a.is_legendary && !a.modifier_id.starts_with("122431"))
+                                        .map(|a| a.modifier_id.to_string());
+                                }
+                            }
+                            ui.memory_mut(|mem| mem.close_popup());
+                        }
                     }
-                    if let Some(fixed) = item.fixed_base_affix_id {
-                        p.base_affix_id = fixed.to_string();
-                    } else if let Some(first) = TLIDB_PRISM_BASE_AFFIXES
-                        .iter()
-                        .find(|a| a.kind == "additional_effect")
-                    {
-                        p.base_affix_id = first.modifier_id.to_string();
-                    }
-                }
-            }
-        });
+                });
+        },
+    );
 
     ui.add_space(8.0);
 
@@ -2150,30 +2208,31 @@ fn show_ethereal_prism_form(ui: &mut egui::Ui, state: &mut TalentUiState) {
                     .small()
                     .color(EMBER_GOLD),
             );
-            ui.add_space(4.0);
+            if p.rarity == PrismRarity::Legendary && p.keep_original_core_penalty.is_some() {
+                if let Some(pen_idx) = p.keep_original_core_penalty {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "已選傳奇詞綴 [不替換]：保留原核心天賦並附加 [{}]（代價：{}）",
+                            cname,
+                            PrismConfig::keep_original_penalty_text(pen_idx)
+                        ))
+                        .small()
+                        .color(ARCANE_CYAN),
+                    );
+                }
+            } else {
+                ui.label(
+                    egui::RichText::new("預設會替換該天賦板核心天賦；傳奇品質可在下方「傳奇詞綴」中選擇 [不替換] 以保留原核心天賦（與其他傳奇詞綴互斥）。")
+                        .small()
+                        .color(TEXT_MUTED),
+                );
+            }
+        } else {
             ui.label(
-                egui::RichText::new("核心天賦替換方式（選填 [不替換] 為原天賦額外附加）")
+                egui::RichText::new("此稜鏡（詭幻）不會替換天賦板核心天賦。")
                     .small()
-                    .color(TEXT_MUTED),
-            );
-            ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut p.keep_original_core_penalty, None, "替換原天賦");
-                ui.selectable_value(
-                    &mut p.keep_original_core_penalty,
-                    Some(0),
-                    "[不替換] -5% 元素抗性",
+                    .color(GREEN_UP),
                 );
-                ui.selectable_value(
-                    &mut p.keep_original_core_penalty,
-                    Some(1),
-                    "[不替換] -30 全屬性",
-                );
-                ui.selectable_value(
-                    &mut p.keep_original_core_penalty,
-                    Some(2),
-                    "[不替換] -8% 防禦值",
-                );
-            });
         }
     } else {
         egui::ComboBox::from_id_salt("prism_base_combo")
@@ -2187,6 +2246,11 @@ fn show_ethereal_prism_form(ui: &mut egui::Ui, state: &mut TalentUiState) {
                     ui.selectable_value(&mut p.base_affix_id, a.modifier_id.to_string(), a.text);
                 }
             });
+        ui.label(
+            egui::RichText::new("此稜鏡（朦朧）不會替換天賦板核心天賦。")
+                .small()
+                .color(GREEN_UP),
+        );
     }
 
     ui.add_space(8.0);
@@ -2207,75 +2271,198 @@ fn show_ethereal_prism_form(ui: &mut egui::Ui, state: &mut TalentUiState) {
 
     ui.add_space(8.0);
 
-    // 5. 範圍加成（稀有詞綴，65 條，含即時搜尋）
+    // 5. 範圍加成（稀有詞綴，65 條，點擊搜尋框不會收起下拉）
     ui.label(egui::RichText::new("5. 範圍加成（隨機詞綴 2 · 稀有校尺）").strong().color(EMBER_GOLD));
     let cur_rare_txt = find_prism_gauge_affix(&p.rare_gauge_affix_id)
         .map(|a| a.text)
         .unwrap_or("請選擇範圍加成詞綴");
-    egui::ComboBox::from_id_salt("prism_rare_gauge_combo")
-        .width(ui.available_width() - 8.0)
-        .selected_text(cur_rare_txt)
-        .show_ui(ui, |ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut state.prism_rare_search)
-                    .hint_text("搜尋攻擊/法術/暴擊/生命..."),
-            );
-            let q = state.prism_rare_search.trim().to_lowercase();
-            for a in TLIDB_PRISM_GAUGE_AFFIXES.iter().filter(|a| !a.is_legendary) {
-                if !q.is_empty() && !a.text.to_lowercase().contains(&q) {
-                    continue;
-                }
-                ui.selectable_value(
-                    &mut p.rare_gauge_affix_id,
-                    a.modifier_id.to_string(),
-                    format!("[{}] {}", a.tier, a.text),
-                );
-            }
-        });
-
-    // 6. 傳奇校尺詞綴（僅傳奇稀有度顯示，40 條）
-    if p.rarity == PrismRarity::Legendary {
-        ui.add_space(8.0);
-        ui.label(
-            egui::RichText::new("6. 傳奇校尺詞綴（額外加點 / 強化效果）")
-                .strong()
-                .color(RARITY_LEGENDARY),
-        );
-        let cur_leg_txt = p
-            .legendary_gauge_affix_id
-            .as_deref()
-            .and_then(find_prism_gauge_affix)
-            .map(|a| a.text)
-            .unwrap_or("請選擇傳奇詞綴");
-        egui::ComboBox::from_id_salt("prism_leg_gauge_combo")
-            .width(ui.available_width() - 8.0)
-            .selected_text(cur_leg_txt)
-            .show_ui(ui, |ui| {
+    let rare_w = (ui.available_width() - 8.0).max(160.0);
+    let rare_popup_id = ui.make_persistent_id("prism_rare_gauge_popup");
+    let rare_btn = ui.add(
+        egui::Button::new(format!("{}  ▾", cur_rare_txt))
+            .min_size(egui::vec2(rare_w, 24.0))
+            .truncate(),
+    );
+    if rare_btn.clicked() {
+        ui.memory_mut(|mem| mem.toggle_popup(rare_popup_id));
+    }
+    egui::popup_below_widget(
+        ui,
+        rare_popup_id,
+        &rare_btn,
+        egui::PopupCloseBehavior::CloseOnClickOutside,
+        |ui| {
+            ui.set_min_width(rare_w.max(320.0));
+            ui.horizontal(|ui| {
                 ui.add(
-                    egui::TextEdit::singleline(&mut state.prism_leg_search)
-                        .hint_text("搜尋額外加點/效果..."),
+                    egui::TextEdit::singleline(&mut state.prism_rare_search)
+                        .hint_text("搜尋攻擊/法術/暴擊/生命/抗性...")
+                        .desired_width((rare_w - 58.0).max(220.0)),
                 );
-                let q = state.prism_leg_search.trim().to_lowercase();
-                for a in TLIDB_PRISM_GAUGE_AFFIXES.iter().filter(|a| a.is_legendary) {
-                    if !q.is_empty() && !a.text.to_lowercase().contains(&q) {
-                        continue;
-                    }
-                    let kind_tag = if a.modifier_id.starts_with("122431") {
-                        "詭幻"
-                    } else if a.modifier_id.starts_with("123430") {
-                        "至臻"
-                    } else {
-                        "傳奇"
-                    };
-                    let sel = p.legendary_gauge_affix_id.as_deref() == Some(a.modifier_id);
-                    if ui
-                        .selectable_label(sel, format!("[{} {}] {}", kind_tag, a.tier, a.text))
-                        .clicked()
-                    {
-                        p.legendary_gauge_affix_id = Some(a.modifier_id.to_string());
-                    }
+                if !state.prism_rare_search.is_empty() && ui.small_button("清除").clicked() {
+                    state.prism_rare_search.clear();
                 }
             });
+            ui.separator();
+            let q = state.prism_rare_search.trim().to_lowercase();
+            egui::ScrollArea::vertical()
+                .id_salt("prism_rare_gauge_scroll")
+                .max_height(280.0)
+                .show(ui, |ui| {
+                    let mut matched = 0usize;
+                    for a in TLIDB_PRISM_GAUGE_AFFIXES.iter().filter(|a| !a.is_legendary) {
+                        if !q.is_empty() && !a.text.to_lowercase().contains(&q) {
+                            continue;
+                        }
+                        matched += 1;
+                        let sel = p.rare_gauge_affix_id == a.modifier_id;
+                        if ui
+                            .selectable_label(sel, format!("[{}] {}", a.tier, a.text))
+                            .clicked()
+                        {
+                            p.rare_gauge_affix_id = a.modifier_id.to_string();
+                            ui.memory_mut(|mem| mem.close_popup());
+                        }
+                    }
+                    if !q.is_empty() && matched == 0 {
+                        ui.colored_label(TEXT_MUTED, format!("找不到符合「{}」的詞綴", q));
+                    }
+                });
+        },
+    );
+
+    // 6. 傳奇校尺詞綴（僅傳奇稀有度顯示；[不替換] 屬於傳奇詞綴選項，與其他傳奇詞綴嚴格互斥）
+    if p.rarity != PrismRarity::Legendary {
+        p.keep_original_core_penalty = None;
+    } else {
+        let is_phantasmagoria = p.item_slug == "Ethereal_Prism:_Phantasmagoria";
+        let can_keep_core = item_now
+            .fixed_base_affix_id
+            .and_then(PrismConfig::replacement_core_info)
+            .is_some();
+        if !can_keep_core {
+            p.keep_original_core_penalty = None;
+        } else if p.keep_original_core_penalty.is_some() {
+            // 若載入舊存檔同時存在兩者，以 [不替換] 為準並清除重複的傳奇詞綴
+            p.legendary_gauge_affix_id = None;
+        }
+        ui.add_space(8.0);
+        ui.label(
+            egui::RichText::new(if is_phantasmagoria {
+                "6. 傳奇校尺詞綴（詭幻專屬強化詞綴 / 額外加點）"
+            } else if can_keep_core {
+                "6. 傳奇校尺詞綴（含 [不替換] / 一般傳奇詞綴 / 額外加點，單選互斥）"
+            } else {
+                "6. 傳奇校尺詞綴（一般傳奇稜鏡詞綴 / 額外加點）"
+            })
+            .strong()
+            .color(RARITY_LEGENDARY),
+        );
+        let cur_leg_txt: String = if let Some(pen_idx) = p.keep_original_core_penalty {
+            format!(
+                "[不替換] 變異核心天賦不再將原天賦替換；{}",
+                PrismConfig::keep_original_penalty_text(pen_idx)
+            )
+        } else {
+            p.legendary_gauge_affix_id
+                .as_deref()
+                .and_then(find_prism_gauge_affix)
+                .map(|a| a.text.to_string())
+                .unwrap_or_else(|| "請選擇傳奇詞綴".to_string())
+        };
+        let leg_w = (ui.available_width() - 8.0).max(160.0);
+        let leg_popup_id = ui.make_persistent_id("prism_leg_gauge_popup");
+        let leg_btn = ui.add(
+            egui::Button::new(format!("{}  ▾", cur_leg_txt))
+                .min_size(egui::vec2(leg_w, 24.0))
+                .truncate(),
+        );
+        if leg_btn.clicked() {
+            ui.memory_mut(|mem| mem.toggle_popup(leg_popup_id));
+        }
+        egui::popup_below_widget(
+            ui,
+            leg_popup_id,
+            &leg_btn,
+            egui::PopupCloseBehavior::CloseOnClickOutside,
+            |ui| {
+                ui.set_min_width(leg_w.max(340.0));
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut state.prism_leg_search)
+                            .hint_text("搜尋不替換/額外加點/祝福/滲透/激進...")
+                            .desired_width((leg_w - 58.0).max(220.0)),
+                    );
+                    if !state.prism_leg_search.is_empty() && ui.small_button("清除").clicked() {
+                        state.prism_leg_search.clear();
+                    }
+                });
+                ui.separator();
+                let q = state.prism_leg_search.trim().to_lowercase();
+                egui::ScrollArea::vertical()
+                    .id_salt("prism_leg_gauge_scroll")
+                    .max_height(280.0)
+                    .show(ui, |ui| {
+                        let mut matched = 0usize;
+                        if can_keep_core {
+                            for pen_idx in 0u8..3u8 {
+                                let pen_txt = PrismConfig::keep_original_penalty_text(pen_idx);
+                                let full_lbl = format!(
+                                    "[傳奇 不替換] 變異核心天賦不再將原天賦替換；{}",
+                                    pen_txt
+                                );
+                                if !q.is_empty() && !full_lbl.to_lowercase().contains(&q) {
+                                    continue;
+                                }
+                                matched += 1;
+                                let sel = p.keep_original_core_penalty == Some(pen_idx);
+                                if ui.selectable_label(sel, &full_lbl).clicked() {
+                                    p.keep_original_core_penalty = Some(pen_idx);
+                                    p.legendary_gauge_affix_id = None;
+                                    ui.memory_mut(|mem| mem.close_popup());
+                                }
+                            }
+                        }
+                        for a in TLIDB_PRISM_GAUGE_AFFIXES.iter().filter(|a| {
+                            if !a.is_legendary {
+                                return false;
+                            }
+                            if is_phantasmagoria {
+                                // 詭幻僅顯示詭幻專屬升級詞綴 (122431*)、至臻 (123430*) 與額外加點 (121430*)
+                                !a.modifier_id.starts_with("121431")
+                            } else {
+                                // 其他傳奇稜鏡不可選用詭幻專屬詞綴 (122431*)
+                                !a.modifier_id.starts_with("122431")
+                            }
+                        }) {
+                            if !q.is_empty() && !a.text.to_lowercase().contains(&q) {
+                                continue;
+                            }
+                            matched += 1;
+                            let kind_tag = if a.modifier_id.starts_with("122431") {
+                                "詭幻專屬"
+                            } else if a.modifier_id.starts_with("123430") {
+                                "至臻"
+                            } else {
+                                "傳奇"
+                            };
+                            let sel = p.keep_original_core_penalty.is_none()
+                                && p.legendary_gauge_affix_id.as_deref() == Some(a.modifier_id);
+                            if ui
+                                .selectable_label(sel, format!("[{} {}] {}", kind_tag, a.tier, a.text))
+                                .clicked()
+                            {
+                                p.legendary_gauge_affix_id = Some(a.modifier_id.to_string());
+                                p.keep_original_core_penalty = None;
+                                ui.memory_mut(|mem| mem.close_popup());
+                            }
+                        }
+                        if !q.is_empty() && matched == 0 {
+                            ui.colored_label(TEXT_MUTED, format!("找不到符合「{}」的詞綴", q));
+                        }
+                    });
+            },
+        );
     }
 }
 
@@ -2382,7 +2569,7 @@ fn show_prism_inventory_tab(
                 egui::Frame::none()
                     .fill(BG_INNER_CARD)
                     .stroke(egui::Stroke::new(
-                        1.2,
+                        1.2_f32,
                         if is_installed { GREEN_UP } else { STEEL_BORDER },
                     ))
                     .rounding(egui::Rounding::same(6.0))
@@ -2452,7 +2639,7 @@ fn show_prism_inventory_tab(
                 egui::Frame::none()
                     .fill(BG_INNER_CARD)
                     .stroke(egui::Stroke::new(
-                        1.2,
+                        1.2_f32,
                         if is_installed { GREEN_UP } else { RARITY_LEGENDARY.linear_multiply(0.7) },
                     ))
                     .rounding(egui::Rounding::same(6.0))

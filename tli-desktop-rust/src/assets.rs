@@ -400,7 +400,7 @@ pub struct MemoryBaseOption {
 }
 
 pub use crate::tlidb_memory_affixes::{
-    MemoryAffixOption, MEMORY_FIXED_AFFIXES, MEMORY_RANDOM_AFFIXES,
+    MEMORY_FIXED_AFFIXES, MEMORY_RANDOM_AFFIXES,
 };
 
 pub fn memory_base_options(level: u32) -> &'static [MemoryBaseOption] {
@@ -432,10 +432,12 @@ pub fn memory_base_options(level: u32) -> &'static [MemoryBaseOption] {
 pub const MEMORY_ICON_ORIGIN: &str = "embedded://memory/origin";
 pub const MEMORY_ICON_DISCIPLINE: &str = "embedded://memory/discipline";
 pub const MEMORY_ICON_PROGRESS: &str = "embedded://memory/progress";
+pub const DUMMY_SPRITE_ICON: &str = "embedded://dummy_invincible2";
 
 const MEMORY_ORIGIN_BYTES: &[u8] = include_bytes!("../assets/memories/memory-of-origin.webp");
 const MEMORY_DISCIPLINE_BYTES: &[u8] = include_bytes!("../assets/memories/memory-of-discipline.webp");
 const MEMORY_PROGRESS_BYTES: &[u8] = include_bytes!("../assets/memories/memory-of-progress.webp");
+const DUMMY_SPRITE_BYTES: &[u8] = include_bytes!("../assets/dummy_invincible2.png");
 
 pub fn memory_icon_for_level(level: u32) -> &'static str {
     match level {
@@ -447,7 +449,8 @@ pub fn memory_icon_for_level(level: u32) -> &'static str {
 
 pub fn memory_enhance_meta(enhance_level: u32) -> (&'static str, u32, f64) {
     match enhance_level {
-        0..=19 => ("普通", 0, 0.2727),
+        0 => ("普通", 0, 0.0),
+        1..=19 => ("普通", 1, 0.2727),
         20..=29 => ("魔法", 1, 0.4545),
         30..=39 => ("稀有", 2, 0.6364),
         40..=49 => ("卓越", 2, 0.8182),
@@ -814,6 +817,7 @@ impl IconCache {
             MEMORY_ICON_ORIGIN => Some(MEMORY_ORIGIN_BYTES),
             MEMORY_ICON_DISCIPLINE => Some(MEMORY_DISCIPLINE_BYTES),
             MEMORY_ICON_PROGRESS => Some(MEMORY_PROGRESS_BYTES),
+            DUMMY_SPRITE_ICON => Some(DUMMY_SPRITE_BYTES),
             _ => None,
         } {
             if let Ok(dyn_img) = image::load_from_memory(embedded_bytes) {

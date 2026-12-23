@@ -1879,21 +1879,32 @@ impl SlateEditorUiState {
                         let search_idx = slot_i.min(self.slot_searches.len() - 1);
                         let popup_w = combo_w.max(360.0);
 
-                        egui::ComboBox::from_id_salt(format!("slate_{}_slot_{}", uid, slot_i))
-                            .width(combo_w)
-                            .truncate()
-                            .selected_text(
-                                egui::RichText::new(selected_label).color(
+                        let popup_id = ui.make_persistent_id(format!("slate_{}_slot_{}_popup", uid, slot_i));
+                        let btn_resp = ui.add(
+                            egui::Button::new(
+                                egui::RichText::new(format!("{}  ▾", selected_label)).color(
                                     current_def
                                         .map(|d| tier_diamond_color(d.tier))
                                         .unwrap_or(TEXT_MUTED),
                                 ),
                             )
-                            .show_ui(ui, |ui| {
-                                ui.set_min_width(popup_w);
-                                ui.set_max_width(popup_w + 60.0);
+                            .min_size(egui::vec2(combo_w, 24.0))
+                            .truncate(),
+                        );
+                        if btn_resp.clicked() {
+                            ui.memory_mut(|mem| mem.toggle_popup(popup_id));
+                        }
 
-                                // 內建下拉即時搜尋列（固定在下拉清單最頂端）
+                        egui::popup_below_widget(
+                            ui,
+                            popup_id,
+                            &btn_resp,
+                            egui::PopupCloseBehavior::CloseOnClickOutside,
+                            |ui| {
+                                ui.set_min_width(popup_w);
+                                ui.set_max_width(popup_w + 80.0);
+
+                                // 內建下拉即時搜尋列（固定在下拉清單最頂端，點擊不會收起）
                                 ui.horizontal(|ui| {
                                     ui.add(
                                         egui::TextEdit::singleline(&mut self.slot_searches[search_idx])
@@ -1906,6 +1917,60 @@ impl SlateEditorUiState {
                                         self.slot_searches[search_idx].clear();
                                     }
                                 });
+
+                                // 神之譜系後面兩條（槽位 #3 / #4）分類快選標籤
+                                let cat_id = ui.make_persistent_id(format!(
+                                    "slate_{}_slot_{}_cat",
+                                    uid, slot_i
+                                ));
+                                let mut cat_filter: String = ui
+                                    .data_mut(|d| d.get_temp::<String>(cat_id))
+                                    .unwrap_or_default();
+                                if slate_snap.kind == SlateKind::PedigreeOfGods && slot_i >= 2 {
+                                    ui.add_space(3.0);
+                                    let chips: &[(&str, &str)] = if slot_i == 2 {
+                                        &[
+                                            ("全部", ""),
+                                            ("核心天賦", "tier:core"),
+                                            ("傳奇中型", "tier:legendary"),
+                                            ("中型", "tier:medium"),
+                                            ("額外", "kw:額外"),
+                                            ("暴擊", "kw:暴擊"),
+                                            ("護甲", "kw:護甲"),
+                                            ("抗性", "kw:抗性"),
+                                            ("祝福", "kw:祝福"),
+                                            ("魔力", "kw:魔力"),
+                                            ("召喚", "kw:召喚"),
+                                        ]
+                                    } else {
+                                        &[
+                                            ("全部", ""),
+                                            ("巨力", "god:might"),
+                                            ("狩獵", "god:hunting"),
+                                            ("知識", "god:knowledge"),
+                                            ("征戰", "god:war"),
+                                            ("欺詐", "god:deception"),
+                                            ("機械", "god:machines"),
+                                            ("額外", "kw:額外"),
+                                            ("暴擊", "kw:暴擊"),
+                                            ("祝福", "kw:祝福"),
+                                            ("召喚", "kw:召喚"),
+                                            ("護盾", "kw:護盾"),
+                                            ("異常", "kw:異常"),
+                                        ]
+                                    };
+                                    ui.horizontal_wrapped(|ui| {
+                                        for (label, code) in chips {
+                                            let active = cat_filter == *code;
+                                            if ui.selectable_label(active, *label).clicked() {
+                                                cat_filter = (*code).to_string();
+                                                ui.data_mut(|d| {
+                                                    d.insert_temp(cat_id, cat_filter.clone());
+                                                });
+                                            }
+                                        }
+                                    });
+                                }
                                 ui.separator();
 
                                 let q = self.slot_searches[search_idx].trim().to_lowercase();
@@ -1918,9 +1983,44 @@ impl SlateEditorUiState {
                                             .clicked()
                                         {
                                             *status_message = format!("已清空槽位 #{}", slot_i + 1);
+                                            ui.memory_mut(|mem| mem.close_popup());
                                         }
                                         let mut matched = 0usize;
                                         for def in &options {
+                                            if !cat_filter.is_empty() {
+                                                let cat_ok = match cat_filter.as_str() {
+                                                    "tier:core" => def.tier == TalentTier::Core,
+                                                    "tier:legendary" => {
+                                                        def.tier == TalentTier::LegendaryMedium
+                                                    }
+                                                    "tier:medium" => def.tier == TalentTier::Medium,
+                                                    "god:might" => def.god == Some(GodKind::Might),
+                                                    "god:hunting" => {
+                                                        def.god == Some(GodKind::Hunting)
+                                                    }
+                                                    "god:knowledge" => {
+                                                        def.god == Some(GodKind::Knowledge)
+                                                    }
+                                                    "god:war" => def.god == Some(GodKind::War),
+                                                    "god:deception" => {
+                                                        def.god == Some(GodKind::Deception)
+                                                    }
+                                                    "god:machines" => {
+                                                        def.god == Some(GodKind::Machines)
+                                                    }
+                                                    other => {
+                                                        if let Some(kw) = other.strip_prefix("kw:")
+                                                        {
+                                                            def.text.contains(kw)
+                                                        } else {
+                                                            true
+                                                        }
+                                                    }
+                                                };
+                                                if !cat_ok {
+                                                    continue;
+                                                }
+                                            }
                                             if !q.is_empty()
                                                 && !def.text.to_lowercase().contains(&q)
                                             {
@@ -1941,23 +2041,27 @@ impl SlateEditorUiState {
                                                     "已設定詞綴：{}",
                                                     truncate_chars(def.text, 36)
                                                 );
+                                                ui.memory_mut(|mem| mem.close_popup());
                                             }
-                                            if q.is_empty() && matched >= 120 {
+                                            if q.is_empty() && cat_filter.is_empty() && matched >= 150
+                                            {
                                                 ui.colored_label(
                                                     TEXT_MUTED,
-                                                    "（顯示前 120 筆，請在上方輸入關鍵字篩選完整詞庫）",
+                                                    "（顯示前 150 筆，請在上方輸入關鍵字或點分類快選）",
                                                 );
                                                 break;
                                             }
                                         }
-                                        if !q.is_empty() && matched == 0 {
+                                        if (!q.is_empty() || !cat_filter.is_empty()) && matched == 0
+                                        {
                                             ui.colored_label(
                                                 TEXT_MUTED,
-                                                format!("找不到符合「{}」的詞條", q),
+                                                format!("找不到符合條件的詞條（關鍵字：{}）", q),
                                             );
                                         }
                                     });
-                            });
+                            },
+                        );
 
                         if let Some(def) = current_def {
                             ui.add(
