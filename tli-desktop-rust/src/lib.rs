@@ -12,6 +12,7 @@ pub mod slate_ui;
 pub mod slates;
 pub mod tlidb_crafted;
 pub mod tlidb_gear;
+pub mod tlidb_legendary_randoms;
 pub mod tlidb_pacts;
 pub mod tlidb_revival;
 pub mod tlidb_skills;

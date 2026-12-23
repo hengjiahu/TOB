@@ -30,7 +30,6 @@ fn test_ui_regression_all_pages_multi_resolution_and_font_scales_no_overflow() {
         NavPage::Armory,
         NavPage::Slates,
         NavPage::PactAndFate,
-        NavPage::CustomAndDefense,
         NavPage::Settings,
     ];
 

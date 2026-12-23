@@ -966,4 +966,42 @@ fn test_tlidb_crafted_vorax_and_legendary_corrosion_editor() {
     ));
     let belt_item = belt_editor.build_equipment_item(GearSlot::Belt);
     assert!(belt_item.structured_affixes.iter().any(|e| e.section == GearAffixSection::BeltBlending));
+
+    // 6. Legendary <...> random affix pools & corroded alignment (獨行者之靴 & 悼神)
+    let lone_walker = TLIDB_LEGENDARY_GEAR
+        .iter()
+        .find(|g| g.name == "獨行者之靴")
+        .expect("獨行者之靴 legendary");
+    let lw_entries = tli_assistant::gear_ui::build_legendary_entries(lone_walker);
+    assert_eq!(lw_entries.len(), 4);
+    assert_eq!(lw_entries[0].lib, "<你擁有隨機 20 級精密增傷光環>");
+    // Line 1 (+50% 移動速度) MUST pair with +(55–65)% 移動速度, NOT shifted!
+    assert!(lw_entries[1].normal_template.contains("移動速度"));
+    assert!(lw_entries[1].corroded_template.contains("移動速度"));
+    assert!(lw_entries[2].normal_template.contains("光環效果"));
+    assert!(lw_entries[2].corroded_template.contains("光環效果"));
+    assert!(lw_entries[3].normal_template.contains("魔力封印補償"));
+    assert!(lw_entries[3].corroded_template.contains("魔力封印補償"));
+
+    let lw_pool = tli_assistant::tlidb_legendary_randoms::legendary_random_pool(
+        "獨行者之靴",
+        "<你擁有隨機 20 級精密增傷光環>",
+    )
+    .expect("獨行者之靴 random aura pool");
+    assert_eq!(lw_pool.options.len(), 4);
+    assert!(lw_pool.options.iter().all(|o| o.normal.contains("20 級精密") && o.corroded.contains("(25–30) 級精密")));
+
+    let pantheon = TLIDB_LEGENDARY_GEAR
+        .iter()
+        .find(|g| g.name == "悼神")
+        .expect("悼神 legendary");
+    let pan_entries = tli_assistant::gear_ui::build_legendary_entries(pantheon);
+    assert!(pan_entries.iter().any(|e| e.lib == "<隨機六神的悼言>"));
+    assert!(pan_entries.iter().any(|e| e.lib == "<隨機六神及次級神明的悼言>"));
+    let pan_pool1 = tli_assistant::tlidb_legendary_randoms::legendary_random_pool("悼神", "<隨機六神的悼言>")
+        .expect("悼神 六神悼言 pool");
+    let pan_pool2 = tli_assistant::tlidb_legendary_randoms::legendary_random_pool("悼神", "<隨機六神及次級神明的悼言>")
+        .expect("悼神 次級神明悼言 pool");
+    assert_eq!(pan_pool1.options.len(), 6);
+    assert_eq!(pan_pool2.options.len(), 24);
 }

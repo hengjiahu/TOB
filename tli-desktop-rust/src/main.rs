@@ -14,6 +14,7 @@ mod slate_ui;
 mod slates;
 mod tlidb_crafted;
 mod tlidb_gear;
+mod tlidb_legendary_randoms;
 mod tlidb_pacts;
 mod tlidb_revival;
 mod tlidb_skills;

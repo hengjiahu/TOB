@@ -10,6 +10,7 @@ use crate::tlidb_crafted::{
     CraftAffixFamily, TlidbCraftBase, TLIDB_BELT_BLENDING,
 };
 use crate::tlidb_gear::{legendaries_for_slot, TlidbLegendaryGear, TLIDB_LEGENDARY_GEAR};
+use crate::tlidb_legendary_randoms::{legendary_random_pool, LegendaryRandomPool};
 use crate::ui_widgets::{
     paint_image_contain, ARCANE_BLUE, ARCANE_CYAN, BG_INNER_CARD, BG_PANEL_DARK, BRONZE_DARK,
     EMBER_GOLD, EMBER_ORANGE, GREEN_UP, RARITY_LEGENDARY, RARITY_PRECIOUS, RARITY_RARE,
@@ -44,6 +45,7 @@ pub enum AffixPickerTarget {
     CorrodedBase,
     TowerSequence,
     BeltBlending,
+    LegendaryRandom { entry_idx: usize },
     Prefix { edit_idx: Option<usize> },
     Suffix { edit_idx: Option<usize> },
     VoraxOrgan { edit_idx: Option<usize> },
@@ -335,20 +337,42 @@ pub fn build_legendary_entries(preset: &TlidbLegendaryGear) -> Vec<GearAffixEntr
         .filter(|s| !s.is_empty())
         .collect();
 
+    // When raw_affixes contains <...> random placeholders, TLIDB's corroded_affixes list
+    // often omits those placeholders, so naive index-based pairing shifts all later lines!
+    // Only advance `corr_cursor` on non-placeholder lines when counts differ.
+    let same_len = normal_lines.len() == corr_lines.len();
+    let mut corr_cursor = 0usize;
+
     normal_lines
         .iter()
-        .enumerate()
-        .map(|(i, norm)| {
-            let corr = corr_lines.get(i).copied().unwrap_or("");
-            GearAffixEntry::from_template(
-                GearAffixSection::Legendary,
-                "",
-                "傳奇",
-                *norm,
-                corr,
-                false,
-                None,
-            )
+        .map(|norm| {
+            let is_placeholder = norm.starts_with('<') && norm.ends_with('>');
+            if is_placeholder {
+                if same_len {
+                    corr_cursor += 1;
+                }
+                GearAffixEntry::from_template(
+                    GearAffixSection::Legendary,
+                    "",
+                    *norm,
+                    *norm,
+                    "",
+                    false,
+                    None,
+                )
+            } else {
+                let corr = corr_lines.get(corr_cursor).copied().unwrap_or("");
+                corr_cursor += 1;
+                GearAffixEntry::from_template(
+                    GearAffixSection::Legendary,
+                    "",
+                    "傳奇",
+                    *norm,
+                    corr,
+                    false,
+                    None,
+                )
+            }
         })
         .collect()
 }
@@ -1308,9 +1332,23 @@ fn show_legendary_affix_editor(ui: &mut egui::Ui, state: &mut GearEditorState) {
             ui.add_space(4.0);
 
             let mut flipped_corroded = false;
+            let mut open_random_picker: Option<usize> = None;
+            let item_name = state.name.clone();
             for idx in leg_indices {
                 let before = state.entries[idx].is_corroded;
-                let _ = show_affix_entry_row(ui, &mut state.entries[idx], idx, true, false);
+                let placeholder_key = state.entries[idx].lib.clone();
+                let maybe_pool = if placeholder_key.starts_with('<') && placeholder_key.ends_with('>') {
+                    legendary_random_pool(&item_name, &placeholder_key)
+                } else {
+                    None
+                };
+                if let Some(pool) = maybe_pool {
+                    if show_legendary_random_entry_row(ui, &mut state.entries[idx], idx, pool) {
+                        open_random_picker = Some(idx);
+                    }
+                } else {
+                    let _ = show_affix_entry_row(ui, &mut state.entries[idx], idx, true, false);
+                }
                 if state.entries[idx].is_corroded && !before {
                     flipped_corroded = true;
                 }
@@ -1318,7 +1356,126 @@ fn show_legendary_affix_editor(ui: &mut egui::Ui, state: &mut GearEditorState) {
             if flipped_corroded {
                 state.corroded = true;
             }
+            if let Some(ei) = open_random_picker {
+                state.affix_search.clear();
+                state.affix_picker = Some(AffixPickerTarget::LegendaryRandom { entry_idx: ei });
+            }
         });
+}
+
+/// 顯示傳奇裝備之 `<隨機...>` 可選詞條列：
+/// - 選項 <= 10 條時直接提供內嵌下拉選單（如獨行者之靴 4 精密光環、悼神六神悼言 6 選 1）
+/// - 選項 > 10 條時提供搜尋選擇器按鈕（如悼神次級神明 24 條、幻造奇美拉 65 條）
+fn show_legendary_random_entry_row(
+    ui: &mut egui::Ui,
+    entry: &mut GearAffixEntry,
+    idx: usize,
+    pool: &'static LegendaryRandomPool,
+) -> bool {
+    let mut open_picker = false;
+    let is_red = entry.is_corroded;
+    let is_unpicked = entry.normal_template.starts_with('<') && entry.normal_template.ends_with('>');
+
+    egui::Frame::none()
+        .fill(egui::Color32::from_rgb(24, 22, 36))
+        .stroke(egui::Stroke::new(
+            1.1_f32,
+            if is_red {
+                CORRODED_RED
+            } else if is_unpicked {
+                EMBER_GOLD.gamma_multiply(0.8)
+            } else {
+                ARCANE_CYAN.gamma_multiply(0.65)
+            },
+        ))
+        .rounding(egui::Rounding::same(5.0))
+        .inner_margin(egui::Margin::same(6.0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(
+                    EMBER_GOLD,
+                    egui::RichText::new(format!("🎲 {}", pool.placeholder))
+                        .strong()
+                        .size(10.5),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if pool.options.len() > 10 {
+                        let btn_lbl = if is_unpicked {
+                            format!("🎯 選擇詞條（{} 選 1）", pool.options.len())
+                        } else {
+                            format!("🔄 更換（{} 選 1）", pool.options.len())
+                        };
+                        if ui.small_button(btn_lbl).clicked() {
+                            open_picker = true;
+                        }
+                    }
+                    if !is_unpicked && entry.can_corrode_upgrade() {
+                        let btn = egui::Button::new(
+                            egui::RichText::new(if entry.is_corroded {
+                                "🔥 已侵蝕強化"
+                            } else {
+                                "未侵蝕"
+                            })
+                            .size(10.5)
+                            .color(if entry.is_corroded {
+                                egui::Color32::WHITE
+                            } else {
+                                TEXT_MUTED
+                            }),
+                        )
+                        .fill(if entry.is_corroded {
+                            egui::Color32::from_rgb(165, 32, 52)
+                        } else {
+                            BG_PANEL_DARK
+                        });
+                        if ui.add(btn).clicked() {
+                            entry.is_corroded = !entry.is_corroded;
+                            entry.sync_values_to_active_template();
+                        }
+                    }
+                });
+            });
+
+            if pool.options.len() <= 10 {
+                let selected_label = if is_unpicked {
+                    format!("請選擇（共 {} 種）...", pool.options.len())
+                } else {
+                    entry.rendered_text()
+                };
+                egui::ComboBox::from_id_salt(("leg_rand_combo", idx))
+                    .width((ui.available_width() - 8.0).max(200.0))
+                    .selected_text(selected_label)
+                    .show_ui(ui, |ui| {
+                        for opt in pool.options {
+                            let is_sel = entry.normal_template == opt.normal;
+                            let display = if entry.is_corroded && !opt.corroded.is_empty() {
+                                opt.corroded
+                            } else {
+                                opt.normal
+                            };
+                            if ui.selectable_label(is_sel, display).clicked() {
+                                entry.normal_template = opt.normal.to_string();
+                                entry.corroded_template = opt.corroded.to_string();
+                                entry.sync_values_to_active_template();
+                            }
+                        }
+                    });
+            } else if !is_unpicked {
+                ui.colored_label(
+                    if is_red { CORRODED_RED } else { TEXT_LIGHT },
+                    entry.rendered_text(),
+                );
+            } else {
+                ui.weak("尚未選擇此隨機詞條，請點擊右上角「選擇詞條」從編年史詞池中挑選。");
+            }
+
+            if !is_unpicked {
+                show_entry_value_sliders(ui, entry);
+            }
+        });
+    ui.add_space(3.0);
+    open_picker
 }
 
 fn show_crafted_affix_editor(ui: &mut egui::Ui, state: &mut GearEditorState, is_vorax: bool) {
@@ -1764,6 +1921,7 @@ fn show_inline_affix_picker(
         AffixPickerTarget::CorrodedBase => "選擇侵蝕基礎詞綴（編年史侵蝕基底池）",
         AffixPickerTarget::TowerSequence => "選擇高塔序列（中階序列 / 高階序列 · 編年史底材專屬池）",
         AffixPickerTarget::BeltBlending => "選擇腰帶調香詞綴（中型天賦 / 核心天賦 / 異香天賦 · 編年史全量 97 條）",
+        AffixPickerTarget::LegendaryRandom { .. } => "選擇傳奇隨機詞條（編年史該裝備專屬詞池 · 含未侵蝕與已侵蝕版本）",
         AffixPickerTarget::Prefix { .. } => "選擇前綴詞綴（初階 / 進階 / 至臻 · 支援關鍵字即時搜尋）",
         AffixPickerTarget::Suffix { .. } => "選擇後綴詞綴（初階 / 進階 / 至臻 · 支援關鍵字即時搜尋）",
         AffixPickerTarget::VoraxOrgan { .. } => "選擇渴血縫合傳奇核心詞綴（對應部位傳奇池）",
@@ -1975,6 +2133,54 @@ fn show_inline_affix_picker(
                                 ));
                                 state.affix_picker = None;
                             }
+                        }
+                    }
+                    AffixPickerTarget::LegendaryRandom { entry_idx } => {
+                        let placeholder = state
+                            .entries
+                            .get(entry_idx)
+                            .map(|e| e.lib.clone())
+                            .unwrap_or_default();
+                        if let Some(pool) = legendary_random_pool(&state.name, &placeholder) {
+                            let filtered: Vec<_> = pool
+                                .options
+                                .iter()
+                                .filter(|o| {
+                                    q.is_empty()
+                                        || o.normal.to_lowercase().contains(&q)
+                                        || o.corroded.to_lowercase().contains(&q)
+                                })
+                                .collect();
+                            ui.weak(format!(
+                                "{} — 符合條件共 {} 條（選擇後可切換侵蝕強化與滑桿微調）：",
+                                pool.placeholder,
+                                filtered.len()
+                            ));
+                            ui.add_space(3.0);
+                            for opt in filtered {
+                                let has_corr = !opt.corroded.is_empty() && opt.corroded != opt.normal;
+                                let tip = if has_corr {
+                                    format!("未侵蝕：{}\n已侵蝕：{}", opt.normal, opt.corroded)
+                                } else {
+                                    opt.normal.to_string()
+                                };
+                                let btn = egui::Button::new(
+                                    egui::RichText::new(opt.normal).size(11.3).color(RARITY_LEGENDARY),
+                                )
+                                .fill(BG_PANEL_DARK)
+                                .stroke(egui::Stroke::new(0.8_f32, RARITY_LEGENDARY.gamma_multiply(0.45)))
+                                .min_size(egui::vec2(ui.available_width() - 8.0, 26.0));
+                                if ui.add(btn).on_hover_text(tip).clicked() {
+                                    if let Some(entry) = state.entries.get_mut(entry_idx) {
+                                        entry.normal_template = opt.normal.to_string();
+                                        entry.corroded_template = opt.corroded.to_string();
+                                        entry.sync_values_to_active_template();
+                                    }
+                                    state.affix_picker = None;
+                                }
+                            }
+                        } else {
+                            ui.weak("查無此傳奇隨機詞綴池。");
                         }
                     }
                     AffixPickerTarget::Prefix { edit_idx } | AffixPickerTarget::Suffix { edit_idx } => {

@@ -44,7 +44,6 @@ pub enum NavPage {
     Armory,
     Slates,
     PactAndFate,
-    CustomAndDefense,
     Settings,
 }
 
@@ -54,7 +53,6 @@ impl NavPage {
             (NavPage::Armory, "🔥", "軍械庫"),
             (NavPage::Slates, "🪨", "神格石板"),
             (NavPage::PactAndFate, "🐾", "契靈天命"),
-            (NavPage::CustomAndDefense, "📝", "詞條生存"),
             (NavPage::Settings, "⚙", "設定"),
         ]
     }
@@ -498,6 +496,36 @@ impl TliDesktopApp {
                     vv.current_filename = "07_pacts.png".to_string();
                     self.active_modal = ActiveModal::None;
                     self.nav_page = NavPage::PactAndFate;
+                }
+                7 => {
+                    vv.current_filename = "08_lone_walker_boots.png".to_string();
+                    self.nav_page = NavPage::Armory;
+                    self.active_modal = ActiveModal::Equipment(GearSlot::Boots);
+                    if let Some(leg) = crate::tlidb_gear::TLIDB_LEGENDARY_GEAR
+                        .iter()
+                        .find(|g| g.name == "獨行者之靴")
+                    {
+                        self.gear_editor.load_legendary(GearSlot::Boots, leg);
+                        // Pick first precise aura and toggle corrosion on line 0 & line 1 to verify alignment
+                        if let Some(pool) = crate::tlidb_legendary_randoms::legendary_random_pool(
+                            "獨行者之靴",
+                            "<你擁有隨機 20 級精密增傷光環>",
+                        ) {
+                            if let Some(opt) = pool.options.first() {
+                                if let Some(e0) = self.gear_editor.entries.get_mut(0) {
+                                    e0.normal_template = opt.normal.to_string();
+                                    e0.corroded_template = opt.corroded.to_string();
+                                    e0.is_corroded = true;
+                                    e0.sync_values_to_active_template();
+                                }
+                            }
+                        }
+                        if let Some(e1) = self.gear_editor.entries.get_mut(1) {
+                            e1.is_corroded = true;
+                            e1.sync_values_to_active_template();
+                        }
+                        self.gear_editor.corroded = true;
+                    }
                 }
                 _ => {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1304,7 +1332,6 @@ impl TliDesktopApp {
                 NavPage::Armory => self.ui_armory_quadrant_layout(ui, &diff),
                 NavPage::Slates => self.ui_slates_page(ui),
                 NavPage::PactAndFate => self.ui_pact_fate_page(ui),
-                NavPage::CustomAndDefense => self.ui_custom_defense_page(ui),
                 NavPage::Settings => self.ui_settings_page(ui),
             });
 
@@ -4871,44 +4898,6 @@ impl TliDesktopApp {
                     self.status_message = "已更新契約天命盤（點擊「計算面板傷害」更新 DPS）".into();
                 }
             });
-    }
-
-    fn ui_custom_defense_page(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            beveled_panel(ui, BRONZE_BORDER, BRONZE_DARK, |ui| {
-                ui.colored_label(EMBER_GOLD, egui::RichText::new("📝 自訂詞條（一行一條，即時計算）").size(15.0).strong());
-                ui.add(
-                    egui::TextEdit::multiline(&mut self.sandbox_bd.custom_mods_text)
-                        .desired_rows(6)
-                        .desired_width(f32::INFINITY),
-                );
-            });
-            ui.add_space(12.0);
-            beveled_panel(ui, STEEL_BORDER, STEEL_DARK, |ui| {
-                ui.colored_label(ARCANE_CYAN, egui::RichText::new("🛡 生存與四抗數值面板").size(15.0).strong());
-                let d = &mut self.sandbox_bd.defense;
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("最大生命:");
-                    ui.add(egui::DragValue::new(&mut d.max_life).speed(50.0));
-                    ui.label("最大護盾:");
-                    ui.add(egui::DragValue::new(&mut d.max_energy_shield).speed(50.0));
-                    ui.label("護甲:");
-                    ui.add(egui::DragValue::new(&mut d.armor).speed(200.0));
-                    ui.label("全域減傷 %:");
-                    ui.add(egui::DragValue::new(&mut d.global_dr_pct).speed(1.0));
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("火抗 %:");
-                    ui.add(egui::DragValue::new(&mut d.fire_res_pct).speed(1.0));
-                    ui.label("冰抗 %:");
-                    ui.add(egui::DragValue::new(&mut d.cold_res_pct).speed(1.0));
-                    ui.label("電抗 %:");
-                    ui.add(egui::DragValue::new(&mut d.lightning_res_pct).speed(1.0));
-                    ui.label("侵蝕抗 %:");
-                    ui.add(egui::DragValue::new(&mut d.erosion_res_pct).speed(1.0));
-                });
-            });
-        });
     }
 
     fn ui_settings_page(&mut self, ui: &mut egui::Ui) {
