@@ -1,11 +1,62 @@
-use crate::models::{BuildContext, DamageBucket, GearKind, GearSlot, ParsedAffix, VerificationStatus};
+use crate::models::{
+    BuildContext, DamageBucket, EquipmentItem, GearKind, GearSlot, ParsedAffix, VerificationStatus,
+};
 use crate::ocr::parse_affix_block;
 use crate::pacts::evaluate_pact_board;
 use crate::slates::evaluate_slate_board;
 use crate::talents::evaluate_talent_board;
 use crate::tlidb_skills::FULL_ACTIVE_SKILLS;
 use crate::tlidb_traits::find_hero_trait_spec;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
+
+/// 解析主手武器的基礎暴擊值（含武器底材暴擊值與「該裝備攻擊暴擊值 / 該裝備暴擊值」本地詞條）。
+/// 依火炬編年史規則：攻擊技能的基礎暴擊值取武器面板暴擊值；若武器未標示底材暴擊值則預設 500。
+fn compute_weapon_crit_rating(weapon: &EquipmentItem, include_unverified: bool) -> (f64, String) {
+    static BASE_CRIT_RE: OnceLock<Regex> = OnceLock::new();
+    let re = BASE_CRIT_RE.get_or_init(|| {
+        Regex::new(r"(?i)(\d+(?:\.\d+)?)\s*(?:暴[擊击]值|Critical Strike Rating)").unwrap()
+    });
+
+    let base_from_stats = re
+        .captures(&weapon.base_stats)
+        .and_then(|c| c.get(1))
+        .and_then(|m| m.as_str().parse::<f64>().ok())
+        .unwrap_or(500.0);
+
+    let mut local_flat = 0.0;
+    let mut local_pct = 0.0;
+    for affix in &weapon.affixes {
+        if !include_unverified && affix.verification_status != VerificationStatus::Verified {
+            continue;
+        }
+        let sid = affix.stat_id.as_deref().unwrap_or("");
+        let is_local = sid.ends_with("_local")
+            || affix.raw_text.contains("該裝備")
+            || affix.raw_text.contains("该装备");
+        if !is_local {
+            continue;
+        }
+        let v0 = affix.values.first().copied().unwrap_or(0.0);
+        match affix.bucket {
+            DamageBucket::FlatCritRating => local_flat += v0,
+            DamageBucket::CritRating => local_pct += v0,
+            _ => {}
+        }
+    }
+
+    let weapon_crit = ((base_from_stats + local_flat) * (1.0 + local_pct / 100.0)).max(0.0);
+    let detail = if local_flat.abs() > 1e-6 || local_pct.abs() > 1e-6 {
+        format!(
+            "武器暴擊值（底材 {:.0}{:+.0} × (1{:+.1}%)）",
+            base_from_stats, local_flat, local_pct
+        )
+    } else {
+        format!("武器底材暴擊值 {:.0}", base_from_stats)
+    };
+    (weapon_crit, detail)
+}
 
 /// 5 大傷害類型（依火炬編年史官方轉化優先級：物理 → 閃電 → 冰冷 → 火焰 → 腐蝕）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -572,7 +623,7 @@ fn collect_affix(
             });
         }
         DamageBucket::FlatCritRating => {
-            if !scope_matches_skill(sid, skill) {
+            if sid.ends_with("_local") || !scope_matches_skill(sid, skill) {
                 return;
             }
             acc.active_affix_count += 1;
@@ -584,7 +635,7 @@ fn collect_affix(
             });
         }
         DamageBucket::CritRating => {
-            if !scope_matches_skill(sid, skill) {
+            if sid.ends_with("_local") || !scope_matches_skill(sid, skill) {
                 return;
             }
             acc.active_affix_count += 1;
@@ -1211,17 +1262,88 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
     let total_taken_pct = ctx.baseline.taken_damage_pct + agg.taken_pct;
     let taken_factor = (1.0 + total_taken_pct / 100.0).max(0.0);
 
-    // Crit（火炬編年史：最終暴擊值 = 基礎暴擊值 × (1 + 暴擊值%加算) × Π(1 + 額外暴擊值%)；暴擊率 = 最終暴擊值 / 100 %）
-    let base_crit_rating = ctx.main_skill.base_crit_chance_pct * 100.0 + agg.flat_crit_rating;
+    // Crit（火炬編年史：
+    //       法術技能初始暴擊值為 500；攻擊技能基礎暴擊值取主手武器暴擊值（含武器底材與「該裝備攻擊暴擊值」本地詞條）；
+    //       特例【盛氣凌人】（異度稜鏡／神格石板）：附加主手武器暴擊值的 75% 至法術技能基礎暴擊值；
+    //       最終暴擊值 = (基礎暴擊值 + 基礎暴擊值加成) × (1 + 暴擊值%加算) × Π(1 + 額外暴擊值%)；
+    //       最終暴擊率(%) = (基礎暴擊值合計 / 100) × (1 + 暴擊值%加算) × Π(1 + 額外暴擊值%) = 最終暴擊值 / 100，上限 100%）
+    let text_has_towering_presence = |s: &str| {
+        s.contains("盛氣凌人")
+            || s.contains("盛氣臨人")
+            || s.contains("盛气凌人")
+            || s.contains("盛气临人")
+            || s.contains("附加主手武器暴擊值的 75%")
+            || s.contains("附加主手武器爆擊值的 75%")
+    };
+    let has_towering_presence = talent_eval
+        .entries
+        .iter()
+        .any(|(src, txt)| text_has_towering_presence(src) || text_has_towering_presence(txt))
+        || board_eval.active_entries.iter().any(|e| {
+            e.talent_id.as_deref() == Some("core_any_1105")
+                || text_has_towering_presence(&e.display_text)
+        })
+        || ctx
+            .slates
+            .iter()
+            .filter(|s| s.enabled)
+            .any(|s| s.affixes.iter().any(|a| text_has_towering_presence(&a.raw_text)))
+        || text_has_towering_presence(&ctx.custom_mods_text);
+
+    let (skill_base_crit_rating, crit_base_src, crit_base_detail) = if ctx.main_skill.is_spell {
+        if has_towering_presence {
+            if let Some(weapon) = ctx.equipped.get(&GearSlot::WeaponMain) {
+                let (w_crit, _) = compute_weapon_crit_rating(weapon, include_unverified);
+                let tp_bonus = w_crit * 0.75;
+                if tp_bonus > 0.0 {
+                    agg.flat_crit_rating += tp_bonus;
+                    agg.sources.crit.push(BucketSourceItem {
+                        source: "盛氣凌人".to_string(),
+                        detail: format!(
+                            "附加主手武器【{}】暴擊值({:.0}) 的 75% 至法術基礎暴擊值",
+                            weapon.name, w_crit
+                        ),
+                        value_text: format!("{:+.0} 基礎暴擊值", tp_bonus),
+                    });
+                }
+            }
+        }
+        (
+            ctx.main_skill.base_crit_chance_pct * 100.0,
+            "技能基礎".to_string(),
+            "法術初始暴擊值".to_string(),
+        )
+    } else if let Some(weapon) = ctx.equipped.get(&GearSlot::WeaponMain) {
+        let (w_crit, w_detail) = compute_weapon_crit_rating(weapon, include_unverified);
+        (w_crit, format!("主手武器:{}", weapon.name), w_detail)
+    } else {
+        (
+            ctx.main_skill.base_crit_chance_pct * 100.0,
+            "技能基礎".to_string(),
+            "攻擊初始暴擊值（未裝備武器）".to_string(),
+        )
+    };
+    let base_crit_rating = skill_base_crit_rating + agg.flat_crit_rating;
     let total_crit_rating_pct = ctx.baseline.increased_crit_rating_pct + agg.crit_rating_pct;
     let crit_rating_more_factor = product_more(&agg.more_crit_rating_pct);
     let final_crit_rating =
         (base_crit_rating * (1.0 + total_crit_rating_pct / 100.0) * crit_rating_more_factor)
             .max(0.0);
-    let effective_crit_chance = (final_crit_rating / 10000.0).clamp(0.0, 1.0);
+    let effective_crit_chance_pct =
+        ((base_crit_rating / 100.0) * (1.0 + total_crit_rating_pct / 100.0) * crit_rating_more_factor)
+            .clamp(0.0, 100.0);
+    let effective_crit_chance = effective_crit_chance_pct / 100.0;
     let total_crit_dmg_pct = (ctx.baseline.crit_damage_pct + agg.crit_damage_pct).max(100.0);
     let effective_crit_dmg = total_crit_dmg_pct / 100.0;
     let crit_factor = 1.0 + effective_crit_chance * (effective_crit_dmg - 1.0);
+    agg.sources.crit.insert(
+        0,
+        BucketSourceItem {
+            source: crit_base_src,
+            detail: crit_base_detail,
+            value_text: format!("{:.0} 基礎暴擊值", skill_base_crit_rating),
+        },
+    );
 
     // Double Damage（擊中雙倍傷害）
     let double_damage_chance_pct =

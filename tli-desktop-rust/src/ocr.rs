@@ -154,7 +154,7 @@ fn compile_rules() -> Vec<PatternRule> {
             stat_id: "more_crit_rating",
             bucket: DamageBucket::MoreCritRating,
             regex: Regex::new(
-                r"(?i)(?:[額额]外\s*([+-]?\d+(?:\.\d+)?)%\s*(?:[攻进][擊击]|法[術术])?暴[擊击]值|([+-]?\d+(?:\.\d+)?)%\s*additional\s*(?:Attack|Spell)?\s*Critical Strike Rating)"
+                r"(?i)(?:[額额]外\s*([+-]?\d+(?:\.\d+)?)%\s*(?:[攻进][擊击][與与和]法[術术]|[攻进][擊击]|法[術术])?(?:[基]?[礎础])?暴[擊击]值|([+-]?\d+(?:\.\d+)?)%\s*additional\s*(?:Attack\s*(?:and|&)\s*Spell|Attack|Spell)?\s*Critical Strike Rating)"
             ).unwrap(),
         },
         // 9. 額外傷害（More Damage — 疊乘！必須在 IncreasedDamage 之前）
@@ -178,7 +178,7 @@ fn compile_rules() -> Vec<PatternRule> {
             stat_id: "crit_rating",
             bucket: DamageBucket::CritRating,
             regex: Regex::new(
-                r"(?i)(?:([+-]?\d+(?:\.\d+)?)%\s*(?:[攻进][擊击]|法[術术])?暴[擊击]值|([+-]?\d+(?:\.\d+)?)%\s*(?:Attack|Spell)?\s*Critical Strike Rating)"
+                r"(?i)(?:([+-]?\d+(?:\.\d+)?)%\s*(?:[該该][裝装][備备])?(?:[攻进][擊击][與与和]法[術术]|[攻进][擊击]|法[術术])?(?:[基]?[礎础])?暴[擊击]值|(?:[該该][裝装][備备])?(?:[攻进][擊击][與与和]法[術术]|[攻进][擊击]|法[術术])?(?:[基]?[礎础])?暴[擊击]值\s*([+-]?\d+(?:\.\d+)?)%|([+-]?\d+(?:\.\d+)?)%\s*(?:Attack\s*(?:and|&)\s*Spell|Attack|Spell)?\s*Critical Strike Rating)"
             ).unwrap(),
         },
         // 12. 基礎暴擊值（Flat Crit Rating，不帶 %；% 規則已在上方先匹配）
@@ -186,7 +186,7 @@ fn compile_rules() -> Vec<PatternRule> {
             stat_id: "flat_crit_rating",
             bucket: DamageBucket::FlatCritRating,
             regex: Regex::new(
-                r"(?i)(?:([+-]?\d+(?:\.\d+)?)\s*(?:[點点])?(?:[攻进][擊击]|法[術术])?暴[擊击]值|([+-]?\d+(?:\.\d+)?)\s*(?:Attack|Spell)?\s*Critical Strike Rating)"
+                r"(?i)(?:([+-]?\d+(?:\.\d+)?)\s*(?:[點点])?(?:[該该][裝装][備备])?(?:[攻进][擊击][與与和]法[術术]|[攻进][擊击]|法[術术])?(?:投射物技能)?(?:[基]?[礎础])?暴[擊击]值|(?:[該该][裝装][備备])?(?:[攻进][擊击][與与和]法[術术]|[攻进][擊击]|法[術术])?(?:[基]?[礎础])?暴[擊击]值\s*([+-]?\d+(?:\.\d+)?)|([+-]?\d+(?:\.\d+)?)\s*(?:Attack\s*(?:and|&)\s*Spell|Attack|Spell)?\s*(?:base\s*)?Critical Strike Rating)"
             ).unwrap(),
         },
         // 13. 攻擊/施法速度加成（Inc）
@@ -378,9 +378,17 @@ fn refine_stat_id(base_id: &str, bucket: DamageBucket, text: &str) -> String {
         DamageBucket::FlatDamage => classify_damage_stat_id("flat", text),
         DamageBucket::CritRating | DamageBucket::FlatCritRating | DamageBucket::MoreCritRating
         | DamageBucket::CritDamage => {
-            if text.contains("法術") || text.contains("法术") || text.to_ascii_lowercase().contains("spell") {
+            if matches!(bucket, DamageBucket::CritRating | DamageBucket::FlatCritRating)
+                && (text.contains("該裝備") || text.contains("该装备"))
+            {
+                return format!("{}_local", base_id);
+            }
+            let lower = text.to_ascii_lowercase();
+            let has_spell = text.contains("法術") || text.contains("法术") || lower.contains("spell");
+            let has_atk = text.contains("攻擊") || text.contains("攻击") || lower.contains("attack");
+            if has_spell && !has_atk {
                 format!("{}_spell", base_id)
-            } else if text.contains("攻擊") || text.contains("攻击") || text.to_ascii_lowercase().contains("attack") {
+            } else if has_atk && !has_spell {
                 format!("{}_attack", base_id)
             } else {
                 base_id.to_string()
@@ -480,6 +488,22 @@ pub fn parse_affix_line(raw_text: &str, confidence: f32, threshold: f32) -> Pars
     }
 
     for rule in rules() {
+        // 防誤判：召喚物 / 哨衛專用暴擊詞綴不可誤套至角色本體技能
+        if matches!(
+            rule.bucket,
+            DamageBucket::CritRating | DamageBucket::FlatCritRating | DamageBucket::MoreCritRating
+        ) && (text.contains("召喚物")
+            || text.contains("召唤物")
+            || text.contains("哨衛")
+            || text.contains("哨卫"))
+            && !(text.contains("暴擊值") && (text.contains("+") || text.contains("-")) && text.split("召喚物").next().unwrap_or("").contains("暴擊值"))
+        {
+            continue;
+        }
+        // 防誤判：若詞條含 %，不可掉入 FlatCritRating（避免百分比暴擊值誤判為定值）
+        if rule.bucket == DamageBucket::FlatCritRating && text.contains('%') {
+            continue;
+        }
         // 防誤判：若規則是 IncreasedDamage，嚴禁匹配含有「額外 / additional / 受到 / 反射 / 轉化 / 減免」的詞綴
         if rule.bucket == DamageBucket::IncreasedDamage {
             let lower = text.to_ascii_lowercase();

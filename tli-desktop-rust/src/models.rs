@@ -946,7 +946,7 @@ impl Default for SkillSetup {
             base_flat_max: 120.0,
             added_damage_effectiveness: 1.0,
             base_speed: 2.0,
-            base_crit_chance_pct: 10.0,
+            base_crit_chance_pct: 5.0,
             base_crit_damage_pct: 150.0,
             support_more_multipliers_pct: vec![25.0, 20.0, 15.0],
             support_names: default_support_names(),

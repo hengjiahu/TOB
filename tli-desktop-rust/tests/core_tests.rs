@@ -1155,3 +1155,198 @@ fn test_skill_filter_tags_all_non_empty_and_multi_select() {
         .iter()
         .all(|s| s.tags.contains("火焰") && s.tags.contains("投射物")));
 }
+
+#[test]
+fn test_spell_crit_rating_formula_and_affix_parsing() {
+    use tli_assistant::tlidb_skills::FULL_ACTIVE_SKILLS;
+
+    // 1. 所有法術主動技能的初始基礎暴擊值皆為 500（5.0%）
+    for s in FULL_ACTIVE_SKILLS.iter().filter(|s| s.is_spell) {
+        assert!(
+            (s.base_crit_pct - 5.0).abs() < 1e-9,
+            "法術技能 {} 的初始基礎暴擊值應為 500 (5.0%)，實際為 {}",
+            s.name,
+            s.base_crit_pct
+        );
+    }
+
+    // 2. 驗證公式：初始 500 + 100 基礎暴擊值 + 200% 暴擊值
+    //    最終暴擊值 = (500 + 100) * (1 + 2.0) = 1800
+    //    最終暴擊率 = (500 + 100) / 100 * (1 + 2.0) = 6 * 3 = 18%
+    let mut ctx = BuildContext::blank();
+    ctx.main_skill.is_spell = true;
+    ctx.main_skill.base_crit_chance_pct = 5.0; // 初始 500
+    ctx.main_skill.base_flat_min = 100.0;
+    ctx.main_skill.base_flat_max = 100.0;
+
+    ctx.equipped.insert(
+        GearSlot::RingLeft,
+        EquipmentItem {
+            id: "r_crit".into(),
+            name: "暴擊測試戒指".into(),
+            slot: GearSlot::RingLeft,
+            icon_url: String::new(),
+            kind: GearKind::Crafted,
+            is_two_handed: false,
+            base_type: "戒指".into(),
+            corroded: false,
+            req_level: 86,
+            base_stats: String::new(),
+            structured_affixes: Vec::new(),
+            affixes: vec![
+                parse_affix_line("+100 暴擊值", 0.99, 0.7),
+                parse_affix_line("+200% 暴擊值", 0.99, 0.7),
+            ],
+        },
+    );
+
+    let res = calculate_build_dps(&ctx, false);
+    assert!(
+        (res.sheet.effective_crit_rating - 1800.0).abs() < 1e-6,
+        "最終暴擊值應為 1800，實際為 {}",
+        res.sheet.effective_crit_rating
+    );
+    assert!(
+        (res.buckets.effective_crit_chance_pct - 18.0).abs() < 1e-6,
+        "最終暴擊率應為 18.0%，實際為 {}",
+        res.buckets.effective_crit_chance_pct
+    );
+
+    // 3. 加入額外 +50% 暴擊值（More）：(500 + 100) / 100 * (1 + 2.0) * (1 + 0.5) = 27%（最終暴擊值 2700）
+    ctx.equipped
+        .get_mut(&GearSlot::RingLeft)
+        .unwrap()
+        .affixes
+        .push(parse_affix_line("額外 +50% 暴擊值", 0.99, 0.7));
+    let res_more = calculate_build_dps(&ctx, false);
+    assert!(
+        (res_more.sheet.effective_crit_rating - 2700.0).abs() < 1e-6,
+        "加額外 50% 後最終暴擊值應為 2700，實際為 {}",
+        res_more.sheet.effective_crit_rating
+    );
+    assert!(
+        (res_more.buckets.effective_crit_chance_pct - 27.0).abs() < 1e-6,
+        "加額外 50% 後最終暴擊率應為 27.0%，實際為 {}",
+        res_more.buckets.effective_crit_chance_pct
+    );
+
+    // 4. 詞條解析涵蓋各種常見寫法與作用域隔離
+    let flat_basic = parse_affix_line("+100 基礎暴擊值", 0.99, 0.7);
+    assert_eq!(flat_basic.bucket, DamageBucket::FlatCritRating);
+    assert_eq!(flat_basic.values, vec![100.0]);
+
+    let flat_suffix = parse_affix_line("法術暴擊值 +120", 0.99, 0.7);
+    assert_eq!(flat_suffix.bucket, DamageBucket::FlatCritRating);
+    assert_eq!(flat_suffix.stat_id.as_deref(), Some("flat_crit_rating_spell"));
+    assert_eq!(flat_suffix.values, vec![120.0]);
+
+    let inc_both = parse_affix_line("+200% 攻擊與法術暴擊值", 0.99, 0.7);
+    assert_eq!(inc_both.bucket, DamageBucket::CritRating);
+    assert_eq!(inc_both.stat_id.as_deref(), Some("crit_rating"));
+    assert_eq!(inc_both.values, vec![200.0]);
+
+    let inc_suffix = parse_affix_line("法術暴擊值 +150%", 0.99, 0.7);
+    assert_eq!(inc_suffix.bucket, DamageBucket::CritRating);
+    assert_eq!(inc_suffix.stat_id.as_deref(), Some("crit_rating_spell"));
+    assert_eq!(inc_suffix.values, vec![150.0]);
+
+    let minion_crit = parse_affix_line("+15% 召喚物暴擊值", 0.99, 0.7);
+    assert_ne!(
+        minion_crit.bucket,
+        DamageBucket::CritRating,
+        "召喚物暴擊值不可誤計入角色本體暴擊率"
+    );
+
+    // 5. 攻擊技能看主手武器暴擊值（底材 600 + 本地 +30% 該裝備攻擊暴擊值 = 780），
+    //    再加全域 +100 攻擊暴擊值（基礎合計 880）與 +200% 暴擊值 → 880 / 100 * 3 = 26.4%（最終暴擊值 2640）
+    let mut atk_ctx = BuildContext::blank();
+    atk_ctx.main_skill.is_spell = false;
+    atk_ctx.main_skill.base_crit_chance_pct = 5.0;
+    atk_ctx.main_skill.base_flat_min = 100.0;
+    atk_ctx.main_skill.base_flat_max = 100.0;
+
+    let test_weapon = EquipmentItem {
+        id: "w_crit".into(),
+        name: "測試長劍".into(),
+        slot: GearSlot::WeaponMain,
+        icon_url: String::new(),
+        kind: GearKind::Crafted,
+        is_two_handed: false,
+        base_type: "單手劍".into(),
+        corroded: false,
+        req_level: 86,
+        base_stats: "120 - 160 物理傷害\n600 暴擊值\n1.5 攻擊速度".into(),
+        structured_affixes: Vec::new(),
+        affixes: vec![parse_affix_line("+30% 該裝備攻擊暴擊值", 0.99, 0.7)],
+    };
+    atk_ctx.equipped.insert(GearSlot::WeaponMain, test_weapon.clone());
+    atk_ctx.equipped.insert(
+        GearSlot::RingLeft,
+        EquipmentItem {
+            id: "r_atk_crit".into(),
+            name: "攻擊暴擊戒指".into(),
+            slot: GearSlot::RingLeft,
+            icon_url: String::new(),
+            kind: GearKind::Crafted,
+            is_two_handed: false,
+            base_type: "戒指".into(),
+            corroded: false,
+            req_level: 86,
+            base_stats: String::new(),
+            structured_affixes: Vec::new(),
+            affixes: vec![
+                parse_affix_line("+100 攻擊暴擊值", 0.99, 0.7),
+                parse_affix_line("+200% 暴擊值", 0.99, 0.7),
+            ],
+        },
+    );
+
+    let atk_res = calculate_build_dps(&atk_ctx, false);
+    assert!(
+        (atk_res.sheet.effective_crit_rating - 2640.0).abs() < 1e-6,
+        "攻擊技能依主手武器計算最終暴擊值應為 2640，實際為 {}",
+        atk_res.sheet.effective_crit_rating
+    );
+    assert!(
+        (atk_res.buckets.effective_crit_chance_pct - 26.4).abs() < 1e-6,
+        "攻擊技能依主手武器計算最終暴擊率應為 26.4%，實際為 {}",
+        atk_res.buckets.effective_crit_chance_pct
+    );
+
+    // 6. 同一把武器裝在法術技能上時，法術仍從初始 500 暴擊值起算，不吃武器底材與本地暴擊詞條
+    let mut spell_with_weapon = BuildContext::blank();
+    spell_with_weapon.main_skill.is_spell = true;
+    spell_with_weapon.main_skill.base_crit_chance_pct = 5.0;
+    spell_with_weapon.main_skill.base_flat_min = 100.0;
+    spell_with_weapon.main_skill.base_flat_max = 100.0;
+    spell_with_weapon
+        .equipped
+        .insert(GearSlot::WeaponMain, test_weapon);
+    let spell_res = calculate_build_dps(&spell_with_weapon, false);
+    assert!(
+        (spell_res.sheet.effective_crit_rating - 500.0).abs() < 1e-6,
+        "法術技能不應受武器底材與本地暴擊詞條影響，應為 500，實際為 {}",
+        spell_res.sheet.effective_crit_rating
+    );
+    assert!(
+        (spell_res.buckets.effective_crit_chance_pct - 5.0).abs() < 1e-6,
+        "法術技能無額外加成時最終暴擊率應為 5.0%，實際為 {}",
+        spell_res.buckets.effective_crit_chance_pct
+    );
+
+    // 7. 特例【盛氣凌人】：法術技能啟用盛氣凌人時，附加主手武器暴擊值(780) 的 75% (= 585) 至法術基礎暴擊值
+    //    基礎暴擊值合計 = 500 + 585 = 1085；再加 +200% 暴擊值 → 1085 / 100 * 3 = 32.55%（最終暴擊值 3255）
+    spell_with_weapon.custom_mods_text =
+        "【盛氣凌人】附加主手武器暴擊值的 75% 至法術技能基礎暴擊值\n+200% 暴擊值".into();
+    let tp_res = calculate_build_dps(&spell_with_weapon, false);
+    assert!(
+        (tp_res.sheet.effective_crit_rating - 3255.0).abs() < 1e-6,
+        "盛氣凌人應將主手武器暴擊值 75% (585) 附加至法術基礎暴擊值，最終暴擊值應為 3255，實際為 {}",
+        tp_res.sheet.effective_crit_rating
+    );
+    assert!(
+        (tp_res.buckets.effective_crit_chance_pct - 32.55).abs() < 1e-6,
+        "盛氣凌人最終暴擊率應為 32.55%，實際為 {}",
+        tp_res.buckets.effective_crit_chance_pct
+    );
+}
