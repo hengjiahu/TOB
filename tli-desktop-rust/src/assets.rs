@@ -235,13 +235,67 @@ pub const SKILL_PRESETS: &[SkillPreset] = &[
 
 pub const SKILL_FILTER_TAGS: &[&str] = &[
     "全部",
+    // 傷害類型
+    "物理",
     "火焰",
     "冰冷",
     "閃電",
     "腐蝕",
-    "物理",
-    "輔助/位移",
+    // 技能型態
+    "攻擊",
+    "法術",
+    "近戰",
+    "遠程",
+    "召喚",
+    "哨衛",
+    "靈藥",
+    // 機制與功能
+    "投射物",
+    "範圍",
+    "持續",
+    "引導",
+    "直射",
+    "射線",
+    "地面",
+    "激發",
+    "位移",
+    "防護",
+    "戰吼",
+    "詛咒",
+    "恢復",
 ];
+
+pub const PASSIVE_SKILL_FILTER_TAGS: &[&str] = &[
+    "全部",
+    "光環",
+    "貫注",
+    "魔靈",
+    "召喚",
+    "攻擊",
+    "法術",
+    "物理",
+    "火焰",
+    "冰冷",
+    "閃電",
+    "腐蝕",
+    "投射物",
+    "範圍",
+];
+
+/// 以編年史真實 tags 欄位做精準多標籤（AND 交集）比對
+pub fn skill_tags_match_all(tags: &str, selected_filters: &[String]) -> bool {
+    if selected_filters.is_empty() {
+        return true;
+    }
+    let parsed: Vec<&str> = tags
+        .split(|c: char| matches!(c, '、' | ',' | '，' | '/' | ' '))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    selected_filters
+        .iter()
+        .all(|f| f == "全部" || parsed.iter().any(|t| t == f))
+}
 
 /// 依技能名稱推斷元素/標籤（保持 SkillPreset 結構不變，方便外部擴充詞庫）
 pub fn skill_matches_tag(skill_name: &str, tag: &str) -> bool {
@@ -255,7 +309,7 @@ pub fn skill_matches_tag(skill_name: &str, tag: &str) -> bool {
         "腐蝕" => ["暗", "影", "腐", "蝕", "毒", "凋", "枯萎", "攝念"].iter().any(|k| skill_name.contains(k)),
         "物理" => ["斬", "刃", "鎚", "錘", "箭", "炮", "躍", "刺", "擊", "拳", "彈雨", "衝鋒", "魔矢"].iter().any(|k| skill_name.contains(k)),
         "輔助/位移" => ["閃現", "戰吼", "石膚", "位移", "傳送", "沸騰", "衝刺", "五彩"].iter().any(|k| skill_name.contains(k)),
-        _ => true,
+        _ => false,
     }
 }
 

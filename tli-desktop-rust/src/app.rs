@@ -1,7 +1,8 @@
 use crate::assets::{
     default_gear_slot_icon_url, format_memory_base_stat_scaled, memory_base_options,
-    memory_enhance_meta, memory_icon_for_level, skill_matches_tag, traits_for_hero, IconCache,
-    HERO_PRESETS, MEMORY_FIXED_AFFIXES, MEMORY_RANDOM_AFFIXES, SKILL_FILTER_TAGS,
+    memory_enhance_meta, memory_icon_for_level, skill_tags_match_all, traits_for_hero, IconCache,
+    HERO_PRESETS, MEMORY_FIXED_AFFIXES, MEMORY_RANDOM_AFFIXES, PASSIVE_SKILL_FILTER_TAGS,
+    SKILL_FILTER_TAGS,
 };
 use crate::gear_ui::{show_gear_editor_modal, GearEditorState, GearModalAction};
 use crate::calculator::{
@@ -184,7 +185,7 @@ pub struct TliDesktopApp {
     memory_fixed_search: String,
     memory_random_search: String,
     skill_search: String,
-    skill_tag_filter: String,
+    skill_tag_filters: Vec<String>,
     support_search: String,
     support_cat_filter: usize, // 0=全部, 1=一般輔助, 2=觸媒, 3=華貴, 4=崇高
     support_only_matching_target: bool,
@@ -324,7 +325,7 @@ impl TliDesktopApp {
             memory_fixed_search: String::new(),
             memory_random_search: String::new(),
             skill_search: String::new(),
-            skill_tag_filter: "全部".to_string(),
+            skill_tag_filters: Vec::new(),
             support_search: String::new(),
             support_cat_filter: 0,
             support_only_matching_target: true,
@@ -2231,6 +2232,7 @@ impl TliDesktopApp {
         }
         if clicked_center_skill {
             self.skill_search.clear();
+            self.skill_tag_filters.clear();
             self.active_modal = ActiveModal::SkillPicker(self.selected_skill);
         }
         if let Some(sup_idx) = clicked_support {
@@ -4426,17 +4428,58 @@ impl TliDesktopApp {
                             }
                         }
 
-                        if !is_passive {
-                            ui.horizontal_wrapped(|ui| {
-                                for tag in SKILL_FILTER_TAGS {
-                                    ui.selectable_value(
-                                        &mut self.skill_tag_filter,
-                                        (*tag).to_string(),
-                                        *tag,
-                                    );
+                        let q = self.skill_search.trim().to_lowercase();
+                        let filter_tags = if is_passive {
+                            PASSIVE_SKILL_FILTER_TAGS
+                        } else {
+                            SKILL_FILTER_TAGS
+                        };
+                        let (matched_count, total_count) = if is_passive {
+                            let m = FULL_PASSIVE_SKILLS
+                                .iter()
+                                .filter(|p| {
+                                    skill_tags_match_all(p.tags, &self.skill_tag_filters)
+                                        && (q.is_empty()
+                                            || p.name.to_lowercase().contains(&q)
+                                            || p.tags.to_lowercase().contains(&q))
+                                })
+                                .count();
+                            (m, FULL_PASSIVE_SKILLS.len())
+                        } else {
+                            let m = FULL_ACTIVE_SKILLS
+                                .iter()
+                                .filter(|s| {
+                                    skill_tags_match_all(s.tags, &self.skill_tag_filters)
+                                        && (q.is_empty()
+                                            || s.name.to_lowercase().contains(&q)
+                                            || s.tags.to_lowercase().contains(&q))
+                                })
+                                .count();
+                            (m, FULL_ACTIVE_SKILLS.len())
+                        };
+
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(5.0, 4.0);
+                            for tag in filter_tags {
+                                if *tag == "全部" {
+                                    let is_all = self.skill_tag_filters.is_empty();
+                                    if ui.selectable_label(is_all, "全部").clicked() {
+                                        self.skill_tag_filters.clear();
+                                    }
+                                } else {
+                                    let is_selected =
+                                        self.skill_tag_filters.iter().any(|t| t == *tag);
+                                    if ui.selectable_label(is_selected, *tag).clicked() {
+                                        if is_selected {
+                                            self.skill_tag_filters.retain(|t| t != *tag);
+                                        } else {
+                                            self.skill_tag_filters.push((*tag).to_string());
+                                        }
+                                    }
                                 }
-                            });
-                        }
+                            }
+                            ui.weak(format!("({}/{})", matched_count, total_count));
+                        });
 
                         // Auto-computed Lv.XX read-only summary bar (NO manual number inputs!)
                         if matches!(sref, SkillSlotRef::Active(0)) {
@@ -4457,23 +4500,27 @@ impl TliDesktopApp {
                         }
                         ui.add_space(6.0);
 
-                        let q = self.skill_search.trim().to_lowercase();
                         let cur_name = self
                             .get_skill_slot(sref)
                             .map(|s| s.name.clone())
                             .unwrap_or_default();
 
+                        let scroll_max_h = ui
+                            .available_height()
+                            .min((max_modal_h - 210.0).max(200.0))
+                            .max(180.0);
                         egui::ScrollArea::vertical()
                             .id_salt("skill_picker_full_scroll")
-                            .max_height((max_modal_h - 150.0).max(260.0))
+                            .max_height(scroll_max_h)
                             .show(ui, |ui| {
                                 if is_passive {
                                     let filtered: Vec<_> = FULL_PASSIVE_SKILLS
                                         .iter()
                                         .filter(|p| {
-                                            q.is_empty()
-                                                || p.name.to_lowercase().contains(&q)
-                                                || p.tags.to_lowercase().contains(&q)
+                                            skill_tags_match_all(p.tags, &self.skill_tag_filters)
+                                                && (q.is_empty()
+                                                    || p.name.to_lowercase().contains(&q)
+                                                    || p.tags.to_lowercase().contains(&q))
                                         })
                                         .collect();
                                     egui::Grid::new("passive_skill_full_grid")
@@ -4551,9 +4598,7 @@ impl TliDesktopApp {
                                     let filtered: Vec<_> = FULL_ACTIVE_SKILLS
                                         .iter()
                                         .filter(|s| {
-                                            (self.skill_tag_filter == "全部"
-                                                || s.tags.contains(&self.skill_tag_filter)
-                                                || skill_matches_tag(s.name, &self.skill_tag_filter))
+                                            skill_tags_match_all(s.tags, &self.skill_tag_filters)
                                                 && (q.is_empty()
                                                     || s.name.to_lowercase().contains(&q)
                                                     || s.tags.to_lowercase().contains(&q))
