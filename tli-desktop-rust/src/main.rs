@@ -25,6 +25,16 @@ use app::TliDesktopApp;
 use eframe::egui;
 
 fn main() -> eframe::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    let verify_dir = args
+        .iter()
+        .position(|a| a == "--verify-ui")
+        .map(|idx| {
+            args.get(idx + 1)
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| std::path::PathBuf::from("verify_shots"))
+        });
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1480.0, 880.0])
@@ -39,6 +49,12 @@ fn main() -> eframe::Result<()> {
             ")"
         ),
         options,
-        Box::new(|cc| Ok(Box::new(TliDesktopApp::new(cc)))),
+        Box::new(move |cc| {
+            let mut app = TliDesktopApp::new(cc);
+            if let Some(dir) = verify_dir {
+                app.enable_visual_verify(dir);
+            }
+            Ok(Box::new(app))
+        }),
     )
 }

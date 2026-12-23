@@ -211,6 +211,17 @@ pub struct TliDesktopApp {
     llm_config: LlmConfig,
     pub font_scale: f32,
     status_message: String,
+
+    // Automated visual verification runner (--verify-ui <dir>)
+    visual_verify: Option<VisualVerifyState>,
+}
+
+struct VisualVerifyState {
+    out_dir: PathBuf,
+    step: usize,
+    settle_frames: u32,
+    waiting_screenshot: bool,
+    current_filename: String,
 }
 
 impl TliDesktopApp {
@@ -335,6 +346,173 @@ impl TliDesktopApp {
             } else {
                 "就緒：已載入 TLIDB 766 項完整技能（編輯將自動本地暫存）。".to_string()
             },
+            visual_verify: None,
+        }
+    }
+
+    pub fn enable_visual_verify(&mut self, out_dir: PathBuf) {
+        let _ = std::fs::create_dir_all(&out_dir);
+        self.visual_verify = Some(VisualVerifyState {
+            out_dir,
+            step: 0,
+            settle_frames: 0,
+            waiting_screenshot: false,
+            current_filename: String::new(),
+        });
+    }
+
+    fn tick_visual_verify(&mut self, ctx: &egui::Context) {
+        let Some(ref mut vv) = self.visual_verify else {
+            return;
+        };
+
+        // 1. Check if a requested screenshot arrived
+        let captured = ctx.input(|i| {
+            i.events.iter().find_map(|ev| {
+                if let egui::Event::Screenshot { image, .. } = ev {
+                    Some(image.clone())
+                } else {
+                    None
+                }
+            })
+        });
+
+        if let Some(color_img) = captured {
+            let w = color_img.width() as u32;
+            let h = color_img.height() as u32;
+            let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+            for px in &color_img.pixels {
+                rgba.extend_from_slice(&px.to_array());
+            }
+            if let Some(buf) = image::RgbaImage::from_raw(w, h, rgba) {
+                let path = vv.out_dir.join(&vv.current_filename);
+                let _ = buf.save(path);
+            }
+            vv.step += 1;
+            vv.settle_frames = 0;
+            vv.waiting_screenshot = false;
+            ctx.request_repaint();
+            return;
+        }
+
+        if vv.waiting_screenshot {
+            ctx.request_repaint();
+            return;
+        }
+
+        // 2. Setup scene on frame 0 of each step
+        let step = vv.step;
+        let settle = vv.settle_frames;
+        if settle == 0 {
+            match step {
+                0 => {
+                    vv.current_filename = "01_armory.png".to_string();
+                    self.nav_page = NavPage::Armory;
+                    self.active_modal = ActiveModal::None;
+                }
+                1 => {
+                    vv.current_filename = "02_weapon_picker.png".to_string();
+                    self.nav_page = NavPage::Armory;
+                    self.active_modal = ActiveModal::Equipment(GearSlot::WeaponMain);
+                    self.gear_editor.open_for_slot(GearSlot::WeaponMain, None);
+                    self.gear_editor.view = crate::gear_ui::GearEditorView::BasePicker;
+                    self.gear_editor.picker_kind = crate::gear_ui::PickerKindFilter::Crafted;
+                }
+                2 => {
+                    vv.current_filename = "03_belt_picker.png".to_string();
+                    self.nav_page = NavPage::Armory;
+                    self.active_modal = ActiveModal::Equipment(GearSlot::Belt);
+                    self.gear_editor.open_for_slot(GearSlot::Belt, None);
+                    self.gear_editor.view = crate::gear_ui::GearEditorView::BasePicker;
+                    self.gear_editor.picker_kind = crate::gear_ui::PickerKindFilter::All;
+                }
+                3 => {
+                    vv.current_filename = "04_belt_editor.png".to_string();
+                    self.nav_page = NavPage::Armory;
+                    self.active_modal = ActiveModal::Equipment(GearSlot::Belt);
+                    if let Some(base) = crate::tlidb_crafted::craft_bases_for_slot(GearSlot::Belt, false).first() {
+                        self.gear_editor.load_craft_base(GearSlot::Belt, base);
+                    }
+                    if let Some(blend) = crate::tlidb_crafted::TLIDB_BELT_BLENDING.first() {
+                        self.gear_editor.entries.push(crate::models::GearAffixEntry::from_template(
+                            crate::models::GearAffixSection::BeltBlending,
+                            blend.tier,
+                            format!("調香 · {}", blend.recipe),
+                            blend.text,
+                            "",
+                            false,
+                            None,
+                        ));
+                    }
+                    self.gear_editor.entries.push(crate::models::GearAffixEntry::from_template(
+                        crate::models::GearAffixSection::Prefix,
+                        "T0",
+                        "進階詞綴",
+                        "+(60–70)% 最大生命",
+                        "",
+                        false,
+                        None,
+                    ));
+                    self.gear_editor.entries.push(crate::models::GearAffixEntry::from_template(
+                        crate::models::GearAffixSection::Suffix,
+                        "T0",
+                        "初階詞綴",
+                        "+(18–22)% 全元素抗性",
+                        "",
+                        false,
+                        None,
+                    ));
+                }
+                4 => {
+                    vv.current_filename = "05_gloves_vorax_editor.png".to_string();
+                    self.nav_page = NavPage::Armory;
+                    self.active_modal = ActiveModal::Equipment(GearSlot::Gloves);
+                    if let Some(vbase) = crate::tlidb_crafted::vorax_bases_for_slot(GearSlot::Gloves).first() {
+                        self.gear_editor.load_craft_base(GearSlot::Gloves, vbase);
+                    }
+                    self.gear_editor.entries.push(crate::models::GearAffixEntry::from_template(
+                        crate::models::GearAffixSection::Prefix,
+                        "T1",
+                        "進階詞綴",
+                        "攻擊和法術附加 (40–48) - (54–62) 點冰冷傷害",
+                        "",
+                        false,
+                        None,
+                    ));
+                    self.gear_editor.entries.push(crate::models::GearAffixEntry::from_template(
+                        crate::models::GearAffixSection::Suffix,
+                        "T0",
+                        "初階詞綴",
+                        "+(55–65)% 加劇效果",
+                        "",
+                        false,
+                        None,
+                    ));
+                }
+                5 => {
+                    vv.current_filename = "06_slates.png".to_string();
+                    self.active_modal = ActiveModal::None;
+                    self.nav_page = NavPage::Slates;
+                }
+                6 => {
+                    vv.current_filename = "07_pacts.png".to_string();
+                    self.active_modal = ActiveModal::None;
+                    self.nav_page = NavPage::PactAndFate;
+                }
+                _ => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    return;
+                }
+            }
+        }
+
+        if let Some(ref mut vv) = self.visual_verify {
+            vv.settle_frames += 1;
+            if vv.settle_frames >= 10 {
+                vv.waiting_screenshot = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
+            }
+            ctx.request_repaint();
         }
     }
 
@@ -597,7 +775,7 @@ impl TliDesktopApp {
                 }
                 if !self.llm_config.supports_vision() {
                     self.status_message = format!(
-                        "目前模型「{}」不支援圖片 OCR，請至「⚙ 設定」切換支援截圖的模型（如 Gemini 2.5 Flash）。",
+                        "目前模型「{}」不支援圖片 OCR，請至「⚙ 設定」切換支援截圖的模型（如 Gemini 3.8 Flash / GPT-5.6 Luna / Claude Sonnet 5.6）。",
                         self.llm_config.model
                     );
                     return;
@@ -733,11 +911,14 @@ fn format_dps_human(dps: f64) -> String {
 
 impl eframe::App for TliDesktopApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.tick_visual_verify(ctx);
         self.render_ui_frame(ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.save_session_now();
+        if self.visual_verify.is_none() {
+            self.save_session_now();
+        }
     }
 }
 
@@ -915,17 +1096,45 @@ impl TliDesktopApp {
 
                             // Right side: OCR + Import/Export
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let ai_connected = self.llm_config.is_connected();
+                                let ocr_ready = ai_connected && self.llm_config.supports_vision();
+                                let ocr_enabled = ocr_ready && !self.ocr_running;
+                                let ocr_lbl = if self.ocr_running {
+                                    "⏳ OCR 解析中..."
+                                } else if ocr_ready {
+                                    "📋 剪貼簿截圖 OCR"
+                                } else {
+                                    "🔒 剪貼簿截圖 OCR"
+                                };
                                 let ocr_btn = egui::Button::new(
-                                    egui::RichText::new("📋 剪貼簿截圖 OCR")
+                                    egui::RichText::new(ocr_lbl)
                                         .size(13.0)
-                                        .color(TEXT_LIGHT)
+                                        .color(if ocr_enabled { TEXT_LIGHT } else { TEXT_MUTED })
                                         .strong(),
                                 )
-                                .fill(egui::Color32::from_rgb(22, 68, 92))
-                                .stroke(egui::Stroke::new(1.5_f32, ARCANE_CYAN))
+                                .fill(if ocr_enabled {
+                                    egui::Color32::from_rgb(22, 68, 92)
+                                } else {
+                                    egui::Color32::from_rgb(26, 30, 38)
+                                })
+                                .stroke(egui::Stroke::new(
+                                    1.5_f32,
+                                    if ocr_enabled { ARCANE_CYAN } else { STEEL_DARK },
+                                ))
                                 .rounding(egui::Rounding::same(6.0))
                                 .min_size(egui::vec2(142.0, 32.0));
-                                if ui.add(ocr_btn).clicked() {
+                                let ocr_tip = if !ai_connected {
+                                    "截圖 OCR 需先至「⚙ 設定」連接 AI 模型（API Key 或本機 Ollama）才可使用"
+                                } else if !self.llm_config.supports_vision() {
+                                    "目前選用的 AI 模型僅支援文字，請至「⚙ 設定」切換支援圖片的模型才可使用截圖 OCR"
+                                } else {
+                                    "正在背景解析截圖中..."
+                                };
+                                if ui
+                                    .add_enabled(ocr_enabled, ocr_btn)
+                                    .on_disabled_hover_text(ocr_tip)
+                                    .clicked()
+                                {
                                     let res = capture_clipboard_image_base64();
                                     self.run_image_ocr(ctx, GearSlot::WeaponMain, res);
                                 }
@@ -2931,90 +3140,43 @@ impl TliDesktopApp {
         }
     }
 
-    /// 右側「分析」頁籤：雙軌並存（1. 免 Key 一鍵複製提示詞給網頁版 AI；2. BYOK 軟體內直連 AI 診斷）＋ 邊際收益排行
+    /// 右側「分析」頁籤：未連接 AI 時全頁以半透明遮罩鎖定；連接後可使用軟體內直連 AI 診斷、一鍵複製提示詞與邊際收益排行
     fn ui_right_analysis_full(&mut self, ui: &mut egui::Ui, diff: &BuildDiff) {
         let ai_connected = self.llm_config.is_connected();
         let summary = self.build_full_analysis_summary(diff);
+        let start_pos = ui.cursor().min;
 
-        // 1. 免 Key 方案：永遠可用，直接複製完整提示詞貼給 ChatGPT / Gemini / Claude 網頁版
-        egui::Frame::none()
-            .fill(BG_INNER_CARD)
-            .stroke(egui::Stroke::new(1.2_f32, BRONZE_BORDER))
-            .rounding(egui::Rounding::same(6.0))
-            .inner_margin(egui::Margin::same(8.0))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.colored_label(
-                    EMBER_GOLD,
-                    egui::RichText::new("📋 方案 A：免 Key 網頁版 AI 分析").strong(),
-                );
-                ui.add_space(2.0);
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(
-                            "適合已訂閱 ChatGPT Plus / Claude Pro / Gemini 網頁版或不想申請 API Key 的玩家：複製後直接貼進網頁對話框即可。",
-                        )
-                        .small()
-                        .color(TEXT_MUTED),
-                    )
-                    .wrap(),
-                );
-                ui.add_space(6.0);
-                let copy_btn = egui::Button::new(
-                    egui::RichText::new("📋 一鍵複製構築分析提示詞")
-                        .color(TEXT_LIGHT)
-                        .strong(),
-                )
-                .fill(egui::Color32::from_rgb(52, 42, 24))
-                .stroke(egui::Stroke::new(1.2_f32, EMBER_GOLD))
-                .rounding(egui::Rounding::same(5.0));
-                if ui.add(copy_btn).clicked() {
-                    let prompt = build_analysis_prompt(&summary);
-                    match copy_text_to_clipboard(&prompt) {
-                        Ok(()) => {
-                            self.status_message =
-                                "✅ 已複製完整 BD 分析提示詞！請直接貼到 ChatGPT / Gemini / Claude 網頁版。".to_string();
-                        }
-                        Err(err) => {
-                            self.status_message = format!("❌ 複製到剪貼簿失敗：{}", err);
-                        }
-                    }
-                }
-            });
-
-        ui.add_space(8.0);
-
-        // 2. BYOK 軟體內直連 AI 分析卡片
-        egui::Frame::none()
-            .fill(BG_INNER_CARD)
-            .stroke(egui::Stroke::new(
-                1.2_f32,
-                if ai_connected { ARCANE_CYAN } else { STEEL_BORDER },
-            ))
-            .rounding(egui::Rounding::same(6.0))
-            .inner_margin(egui::Margin::same(8.0))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(
-                        if ai_connected { ARCANE_CYAN } else { TEXT_MUTED },
-                        egui::RichText::new("🤖 方案 B：軟體內直連 AI 診斷").strong(),
-                    );
-                    if ai_connected {
+        let inner_resp = ui.add_enabled_ui(ai_connected, |ui| {
+            // 1. 軟體內直連 AI 診斷卡片（含一鍵複製提示詞給網頁版 AI）
+            egui::Frame::none()
+                .fill(BG_INNER_CARD)
+                .stroke(egui::Stroke::new(
+                    1.2_f32,
+                    if ai_connected { ARCANE_CYAN } else { STEEL_DARK },
+                ))
+                .rounding(egui::Rounding::same(6.0))
+                .inner_margin(egui::Margin::same(8.0))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
                         ui.colored_label(
-                            GREEN_UP,
-                            egui::RichText::new(format!(
-                                "({} · {})",
-                                self.llm_config.provider.short_label(),
-                                self.llm_config.model
-                            ))
-                            .small(),
+                            if ai_connected { ARCANE_CYAN } else { TEXT_MUTED },
+                            egui::RichText::new("🤖 AI 構築深度診斷").strong(),
                         );
-                    }
-                });
-                ui.add_space(4.0);
+                        if ai_connected {
+                            ui.colored_label(
+                                GREEN_UP,
+                                egui::RichText::new(format!(
+                                    "({} · {})",
+                                    self.llm_config.provider.short_label(),
+                                    self.llm_config.model
+                                ))
+                                .small(),
+                            );
+                        }
+                    });
+                    ui.add_space(4.0);
 
-                if ai_connected {
                     ui.horizontal_wrapped(|ui| {
                         let btn_label = if self.ai_analysis_running {
                             "⏳ AI 分析中，請稍候..."
@@ -3028,7 +3190,7 @@ impl TliDesktopApp {
                         .stroke(egui::Stroke::new(1.2_f32, ARCANE_CYAN))
                         .rounding(egui::Rounding::same(5.0));
                         if ui
-                            .add_enabled(!self.ai_analysis_running, run_btn)
+                            .add_enabled(!self.ai_analysis_running && ai_connected, run_btn)
                             .clicked()
                         {
                             self.ai_analysis_running = true;
@@ -3045,6 +3207,19 @@ impl TliDesktopApp {
                             });
                         }
 
+                        if ui.small_button("📋 複製分析提示詞").clicked() {
+                            let prompt = build_analysis_prompt(&summary);
+                            match copy_text_to_clipboard(&prompt) {
+                                Ok(()) => {
+                                    self.status_message =
+                                        "✅ 已複製完整 BD 分析提示詞到剪貼簿。".to_string();
+                                }
+                                Err(err) => {
+                                    self.status_message = format!("❌ 複製失敗：{}", err);
+                                }
+                            }
+                        }
+
                         if ui.small_button("⚙ 切換模型").clicked() {
                             self.nav_page = NavPage::Settings;
                         }
@@ -3053,7 +3228,8 @@ impl TliDesktopApp {
                             if ui.small_button("📋 複製結果").clicked() {
                                 match copy_text_to_clipboard(&self.ai_analysis_result) {
                                     Ok(()) => {
-                                        self.status_message = "已複製 AI 分析結果到剪貼簿。".to_string();
+                                        self.status_message =
+                                            "已複製 AI 分析結果到剪貼簿。".to_string();
                                     }
                                     Err(err) => {
                                         self.status_message = format!("複製失敗：{}", err);
@@ -3081,71 +3257,119 @@ impl TliDesktopApp {
                                 );
                             });
                     }
-                } else {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(
-                                "尚未設定 API Key 或本機 Ollama。填入免費 Gemini API Key（或 OpenAI / DeepSeek / OpenRouter / 本機 Ollama）即可在軟體內直接一鍵診斷與截圖 OCR。",
-                            )
-                            .small()
-                            .color(TEXT_MUTED),
-                        )
-                        .wrap(),
-                    );
-                    ui.add_space(6.0);
-                    let go_btn = egui::Button::new(
-                        egui::RichText::new("⚙ 前往設定 AI 模型與 API Key")
-                            .color(TEXT_LIGHT)
-                            .strong(),
-                    )
-                    .fill(egui::Color32::from_rgb(28, 66, 92))
-                    .stroke(egui::Stroke::new(1.2_f32, ARCANE_CYAN))
-                    .rounding(egui::Rounding::same(5.0));
-                    if ui.add(go_btn).clicked() {
-                        self.nav_page = NavPage::Settings;
-                    }
-                }
-            });
-
-        ui.add_space(8.0);
-        ui.colored_label(
-            EMBER_GOLD,
-            egui::RichText::new("📊 邊際收益排行（Top 排序）").strong(),
-        );
-        ui.add_space(4.0);
-
-        let gains = self.cached_gains.clone();
-        let max_pct = gains.first().map(|g| g.delta_pct.max(1.0)).unwrap_or(1.0);
-        for (idx, g) in gains.iter().enumerate() {
-            egui::Frame::none()
-                .fill(BG_INNER_CARD)
-                .stroke(egui::Stroke::new(1.0_f32, STEEL_DARK))
-                .rounding(egui::Rounding::same(6.0))
-                .inner_margin(egui::Margin::same(6.0))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.strong(format!("#{} {}", idx + 1, g.label));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("➕ 加入").clicked() {
-                                if !self.sandbox_bd.custom_mods_text.is_empty() {
-                                    self.sandbox_bd.custom_mods_text.push('\n');
-                                }
-                                self.sandbox_bd.custom_mods_text.push_str(&g.mod_text);
-                                self.status_message = format!("已加入自訂詞條：{}", g.mod_text);
-                            }
-                            ui.colored_label(EMBER_ORANGE, format!("+{:.2}%", g.delta_pct));
-                        });
-                    });
-                    paint_gradient_bar(
-                        ui,
-                        (g.delta_pct / max_pct) as f32,
-                        EMBER_ORANGE,
-                        EMBER_GOLD,
-                        6.0,
-                    );
                 });
+
+            ui.add_space(8.0);
+            ui.colored_label(
+                EMBER_GOLD,
+                egui::RichText::new("📊 邊際收益排行（Top 排序）").strong(),
+            );
             ui.add_space(4.0);
+
+            let gains = self.cached_gains.clone();
+            let max_pct = gains.first().map(|g| g.delta_pct.max(1.0)).unwrap_or(1.0);
+            for (idx, g) in gains.iter().enumerate() {
+                egui::Frame::none()
+                    .fill(BG_INNER_CARD)
+                    .stroke(egui::Stroke::new(1.0_f32, STEEL_DARK))
+                    .rounding(egui::Rounding::same(6.0))
+                    .inner_margin(egui::Margin::same(6.0))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.strong(format!("#{} {}", idx + 1, g.label));
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.small_button("➕ 加入").clicked() {
+                                        if !self.sandbox_bd.custom_mods_text.is_empty() {
+                                            self.sandbox_bd.custom_mods_text.push('\n');
+                                        }
+                                        self.sandbox_bd.custom_mods_text.push_str(&g.mod_text);
+                                        self.status_message =
+                                            format!("已加入自訂詞條：{}", g.mod_text);
+                                    }
+                                    ui.colored_label(EMBER_ORANGE, format!("+{:.2}%", g.delta_pct));
+                                },
+                            );
+                        });
+                        paint_gradient_bar(
+                            ui,
+                            (g.delta_pct / max_pct) as f32,
+                            EMBER_ORANGE,
+                            EMBER_GOLD,
+                            6.0,
+                        );
+                    });
+                ui.add_space(4.0);
+            }
+        });
+
+        // 未連接 AI 時以半透明深色遮罩鎖定整個分析頁
+        if !ai_connected {
+            let mask_rect = egui::Rect::from_min_max(
+                start_pos,
+                egui::pos2(
+                    inner_resp.response.rect.right(),
+                    inner_resp.response.rect.bottom().max(start_pos.y + 300.0),
+                ),
+            );
+            ui.painter().rect_filled(
+                mask_rect,
+                egui::Rounding::same(8.0),
+                egui::Color32::from_rgba_unmultiplied(10, 14, 22, 220),
+            );
+            ui.painter().rect_stroke(
+                mask_rect,
+                egui::Rounding::same(8.0),
+                egui::Stroke::new(1.2_f32, BRONZE_BORDER.gamma_multiply(0.7)),
+            );
+
+            let card_w = (mask_rect.width() - 28.0).clamp(200.0, 320.0);
+            let card_h = (176.0 * self.font_scale).clamp(168.0, 240.0);
+            let card_rect = egui::Rect::from_center_size(
+                egui::pos2(mask_rect.center().x, mask_rect.top() + card_h * 0.5 + 32.0),
+                egui::vec2(card_w, card_h),
+            );
+            let mut overlay_ui = ui.new_child(egui::UiBuilder::new().max_rect(card_rect));
+            egui::Frame::none()
+                .fill(egui::Color32::from_rgb(18, 24, 36))
+                .stroke(egui::Stroke::new(1.5_f32, BRONZE_BORDER))
+                .rounding(egui::Rounding::same(8.0))
+                .inner_margin(egui::Margin::same(12.0))
+                .show(&mut overlay_ui, |ui| {
+                    ui.vertical_centered(|ui| {
+                        ui.colored_label(
+                            EMBER_GOLD,
+                            egui::RichText::new("🔒 分析功能需連接 AI 才能使用")
+                                .size(14.5)
+                                .strong(),
+                        );
+                        ui.add_space(6.0);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(
+                                    "目前尚未連接 AI 模型，分析頁與截圖 OCR 功能均已鎖定。\n請前往「⚙ 設定」填入 API Key（推薦免費 Gemini）或本機 Ollama。",
+                                )
+                                .small()
+                                .color(TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(10.0);
+                        let go_btn = egui::Button::new(
+                            egui::RichText::new("⚙ 前往設定連接 AI")
+                                .color(TEXT_LIGHT)
+                                .strong(),
+                        )
+                        .fill(egui::Color32::from_rgb(28, 66, 92))
+                        .stroke(egui::Stroke::new(1.3_f32, ARCANE_CYAN))
+                        .rounding(egui::Rounding::same(6.0));
+                        if ui.add(go_btn).clicked() {
+                            self.nav_page = NavPage::Settings;
+                        }
+                    });
+                });
         }
     }
 
@@ -4510,6 +4734,8 @@ impl TliDesktopApp {
                         &mut self.icon_cache,
                         is_equipped,
                         vorax_conflict_slot,
+                        self.llm_config.is_connected(),
+                        self.llm_config.supports_vision(),
                         (win_w - 20.0).max(520.0),
                         (win_h - 42.0).max(320.0),
                     );
@@ -4554,6 +4780,10 @@ impl TliDesktopApp {
                         let res = capture_primary_screen_base64()
                             .map(|(b, w, h)| (b, w as usize, h as usize));
                         self.run_image_ocr(ctx, slot, res);
+                    }
+                    GearModalAction::OpenAiSettings => {
+                        self.nav_page = NavPage::Settings;
+                        close = true;
                     }
                 }
             }
@@ -4776,8 +5006,8 @@ impl TliDesktopApp {
                             egui::Label::new(
                                 egui::RichText::new(
                                     "• 網頁月費訂閱（ChatGPT Plus / Claude Pro / Gemini 進階版）與開發者 API Key 是分開計費的，無法直接把月費帳號當 API Key 使用。\n\
+                                     • 【解鎖範圍】「截圖 OCR」與右側「分析」頁皆須先完成 AI 連線才能使用（其中截圖 OCR 需選用標記 🖼 的多模態模型）。\n\
                                      • 【免費直連推薦】選下方「Gemini」，用一般 Google 帳號到 AI Studio 即可免費領取 API Key（免綁卡），或安裝本機「Ollama」完全免費離線跑。\n\
-                                     • 【不想申請 Key？】也可免填任何金鑰，直接到右側「分析」頁點「📋 一鍵複製構築分析提示詞」，貼進你平常用的 ChatGPT / Gemini / Claude 網頁版照樣分析！\n\
                                      • 【隱私安全】你的 API Key 僅儲存在本機電腦，不會上傳到任何第三方伺服器；匯出 BD 檔案時也不會包含金鑰。",
                                 )
                                 .small()

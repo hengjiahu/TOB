@@ -43,8 +43,9 @@
 ## 4. 編譯、產物統一位置、版本顯示與 Git 工作流
 凡是在本專案完成程式碼修改後，必須依序執行以下流程：
 
-1. **先編譯與驗證**：
-   - Rust 桌面版執行 `cargo test` 與 `cargo build --release`（Node 專案執行 `npm test`），確認編譯與所有單元／UI 回歸測試全數通過。
+1. **先編譯、自動化測試與視覺驗證（凡修改介面必做）**：
+   - Rust 桌面版執行 `cargo test`（含 `core_tests` 與 `ui_regression_tests`）與 `cargo build --release`（Node 專案執行 `npm test`），確認編譯與所有自動化測試全數通過。
+   - **強制真實畫面視覺驗證**：凡本次修改有動到任何 UI / 介面程式碼（`app.rs`、`gear_ui.rs`、`slate_ui.rs`、`pact_ui.rs`、`ui_widgets.rs` 等），**必須**先複製最新 `.exe` 後執行 `tli-desktop-rust\dist\tli-assistant.exe --verify-ui <暫存截圖目錄>` 自動擷取各核心畫面與彈窗的真實渲染 PNG（軍械庫、武器／腰帶選擇器、腰帶／手套詞條編輯器、神格石板、契靈天命等），並使用 `read_file` **逐張肉眼檢視真實截圖**確認零跑版、零裁切、零重疊後，才可視為完成並交付給使用者。
 2. **統一編譯產物位置與版本同步**：
    - 依 `.cargo/config.toml`，Cargo 的 `target-dir` 位於 `C:/Users/JC/.gemini/antigravity/scratch/tli-desktop-rust/target`；每次 `cargo build --release` 後，**一律從該 `target/release/tli-assistant.exe` 複製覆寫至 `tli-desktop-rust/dist/tli-assistant.exe`**，**禁止**放在 `tli-desktop-rust/` 根目錄或其他 `dist/` 以外位置；若發現 `dist/` 外殘留舊 `.exe` 應一併清理。
    - 同步更新 `tli-desktop-rust/Cargo.toml` 的 `version` 欄位，並確保視窗標題與右下角狀態列動態顯示版本號（與 Git Tag 一致）。
