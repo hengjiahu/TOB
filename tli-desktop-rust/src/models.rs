@@ -16,11 +16,44 @@ pub enum DamageBucket {
     MoreDamage,
     DamageTaken,
     CritRating,
+    FlatCritRating,
+    MoreCritRating,
     CritDamage,
     AttackCastSpeed,
     MoreSpeed,
     Penetration,
     DoubleDamageChance,
+    DamageConversion,
+    GainAsExtra,
+    AttributeFlat,
+    AttributePct,
+    LifeFlat,
+    LifeInc,
+    LifeMore,
+    ManaFlat,
+    ManaInc,
+    ManaMore,
+    EnergyShieldFlat,
+    EnergyShieldInc,
+    EnergyShieldMore,
+    ArmorFlat,
+    ArmorInc,
+    ArmorMore,
+    EvasionFlat,
+    EvasionInc,
+    EvasionMore,
+    Resistance,
+    MaxResistance,
+    BlockChance,
+    DamageMitigation,
+    SkillAreaPct,
+    ProjectileCount,
+    MoveSpeedPct,
+    MoreMoveSpeedPct,
+    ReapRecoveryPct,
+    AuraEffectPct,
+    SealedManaCompPct,
+    #[serde(other)]
     Unclassified,
 }
 
@@ -28,15 +61,47 @@ impl DamageBucket {
     pub fn label_zh(&self) -> &'static str {
         match self {
             DamageBucket::FlatDamage => "附加點傷",
-            DamageBucket::IncreasedDamage => "傷害加成 (Inc)",
-            DamageBucket::MoreDamage => "額外傷害 (More)",
+            DamageBucket::IncreasedDamage => "傷害加成 (Inc 加算)",
+            DamageBucket::MoreDamage => "額外傷害 (More 疊乘)",
             DamageBucket::DamageTaken => "敵人承受傷害 (Taken)",
-            DamageBucket::CritRating => "暴擊值",
+            DamageBucket::CritRating => "暴擊值加成 (Inc)",
+            DamageBucket::FlatCritRating => "基礎暴擊值",
+            DamageBucket::MoreCritRating => "額外暴擊值 (More)",
             DamageBucket::CritDamage => "暴擊傷害",
-            DamageBucket::AttackCastSpeed => "攻/施速 (Inc)",
+            DamageBucket::AttackCastSpeed => "攻/施速加成 (Inc)",
             DamageBucket::MoreSpeed => "額外攻/施速 (More)",
-            DamageBucket::Penetration => "抗性穿透",
+            DamageBucket::Penetration => "抗性/護甲穿透",
             DamageBucket::DoubleDamageChance => "雙倍傷害機率",
+            DamageBucket::DamageConversion => "傷害轉化",
+            DamageBucket::GainAsExtra => "額外獲得屬性傷害",
+            DamageBucket::AttributeFlat => "基礎屬性 (力/敏/智)",
+            DamageBucket::AttributePct => "屬性百分比加成",
+            DamageBucket::LifeFlat => "最大生命",
+            DamageBucket::LifeInc => "最大生命加成 (Inc)",
+            DamageBucket::LifeMore => "額外最大生命 (More)",
+            DamageBucket::ManaFlat => "最大魔力",
+            DamageBucket::ManaInc => "最大魔力加成 (Inc)",
+            DamageBucket::ManaMore => "額外最大魔力 (More)",
+            DamageBucket::EnergyShieldFlat => "最大護盾",
+            DamageBucket::EnergyShieldInc => "最大護盾加成 (Inc)",
+            DamageBucket::EnergyShieldMore => "額外最大護盾 (More)",
+            DamageBucket::ArmorFlat => "護甲值",
+            DamageBucket::ArmorInc => "護甲值加成 (Inc)",
+            DamageBucket::ArmorMore => "額外護甲值 (More)",
+            DamageBucket::EvasionFlat => "閃避值",
+            DamageBucket::EvasionInc => "閃避值加成 (Inc)",
+            DamageBucket::EvasionMore => "額外閃避值 (More)",
+            DamageBucket::Resistance => "元素/腐蝕抗性",
+            DamageBucket::MaxResistance => "抗性上限",
+            DamageBucket::BlockChance => "格擋率",
+            DamageBucket::DamageMitigation => "傷害減免",
+            DamageBucket::SkillAreaPct => "技能範圍",
+            DamageBucket::ProjectileCount => "投射物數量",
+            DamageBucket::MoveSpeedPct => "移動速度 (Inc)",
+            DamageBucket::MoreMoveSpeedPct => "額外移動速度 (More)",
+            DamageBucket::ReapRecoveryPct => "收割冷卻回復",
+            DamageBucket::AuraEffectPct => "光環效果",
+            DamageBucket::SealedManaCompPct => "魔力封印補償",
             DamageBucket::Unclassified => "未分類",
         }
     }
@@ -198,6 +263,9 @@ pub struct HeroConfig {
     pub icon_url: String,
     pub trait_raw_text: String,
     pub memories: Vec<HeroMemorySlot>,
+    /// 由復甦詞綴（「基礎特性新增槽位」或「人造月亮」）解鎖的 Lv.1 額外追憶槽位
+    #[serde(default)]
+    pub lv1_extra_memory: Option<HeroMemorySlot>,
     /// Lv.45 / Lv.60 / Lv.75 各階選中的英雄特性天賦節點索引（需對應追憶已裝備才會生效）
     #[serde(default = "default_selected_trait_nodes")]
     pub selected_trait_nodes: [Option<usize>; 3],
@@ -237,6 +305,37 @@ impl HeroConfig {
             }
             _ => false,
         }
+    }
+
+    /// 檢查其他普通追憶槽是否已選擇復甦詞綴（遊戲規則：角色最多安裝 1 枚已復甦的英雄追憶）
+    pub fn revival_conflict_slot(&self, editing_idx: usize) -> Option<usize> {
+        self.memories
+            .iter()
+            .enumerate()
+            .take(3)
+            .find(|(i, m)| *i != editing_idx && m.revival_idx > 0)
+            .map(|(i, _)| i)
+    }
+
+    /// 取得目前生效中的復甦追憶槽位與其復甦詞綴（最多 1 條）
+    pub fn active_revival_slot(
+        &self,
+    ) -> Option<(usize, &'static crate::tlidb_revival::MemoryRevivalAffix)> {
+        for (idx, mem) in self.memories.iter().enumerate().take(3) {
+            if self.is_trait_tier_unlocked(idx) && mem.revival_idx > 0 {
+                let affix = crate::tlidb_revival::get_revival_affix(mem.revival_idx);
+                if !affix.title.is_empty() && affix.id != "none" {
+                    return Some((idx, affix));
+                }
+            }
+        }
+        None
+    }
+
+    /// 若目前生效的復甦詞綴解鎖了 Lv.1 基礎特性額外追憶槽位，回傳槽位規則
+    pub fn lv1_extra_slot_grant(&self) -> Option<crate::tlidb_revival::ExtraSlotGrant> {
+        self.active_revival_slot()
+            .and_then(|(_, affix)| affix.extra_slot)
     }
 }
 
@@ -293,6 +392,7 @@ impl Default for HeroConfig {
                     random_affixes: [(0, 0.0), (0, 0.0)],
                 },
             ],
+            lv1_extra_memory: None,
             selected_trait_nodes: default_selected_trait_nodes(),
         }
     }
@@ -624,11 +724,25 @@ pub struct DefenseBaseline {
     pub max_life: f64,
     pub max_energy_shield: f64,
     pub armor: f64,
+    #[serde(default)]
+    pub evasion: f64,
+    #[serde(default = "default_base_mana")]
+    pub max_mana: f64,
+    #[serde(default)]
+    pub strength: f64,
+    #[serde(default)]
+    pub dexterity: f64,
+    #[serde(default)]
+    pub intelligence: f64,
     pub fire_res_pct: f64,
     pub cold_res_pct: f64,
     pub lightning_res_pct: f64,
     pub erosion_res_pct: f64,
     pub global_dr_pct: f64,
+}
+
+fn default_base_mana() -> f64 {
+    490.0
 }
 
 impl Default for DefenseBaseline {
@@ -637,6 +751,11 @@ impl Default for DefenseBaseline {
             max_life: 3500.0,
             max_energy_shield: 1500.0,
             armor: 12000.0,
+            evasion: 0.0,
+            max_mana: default_base_mana(),
+            strength: 0.0,
+            dexterity: 0.0,
+            intelligence: 0.0,
             fire_res_pct: 75.0,
             cold_res_pct: 75.0,
             lightning_res_pct: 75.0,

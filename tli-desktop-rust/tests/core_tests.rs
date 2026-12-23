@@ -442,3 +442,228 @@ fn test_91tob_pact_board_limits_override_undetermined_dual_and_dps() {
         base_dps
     );
 }
+
+#[test]
+fn test_pact_constellation_geometry_zero_overlap_all_51_nodes() {
+    use eframe::egui;
+    use tli_assistant::pact_ui::compute_sector_geometry;
+    use tli_assistant::pacts::UndeterminedChildKind;
+
+    // Worst case: all 3 sectors expanded with 5 MEDIUM child slots (largest node radii!)
+    let worst_children = [UndeterminedChildKind::Medium; 5];
+    for &radius_max in &[180.0_f32, 240.0, 320.0] {
+        let center = egui::pos2(400.0, 400.0);
+        let mut all_nodes: Vec<(String, egui::Pos2, f32)> = Vec::new();
+        for s in 0..3 {
+            let g = compute_sector_geometry(center, radius_max, s, &worst_children);
+            all_nodes.push((format!("s{}_avatar", s), g.avatar.0, g.avatar.1));
+            all_nodes.push((format!("s{}_core", s), g.core.0, g.core.1));
+            all_nodes.push((format!("s{}_undet_root", s), g.undet_root.0, g.undet_root.1));
+            for (r, &(pt, rad)) in g.rings.iter().enumerate() {
+                all_nodes.push((format!("s{}_ring{}", s, r), pt, rad));
+            }
+            for (c, &(pt, rad)) in g.undet_children.iter().enumerate() {
+                all_nodes.push((format!("s{}_child{}", s, c), pt, rad));
+            }
+        }
+        assert_eq!(all_nodes.len(), 51);
+        for i in 0..all_nodes.len() {
+            for j in (i + 1)..all_nodes.len() {
+                let (ref n1, p1, r1) = all_nodes[i];
+                let (ref n2, p2, r2) = all_nodes[j];
+                let dist = p1.distance(p2);
+                let min_allowed = r1 + r2 + 2.0;
+                assert!(
+                    dist >= min_allowed,
+                    "Node overlap at R={}: {} and {} have dist={:.1} < {:.1}",
+                    radius_max,
+                    n1,
+                    n2,
+                    dist,
+                    min_allowed
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn test_mothfire_and_prairiefire_copied_display_and_exact_dps() {
+    use tli_assistant::slates::{evaluate_slate_board, CopyDirection, SlateBoard, SlateKind};
+
+    let mut base_ctx = BuildContext::default();
+    base_ctx.main_skill.verification_status = VerificationStatus::Verified;
+    let base_dps = calculate_build_dps(&base_ctx, false).estimated_dps;
+
+    // 1. Place a SixGodSquare at (2, 2) with custom "+20% More Damage" (non-unique)
+    let mut board = SlateBoard::default();
+    let sq_uid = board.try_add_slate(SlateKind::SixGodSquare).unwrap();
+    assert!(board.try_move_to(sq_uid, 2, 2));
+    board.get_mut(sq_uid).unwrap().custom_raw_text = "額外 +20% 傷害".to_string();
+
+    let mut ctx1 = base_ctx.clone();
+    ctx1.slate_board = board.clone();
+    let single_dps = calculate_build_dps(&ctx1, false).estimated_dps;
+    assert!(
+        ((single_dps / base_dps) - 1.20).abs() < 0.005,
+        "single slate expected 1.20x, got {}",
+        single_dps / base_dps
+    );
+
+    // 2. Place MothFire at (1, 2) pointing Right -> copies SixGodSquare's last non-core affix
+    let moth_uid = board.try_add_slate(SlateKind::MothFire).unwrap();
+    assert!(board.try_move_to(moth_uid, 1, 2));
+    board.get_mut(moth_uid).unwrap().copy_dir = CopyDirection::Right;
+
+    let eval_moth = evaluate_slate_board(&board);
+    let moth_copied = eval_moth.copied_entries_for(moth_uid);
+    assert_eq!(moth_copied.len(), 1);
+    assert!(moth_copied[0].active);
+    assert!(moth_copied[0].copied_from_label.is_some());
+    assert!(moth_copied[0].parsed_dps_summary().is_some());
+    assert_eq!(eval_moth.active_copied_count_for(moth_uid), 1);
+
+    let mut ctx2 = base_ctx.clone();
+    ctx2.slate_board = board.clone();
+    let moth_dps = calculate_build_dps(&ctx2, false).estimated_dps;
+    // 1.20 * 1.20 = 1.44x!
+    assert!(
+        ((moth_dps / base_dps) - 1.44).abs() < 0.005,
+        "MothFire copy expected 1.44x, got {}",
+        moth_dps / base_dps
+    );
+
+    // 3. Place PrairieFire at (2, 1) adjacent to SixGodSquare(2,2) and FallingStarlight at (2, 0)
+    let star_uid = board.try_add_slate(SlateKind::FallingStarlight).unwrap();
+    assert!(board.try_move_to(star_uid, 2, 0));
+    board.get_mut(star_uid).unwrap().custom_raw_text = "額外 +10% 傷害".to_string();
+
+    let prairie_uid = board.try_add_slate(SlateKind::PrairieFire).unwrap();
+    assert!(board.try_move_to(prairie_uid, 2, 1));
+
+    let eval_prairie = evaluate_slate_board(&board);
+    let prairie_copied = eval_prairie.copied_entries_for(prairie_uid);
+    assert_eq!(prairie_copied.len(), 2);
+    assert!(prairie_copied.iter().all(|e| e.active && e.parsed_dps_summary().is_some()));
+
+    let mut ctx3 = base_ctx.clone();
+    ctx3.slate_board = board.clone();
+    let prairie_dps = calculate_build_dps(&ctx3, false).estimated_dps;
+    // Original sq (1.20) * MothFire copy sq (1.20) * Original corner (1.10) * PrairieFire copies sq (1.20) & corner (1.10)
+    let expected_ratio = 1.20_f64.powi(3) * 1.10_f64.powi(2);
+    assert!(
+        ((prairie_dps / base_dps) - expected_ratio).abs() < 0.01,
+        "PrairieFire copy expected {:.4}x, got {:.4}x",
+        expected_ratio,
+        prairie_dps / base_dps
+    );
+
+    // 4. Unique-limit ("限1") affix copied by MothFire must show on MothFire as inactive and NOT double-count DPS
+    let mut u_board = SlateBoard::default();
+    let u_sq = u_board.try_add_slate(SlateKind::SixGodSquare).unwrap();
+    assert!(u_board.try_move_to(u_sq, 2, 2));
+    u_board.get_mut(u_sq).unwrap().custom_raw_text = "額外 +25% 傷害 （神格生效上限：1）".to_string();
+    let u_moth = u_board.try_add_slate(SlateKind::MothFire).unwrap();
+    assert!(u_board.try_move_to(u_moth, 1, 2));
+    u_board.get_mut(u_moth).unwrap().copy_dir = CopyDirection::Right;
+
+    let u_eval = evaluate_slate_board(&u_board);
+    let u_moth_copied = u_eval.copied_entries_for(u_moth);
+    assert_eq!(u_moth_copied.len(), 1);
+    assert!(!u_moth_copied[0].active);
+    assert!(u_moth_copied[0].inactive_reason.is_some());
+    assert_eq!(u_eval.active_copied_count_for(u_moth), 0);
+
+    let mut u_ctx = base_ctx.clone();
+    u_ctx.slate_board = u_board;
+    let u_dps = calculate_build_dps(&u_ctx, false).estimated_dps;
+    assert!(
+        ((u_dps / base_dps) - 1.25).abs() < 0.005,
+        "Unique-limit copied affix expected 1.25x, got {}",
+        u_dps / base_dps
+    );
+}
+
+#[test]
+fn test_tlidb_inc_vs_more_attributes_conversion_and_armor_sheet() {
+    // 1. Strict Inc (加算) vs More (額外疊乘) & Guardrails
+    let inc1 = parse_affix_line("+100% 傷害", 0.95, 0.85);
+    let more1 = parse_affix_line("額外 +50% 投射物傷害", 0.95, 0.85);
+    let more_neg = parse_affix_line("額外 -20% 傷害", 0.95, 0.85);
+    let dr_mod = parse_affix_line("20% 全域傷害減免", 0.95, 0.85);
+    let conv_mod = parse_affix_line("50% 物理傷害轉化為火焰傷害", 0.95, 0.85);
+    assert_eq!(inc1.bucket, DamageBucket::IncreasedDamage);
+    assert_eq!(more1.bucket, DamageBucket::MoreDamage);
+    assert_eq!(more_neg.bucket, DamageBucket::MoreDamage);
+    assert_eq!(more_neg.values, vec![-20.0]);
+    assert_eq!(dr_mod.bucket, DamageBucket::DamageMitigation);
+    assert_eq!(conv_mod.bucket, DamageBucket::DamageConversion);
+
+    // Build with 0% baseline Inc, 裂變火球 (主屬性: 智慧, 標籤: 法術, 投射物, 火焰, 範圍, 直射, 智慧)
+    let mut ctx = BuildContext::default();
+    ctx.main_skill.verification_status = VerificationStatus::Verified;
+    ctx.baseline.increased_damage_pct = 0.0;
+    ctx.baseline.more_multipliers_pct.clear();
+    ctx.main_skill.support_more_multipliers_pct.clear();
+    ctx.passive_skills.clear();
+
+    let base = calculate_build_dps(&ctx, false);
+
+    // Additive Inc: +100% + +100% = +200% => 3.0x
+    let mut inc_ctx = ctx.clone();
+    inc_ctx.custom_mods_text = "+100% 傷害\n+100% 火焰傷害".to_string();
+    let inc_res = calculate_build_dps(&inc_ctx, false);
+    assert!(((inc_res.estimated_dps / base.estimated_dps) - 3.0).abs() < 0.01);
+
+    // Multiplicative More: 額外 +50% × 額外 +50% = 1.5 * 1.5 = 2.25x (NOT 2.0x!)
+    let mut more_ctx = ctx.clone();
+    more_ctx.custom_mods_text = "額外 +50% 投射物傷害\n額外 +50% 火焰傷害".to_string();
+    let more_res = calculate_build_dps(&more_ctx, false);
+    assert!(((more_res.estimated_dps / base.estimated_dps) - 2.25).abs() < 0.01);
+
+    // 2. Tag filtering: 裂變火球 is Spell, so "+100% 攻擊傷害" must NOT apply!
+    let mut wrong_tag_ctx = ctx.clone();
+    wrong_tag_ctx.custom_mods_text = "+100% 攻擊傷害".to_string();
+    let wrong_tag_res = calculate_build_dps(&wrong_tag_ctx, false);
+    assert!((wrong_tag_res.estimated_dps - base.estimated_dps).abs() < 0.01);
+
+    // 3. TLIDB Official Attributes:
+    //    裂變火球 main stat = 智慧 -> +100 智慧 = 額外 +50% 傷害 (1.50x), +50 魔力, +5% 護盾加成
+    let mut int_ctx = ctx.clone();
+    int_ctx.custom_mods_text = "+100 智慧\n+100 力量\n+100 敏捷".to_string();
+    let int_res = calculate_build_dps(&int_ctx, false);
+    assert!(
+        ((int_res.estimated_dps / base.estimated_dps) - 1.50).abs() < 0.01,
+        "100 智慧 on 裂變火球 should give 1.50x More, got {:.4}x",
+        int_res.estimated_dps / base.estimated_dps
+    );
+    assert_eq!(int_res.sheet.strength, 100.0);
+    assert_eq!(int_res.sheet.dexterity, 100.0);
+    assert_eq!(int_res.sheet.intelligence, 100.0);
+    assert!((int_res.sheet.life_from_str - 20.0).abs() < 0.1);
+    assert!((int_res.sheet.mana_from_int - 50.0).abs() < 0.1);
+    assert!((int_res.sheet.es_inc_from_int - 5.0).abs() < 0.01);
+    assert!((int_res.sheet.evasion_inc_from_dex - 2.0).abs() < 0.01);
+
+    // Dual main-stat skill 專注斬 (力量, 敏捷): +100 力量 + +100 敏捷 => sum 200 * 0.5% = +100% (2.0x, NOT 2.25x!)
+    let mut dual_ctx = ctx.clone();
+    dual_ctx.main_skill.name = "專注斬".to_string();
+    dual_ctx.main_skill.is_spell = false;
+    let dual_base = calculate_build_dps(&dual_ctx, false);
+    dual_ctx.custom_mods_text = "+100 力量\n+100 敏捷".to_string();
+    let dual_res = calculate_build_dps(&dual_ctx, false);
+    assert!(
+        ((dual_res.estimated_dps / dual_base.estimated_dps) - 2.0).abs() < 0.01,
+        "Dual main-stat 100 Str + 100 Dex should sum first to 2.0x, got {:.4}x",
+        dual_res.estimated_dps / dual_base.estimated_dps
+    );
+
+    // 4. TLIDB Official Armor Formula: 30000 / (0.9 * 30000 + 30000) = 52.6%, non-phys = 31.6%
+    let mut armor_ctx = ctx.clone();
+    armor_ctx.defense.armor = 30000.0;
+    armor_ctx.defense.erosion_res_pct = 60.0;
+    let armor_res = calculate_build_dps(&armor_ctx, false);
+    assert!((armor_res.sheet.armor_phys_mit_pct - 52.6).abs() < 0.2);
+    assert!((armor_res.sheet.armor_non_phys_mit_pct - 31.6).abs() < 0.2);
+    assert!((armor_res.sheet.ailment_avoid_pct - 60.0).abs() < 0.1);
+}

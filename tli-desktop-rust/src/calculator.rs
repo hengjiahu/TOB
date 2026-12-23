@@ -2,8 +2,117 @@ use crate::models::{BuildContext, DamageBucket, GearKind, GearSlot, ParsedAffix,
 use crate::ocr::parse_affix_block;
 use crate::pacts::evaluate_pact_board;
 use crate::slates::evaluate_slate_board;
+use crate::tlidb_skills::FULL_ACTIVE_SKILLS;
 use crate::tlidb_traits::find_hero_trait_spec;
 use serde::{Deserialize, Serialize};
+
+/// 5 大傷害類型（依火炬編年史官方轉化優先級：物理 → 閃電 → 冰冷 → 火焰 → 腐蝕）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ElemIdx {
+    Phys = 0,
+    Lightning = 1,
+    Cold = 2,
+    Fire = 3,
+    Erosion = 4,
+}
+
+impl ElemIdx {
+    const ALL: [ElemIdx; 5] = [
+        ElemIdx::Phys,
+        ElemIdx::Lightning,
+        ElemIdx::Cold,
+        ElemIdx::Fire,
+        ElemIdx::Erosion,
+    ];
+
+    fn from_tag(tag: &str) -> Option<Self> {
+        match tag {
+            "phys" => Some(Self::Phys),
+            "lightning" => Some(Self::Lightning),
+            "cold" => Some(Self::Cold),
+            "fire" => Some(Self::Fire),
+            "erosion" => Some(Self::Erosion),
+            _ => None,
+        }
+    }
+
+    fn bit(self) -> u8 {
+        1u8 << (self as u8)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct SkillProfile {
+    is_spell: bool,
+    has_melee: bool,
+    has_ranged: bool,
+    has_proj: bool,
+    has_area: bool,
+    has_dot: bool,
+    has_minion: bool,
+    has_str: bool,
+    has_dex: bool,
+    has_int: bool,
+    primary_elem: ElemIdx,
+    known_in_tlidb: bool,
+    tags_display: String,
+}
+
+fn resolve_skill_profile(ctx: &BuildContext) -> SkillProfile {
+    if let Some(entry) = FULL_ACTIVE_SKILLS.iter().find(|s| s.name == ctx.main_skill.name) {
+        let t = entry.tags;
+        let primary_elem = if t.contains("火焰") {
+            ElemIdx::Fire
+        } else if t.contains("冰冷") {
+            ElemIdx::Cold
+        } else if t.contains("閃電") {
+            ElemIdx::Lightning
+        } else if t.contains("腐蝕") {
+            ElemIdx::Erosion
+        } else {
+            ElemIdx::Phys
+        };
+        SkillProfile {
+            is_spell: entry.is_spell,
+            has_melee: t.contains("近戰"),
+            has_ranged: t.contains("遠程"),
+            has_proj: t.contains("投射物"),
+            has_area: t.contains("範圍"),
+            has_dot: t.contains("持續"),
+            has_minion: t.contains("召喚"),
+            has_str: t.contains("力量"),
+            has_dex: t.contains("敏捷"),
+            has_int: t.contains("智慧"),
+            primary_elem,
+            known_in_tlidb: true,
+            tags_display: t.to_string(),
+        }
+    } else {
+        SkillProfile {
+            is_spell: ctx.main_skill.is_spell,
+            has_melee: !ctx.main_skill.is_spell,
+            has_ranged: false,
+            has_proj: true,
+            has_area: true,
+            has_dot: false,
+            has_minion: false,
+            has_str: !ctx.main_skill.is_spell,
+            has_dex: false,
+            has_int: ctx.main_skill.is_spell,
+            primary_elem: if ctx.main_skill.is_spell {
+                ElemIdx::Fire
+            } else {
+                ElemIdx::Phys
+            },
+            known_in_tlidb: false,
+            tags_display: if ctx.main_skill.is_spell {
+                "法術, 自訂".to_string()
+            } else {
+                "攻擊, 自訂".to_string()
+            },
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BucketBreakdown {
@@ -39,6 +148,103 @@ pub struct SurvivalBreakdown {
     pub ehp_erosion: f64,
 }
 
+/// 91TOB 完整 10 大分區屬性面板數值快照
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct CharacterSheet {
+    // 1. 總覽 / 技能標籤
+    pub skill_tags: String,
+    pub is_spell: bool,
+    pub main_attr_label: String,
+    pub main_attr_more_pct: f64,
+
+    // 2. 基礎
+    pub strength: f64,
+    pub dexterity: f64,
+    pub intelligence: f64,
+    pub max_life: f64,
+    pub life_inc_pct: f64,
+    pub life_more_pct: f64,
+    pub life_from_str: f64,
+    pub max_mana: f64,
+    pub mana_inc_pct: f64,
+    pub mana_more_pct: f64,
+    pub mana_from_int: f64,
+    pub sealed_mana_comp_pct: f64,
+    pub aura_effect_pct: f64,
+    pub max_energy_shield: f64,
+    pub es_inc_pct: f64,
+    pub es_more_pct: f64,
+    pub es_inc_from_int: f64,
+    pub energy_used: u32,
+    pub energy_max: u32,
+
+    // 3. 抗性（有效 / 未封頂 / 上限）
+    pub fire_res_pct: f64,
+    pub cold_res_pct: f64,
+    pub lightning_res_pct: f64,
+    pub erosion_res_pct: f64,
+    pub fire_res_cap: f64,
+    pub cold_res_cap: f64,
+    pub lightning_res_cap: f64,
+    pub erosion_res_cap: f64,
+
+    // 4. 傷害細項
+    pub main_hand_speed: f64,
+    pub off_hand_speed: f64,
+    pub effective_crit_rating: f64,
+    pub added_phys: (f64, f64),
+    pub added_fire: (f64, f64),
+    pub added_cold: (f64, f64),
+    pub added_lightning: (f64, f64),
+    pub added_erosion: (f64, f64),
+    pub pen_fire_pct: f64,
+    pub pen_cold_pct: f64,
+    pub pen_lightning_pct: f64,
+    pub pen_erosion_pct: f64,
+    pub pen_armor_pct: f64,
+    pub skill_area_pct: f64,
+    pub projectile_count: i32,
+    pub reap_recovery_pct: f64,
+
+    // 5. 生存
+    pub armor: f64,
+    pub armor_inc_pct: f64,
+    pub armor_more_pct: f64,
+    pub armor_phys_mit_pct: f64,
+    pub armor_non_phys_mit_pct: f64,
+    pub evasion: f64,
+    pub evasion_inc_pct: f64,
+    pub evasion_more_pct: f64,
+    pub evasion_inc_from_dex: f64,
+    pub attack_dodge_pct: f64,
+    pub spell_dodge_pct: f64,
+    pub block_cap_pct: f64,
+    pub attack_block_pct: f64,
+    pub spell_block_pct: f64,
+    pub hit_dr_pct: f64,
+    pub global_dr_pct: f64,
+    pub phys_dr_pct: f64,
+    pub elem_dr_pct: f64,
+    pub ailment_avoid_pct: f64,
+    pub dot_dr_pct: f64,
+
+    // 7 & 8. 最大承受傷害（Max Hit）
+    pub max_hit_phys: f64,
+    pub max_hit_fire: f64,
+    pub max_hit_cold: f64,
+    pub max_hit_lightning: f64,
+    pub max_hit_erosion: f64,
+
+    // 9. 其他
+    pub move_speed_inc_pct: f64,
+    pub move_speed_more_pct: f64,
+    pub move_speed_total_pct: f64,
+    pub move_speed_mps: f64,
+
+    // 10. 敵人 Debuff
+    pub enemy_debuffs: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct BucketSourceItem {
     pub source: String,
@@ -64,6 +270,8 @@ pub struct DpsResult {
     pub avg_hit: f64,
     pub buckets: BucketBreakdown,
     pub survival: SurvivalBreakdown,
+    #[serde(default)]
+    pub sheet: CharacterSheet,
     pub active_affix_count: usize,
     pub unverified_count: usize,
     pub unverified_notes: Vec<String>,
@@ -97,28 +305,149 @@ pub struct MarginalGainEntry {
     pub delta_pct: f64,
 }
 
+#[derive(Debug, Clone)]
+struct ElemModEntry {
+    /// 元素過濾遮罩：0x1F 表示全元素適用；否則對應 5 種傷害位元
+    elem_mask: u8,
+    value_pct: f64,
+}
+
 #[derive(Default)]
 struct AggregatedStats {
-    flat_min: f64,
-    flat_max: f64,
-    increased_pct: f64,
-    more_pct: Vec<f64>,
+    // 5 元素附加點傷 (min, max)
+    added_flat: [(f64, f64); 5],
+    // 傷害轉化矩陣 [from][to] (%)
+    conversions: [[f64; 5]; 5],
+    // 額外獲得屬性傷害矩陣 [from][to] (%)
+    gain_as_extra: [[f64; 5]; 5],
+
+    // 傷害加成（Inc 加算）與 額外傷害（More 疊乘）
+    inc_mods: Vec<ElemModEntry>,
+    more_mods: Vec<ElemModEntry>,
+
     taken_pct: f64,
+    flat_crit_rating: f64,
     crit_rating_pct: f64,
+    more_crit_rating_pct: Vec<f64>,
     crit_damage_pct: f64,
     speed_pct: f64,
     more_speed_pct: Vec<f64>,
-    penetration_pct: f64,
+
+    // 分元素穿透 + 護甲減傷穿透
+    pen_elem: [f64; 5],
+    pen_armor_pct: f64,
     double_damage_pct: f64,
+
+    // 基礎屬性
+    str_flat: f64,
+    dex_flat: f64,
+    int_flat: f64,
+    str_pct: f64,
+    dex_pct: f64,
+    int_pct: f64,
+
+    // 生命 / 護盾 / 魔力
+    life_flat: f64,
+    life_inc: f64,
+    life_more: Vec<f64>,
+    es_flat: f64,
+    es_inc: f64,
+    es_more: Vec<f64>,
+    mana_flat: f64,
+    mana_inc: f64,
+    mana_more: Vec<f64>,
+
+    // 護甲 / 閃避 / 抗性 / 格擋 / 減傷
+    armor_flat: f64,
+    armor_inc: f64,
+    armor_more: Vec<f64>,
+    evasion_flat: f64,
+    evasion_inc: f64,
+    evasion_more: Vec<f64>,
+    res_add: [f64; 4],     // fire, cold, lightning, erosion
+    max_res_add: [f64; 4], // fire, cold, lightning, erosion
+    attack_block_pct: f64,
+    spell_block_pct: f64,
+    global_dr_pct: f64,
+    phys_dr_pct: f64,
+    elem_dr_pct: f64,
+    hit_dr_pct: f64,
+    dot_dr_pct: f64,
+
+    // 功能性
+    skill_area_pct: f64,
+    projectile_count: i32,
+    move_speed_inc: f64,
+    move_speed_more: Vec<f64>,
+    reap_recovery_pct: f64,
+    aura_effect_pct: f64,
+    sealed_mana_comp_pct: f64,
+
     active_affix_count: usize,
     unverified_notes: Vec<String>,
     sources: BucketSources,
+}
+
+/// 檢查詞條的技能型態作用域是否符合當前主技能（攻擊/法術/近戰/投射物/範圍/持續/召喚）
+fn scope_matches_skill(stat_id: &str, skill: &SkillProfile) -> bool {
+    let tokens: Vec<&str> = stat_id.split('_').collect();
+    if tokens.contains(&"spell") && !skill.is_spell {
+        return false;
+    }
+    if tokens.contains(&"attack") && skill.is_spell {
+        return false;
+    }
+    if tokens.contains(&"cast") && !skill.is_spell {
+        return false;
+    }
+    if skill.known_in_tlidb {
+        if tokens.contains(&"melee") && !skill.has_melee {
+            return false;
+        }
+        if tokens.contains(&"ranged") && !skill.has_ranged {
+            return false;
+        }
+        if tokens.contains(&"proj") && !skill.has_proj {
+            return false;
+        }
+        if tokens.contains(&"area") && !skill.has_area {
+            return false;
+        }
+        if tokens.contains(&"dot") && !skill.has_dot {
+            return false;
+        }
+        if tokens.contains(&"minion") && !skill.has_minion {
+            return false;
+        }
+    }
+    true
+}
+
+/// 從 stat_id 萃取元素遮罩（0x1F = 全元素適用）
+fn elem_mask_from_stat_id(stat_id: &str) -> u8 {
+    let tokens: Vec<&str> = stat_id.split('_').collect();
+    if tokens.contains(&"phys") {
+        ElemIdx::Phys.bit()
+    } else if tokens.contains(&"fire") {
+        ElemIdx::Fire.bit()
+    } else if tokens.contains(&"cold") {
+        ElemIdx::Cold.bit()
+    } else if tokens.contains(&"lightning") {
+        ElemIdx::Lightning.bit()
+    } else if tokens.contains(&"erosion") {
+        ElemIdx::Erosion.bit()
+    } else if tokens.contains(&"elem") {
+        ElemIdx::Fire.bit() | ElemIdx::Cold.bit() | ElemIdx::Lightning.bit()
+    } else {
+        0x1F // 全部傷害類型適用
+    }
 }
 
 fn collect_affix(
     acc: &mut AggregatedStats,
     affix: &ParsedAffix,
     source_label: &str,
+    skill: &SkillProfile,
     include_unverified: bool,
 ) {
     if affix.verification_status == VerificationStatus::Unverified {
@@ -133,96 +462,400 @@ fn collect_affix(
         return;
     }
 
-    acc.active_affix_count += 1;
+    let sid = affix.stat_id.as_deref().unwrap_or("");
     let src = source_label.to_string();
     let det = affix.raw_text.clone();
+    let v0 = affix.values[0];
+
     match affix.bucket {
         DamageBucket::FlatDamage => {
-            let min_v = affix.values[0];
+            if !scope_matches_skill(sid, skill) {
+                acc.unverified_notes
+                    .push(format!("[未生效:技能型態不符][{}] {}", source_label, det));
+                return;
+            }
+            acc.active_affix_count += 1;
+            let min_v = v0;
             let max_v = if affix.values.len() > 1 {
                 affix.values[1]
             } else {
                 min_v
             };
-            acc.flat_min += min_v;
-            acc.flat_max += max_v;
+            let elem = if sid.contains("phys") {
+                ElemIdx::Phys
+            } else if sid.contains("fire") {
+                ElemIdx::Fire
+            } else if sid.contains("cold") {
+                ElemIdx::Cold
+            } else if sid.contains("lightning") {
+                ElemIdx::Lightning
+            } else if sid.contains("erosion") {
+                ElemIdx::Erosion
+            } else {
+                skill.primary_elem
+            };
+            acc.added_flat[elem as usize].0 += min_v;
+            acc.added_flat[elem as usize].1 += max_v;
             acc.sources.flat.push(BucketSourceItem {
                 source: src,
                 detail: det,
                 value_text: format!("{:.0}~{:.0}", min_v, max_v),
             });
         }
+        DamageBucket::DamageConversion => {
+            acc.active_affix_count += 1;
+            if let Some(rest) = sid.strip_prefix("conv_") {
+                if let Some((from_s, to_s)) = rest.split_once("_to_") {
+                    if let (Some(f), Some(t)) = (ElemIdx::from_tag(from_s), ElemIdx::from_tag(to_s)) {
+                        // 火炬編年史：只能從低優先級轉化為高優先級（物理→閃電→冰冷→火焰→腐蝕）
+                        if (f as usize) < (t as usize) {
+                            acc.conversions[f as usize][t as usize] += v0.max(0.0);
+                        }
+                    }
+                }
+            }
+        }
+        DamageBucket::GainAsExtra => {
+            acc.active_affix_count += 1;
+            if let Some(rest) = sid.strip_prefix("gain_") {
+                if let Some((from_s, to_s)) = rest.split_once("_to_") {
+                    if let (Some(f), Some(t)) = (ElemIdx::from_tag(from_s), ElemIdx::from_tag(to_s)) {
+                        acc.gain_as_extra[f as usize][t as usize] += v0.max(0.0);
+                    }
+                }
+            }
+        }
         DamageBucket::IncreasedDamage => {
-            acc.increased_pct += affix.values[0];
+            if !scope_matches_skill(sid, skill) {
+                acc.unverified_notes
+                    .push(format!("[未生效:技能型態不符][{}] {}", source_label, det));
+                return;
+            }
+            acc.active_affix_count += 1;
+            let mask = elem_mask_from_stat_id(sid);
+            acc.inc_mods.push(ElemModEntry {
+                elem_mask: mask,
+                value_pct: v0,
+            });
             acc.sources.inc.push(BucketSourceItem {
                 source: src,
                 detail: det,
-                value_text: format!("+{:.1}%", affix.values[0]),
+                value_text: format!("{:+.1}% (Inc)", v0),
             });
         }
         DamageBucket::MoreDamage => {
-            acc.more_pct.push(affix.values[0]);
+            if !scope_matches_skill(sid, skill) {
+                acc.unverified_notes
+                    .push(format!("[未生效:技能型態不符][{}] {}", source_label, det));
+                return;
+            }
+            acc.active_affix_count += 1;
+            let mask = elem_mask_from_stat_id(sid);
+            acc.more_mods.push(ElemModEntry {
+                elem_mask: mask,
+                value_pct: v0,
+            });
             acc.sources.more.push(BucketSourceItem {
                 source: src,
                 detail: det,
-                value_text: format!("×{:.3} ({:+.1}%)", 1.0 + affix.values[0] / 100.0, affix.values[0]),
+                value_text: format!("×{:.3} (額外 {:+.1}%)", (1.0 + v0 / 100.0).max(0.0), v0),
             });
         }
         DamageBucket::DamageTaken => {
-            acc.taken_pct += affix.values[0];
+            acc.active_affix_count += 1;
+            acc.taken_pct += v0;
             acc.sources.taken.push(BucketSourceItem {
                 source: src,
                 detail: det,
-                value_text: format!("+{:.1}%", affix.values[0]),
+                value_text: format!("{:+.1}%", v0),
+            });
+        }
+        DamageBucket::FlatCritRating => {
+            if !scope_matches_skill(sid, skill) {
+                return;
+            }
+            acc.active_affix_count += 1;
+            acc.flat_crit_rating += v0;
+            acc.sources.crit.push(BucketSourceItem {
+                source: src,
+                detail: det,
+                value_text: format!("{:+.0} 基礎暴擊值", v0),
             });
         }
         DamageBucket::CritRating => {
-            acc.crit_rating_pct += affix.values[0];
+            if !scope_matches_skill(sid, skill) {
+                return;
+            }
+            acc.active_affix_count += 1;
+            acc.crit_rating_pct += v0;
             acc.sources.crit.push(BucketSourceItem {
                 source: src,
                 detail: det,
-                value_text: format!("+{:.1}% 暴擊值", affix.values[0]),
+                value_text: format!("{:+.1}% 暴擊值", v0),
+            });
+        }
+        DamageBucket::MoreCritRating => {
+            if !scope_matches_skill(sid, skill) {
+                return;
+            }
+            acc.active_affix_count += 1;
+            acc.more_crit_rating_pct.push(v0);
+            acc.sources.crit.push(BucketSourceItem {
+                source: src,
+                detail: det,
+                value_text: format!("額外 {:+.1}% 暴擊值", v0),
             });
         }
         DamageBucket::CritDamage => {
-            acc.crit_damage_pct += affix.values[0];
+            if !scope_matches_skill(sid, skill) {
+                return;
+            }
+            acc.active_affix_count += 1;
+            acc.crit_damage_pct += v0;
             acc.sources.crit.push(BucketSourceItem {
                 source: src,
                 detail: det,
-                value_text: format!("+{:.1}% 暴傷", affix.values[0]),
+                value_text: format!("{:+.1}% 暴傷", v0),
             });
         }
         DamageBucket::AttackCastSpeed => {
-            acc.speed_pct += affix.values[0];
+            if !scope_matches_skill(sid, skill) {
+                return;
+            }
+            acc.active_affix_count += 1;
+            acc.speed_pct += v0;
             acc.sources.speed.push(BucketSourceItem {
                 source: src,
                 detail: det,
-                value_text: format!("+{:.1}% 速", affix.values[0]),
+                value_text: format!("{:+.1}% 速 (Inc)", v0),
             });
         }
         DamageBucket::MoreSpeed => {
-            acc.more_speed_pct.push(affix.values[0]);
+            if !scope_matches_skill(sid, skill) {
+                return;
+            }
+            acc.active_affix_count += 1;
+            acc.more_speed_pct.push(v0);
             acc.sources.speed.push(BucketSourceItem {
                 source: src,
                 detail: det,
-                value_text: format!("額外 {:+.1}% 速", affix.values[0]),
+                value_text: format!("額外 {:+.1}% 速 (More)", v0),
             });
         }
         DamageBucket::Penetration => {
-            acc.penetration_pct += affix.values[0];
+            acc.active_affix_count += 1;
+            if sid == "pen_armor" {
+                acc.pen_armor_pct += v0;
+            } else if sid == "pen_fire" {
+                acc.pen_elem[ElemIdx::Fire as usize] += v0;
+            } else if sid == "pen_cold" {
+                acc.pen_elem[ElemIdx::Cold as usize] += v0;
+            } else if sid == "pen_lightning" {
+                acc.pen_elem[ElemIdx::Lightning as usize] += v0;
+            } else if sid == "pen_erosion" {
+                acc.pen_elem[ElemIdx::Erosion as usize] += v0;
+            } else if sid == "pen_elem" {
+                acc.pen_elem[ElemIdx::Fire as usize] += v0;
+                acc.pen_elem[ElemIdx::Cold as usize] += v0;
+                acc.pen_elem[ElemIdx::Lightning as usize] += v0;
+            } else {
+                // 通用抗性穿透：作用於全部非物理元素與腐蝕
+                acc.pen_elem[ElemIdx::Fire as usize] += v0;
+                acc.pen_elem[ElemIdx::Cold as usize] += v0;
+                acc.pen_elem[ElemIdx::Lightning as usize] += v0;
+                acc.pen_elem[ElemIdx::Erosion as usize] += v0;
+            }
             acc.sources.penetration.push(BucketSourceItem {
                 source: src,
                 detail: det,
-                value_text: format!("+{:.1}% 穿透", affix.values[0]),
+                value_text: format!("{:+.1}% 穿透", v0),
             });
         }
         DamageBucket::DoubleDamageChance => {
-            acc.double_damage_pct += affix.values[0];
+            acc.active_affix_count += 1;
+            acc.double_damage_pct += v0;
             acc.sources.double_dmg.push(BucketSourceItem {
                 source: src,
                 detail: det,
-                value_text: format!("+{:.1}% 雙倍", affix.values[0]),
+                value_text: format!("{:+.1}% 雙倍", v0),
             });
+        }
+        DamageBucket::AttributeFlat => {
+            acc.active_affix_count += 1;
+            if sid.ends_with("_all") {
+                acc.str_flat += v0;
+                acc.dex_flat += v0;
+                acc.int_flat += v0;
+            } else if sid.ends_with("_str") {
+                acc.str_flat += v0;
+            } else if sid.ends_with("_dex") {
+                acc.dex_flat += v0;
+            } else if sid.ends_with("_int") {
+                acc.int_flat += v0;
+            }
+        }
+        DamageBucket::AttributePct => {
+            acc.active_affix_count += 1;
+            if sid.ends_with("_all") {
+                acc.str_pct += v0;
+                acc.dex_pct += v0;
+                acc.int_pct += v0;
+            } else if sid.ends_with("_str") {
+                acc.str_pct += v0;
+            } else if sid.ends_with("_dex") {
+                acc.dex_pct += v0;
+            } else if sid.ends_with("_int") {
+                acc.int_pct += v0;
+            }
+        }
+        DamageBucket::LifeFlat => {
+            acc.active_affix_count += 1;
+            acc.life_flat += v0;
+        }
+        DamageBucket::LifeInc => {
+            acc.active_affix_count += 1;
+            acc.life_inc += v0;
+        }
+        DamageBucket::LifeMore => {
+            acc.active_affix_count += 1;
+            acc.life_more.push(v0);
+        }
+        DamageBucket::EnergyShieldFlat => {
+            acc.active_affix_count += 1;
+            acc.es_flat += v0;
+        }
+        DamageBucket::EnergyShieldInc => {
+            acc.active_affix_count += 1;
+            acc.es_inc += v0;
+        }
+        DamageBucket::EnergyShieldMore => {
+            acc.active_affix_count += 1;
+            acc.es_more.push(v0);
+        }
+        DamageBucket::ManaFlat => {
+            acc.active_affix_count += 1;
+            acc.mana_flat += v0;
+        }
+        DamageBucket::ManaInc => {
+            acc.active_affix_count += 1;
+            acc.mana_inc += v0;
+        }
+        DamageBucket::ManaMore => {
+            acc.active_affix_count += 1;
+            acc.mana_more.push(v0);
+        }
+        DamageBucket::ArmorFlat => {
+            acc.active_affix_count += 1;
+            acc.armor_flat += v0;
+        }
+        DamageBucket::ArmorInc => {
+            acc.active_affix_count += 1;
+            acc.armor_inc += v0;
+        }
+        DamageBucket::ArmorMore => {
+            acc.active_affix_count += 1;
+            acc.armor_more.push(v0);
+        }
+        DamageBucket::EvasionFlat => {
+            acc.active_affix_count += 1;
+            acc.evasion_flat += v0;
+        }
+        DamageBucket::EvasionInc => {
+            acc.active_affix_count += 1;
+            acc.evasion_inc += v0;
+        }
+        DamageBucket::EvasionMore => {
+            acc.active_affix_count += 1;
+            acc.evasion_more.push(v0);
+        }
+        DamageBucket::Resistance => {
+            acc.active_affix_count += 1;
+            if sid.ends_with("_fire") {
+                acc.res_add[0] += v0;
+            } else if sid.ends_with("_cold") {
+                acc.res_add[1] += v0;
+            } else if sid.ends_with("_lightning") {
+                acc.res_add[2] += v0;
+            } else if sid.ends_with("_erosion") {
+                acc.res_add[3] += v0;
+            } else if sid.ends_with("_elem") {
+                acc.res_add[0] += v0;
+                acc.res_add[1] += v0;
+                acc.res_add[2] += v0;
+            } else {
+                for r in &mut acc.res_add {
+                    *r += v0;
+                }
+            }
+        }
+        DamageBucket::MaxResistance => {
+            acc.active_affix_count += 1;
+            if sid.ends_with("_fire") {
+                acc.max_res_add[0] += v0;
+            } else if sid.ends_with("_cold") {
+                acc.max_res_add[1] += v0;
+            } else if sid.ends_with("_lightning") {
+                acc.max_res_add[2] += v0;
+            } else if sid.ends_with("_erosion") {
+                acc.max_res_add[3] += v0;
+            } else if sid.ends_with("_elem") {
+                acc.max_res_add[0] += v0;
+                acc.max_res_add[1] += v0;
+                acc.max_res_add[2] += v0;
+            } else {
+                for r in &mut acc.max_res_add {
+                    *r += v0;
+                }
+            }
+        }
+        DamageBucket::BlockChance => {
+            acc.active_affix_count += 1;
+            if sid == "block_attack" {
+                acc.attack_block_pct += v0;
+            } else if sid == "block_spell" {
+                acc.spell_block_pct += v0;
+            } else {
+                acc.attack_block_pct += v0;
+                acc.spell_block_pct += v0;
+            }
+        }
+        DamageBucket::DamageMitigation => {
+            acc.active_affix_count += 1;
+            match sid {
+                "dr_phys" => acc.phys_dr_pct += v0.abs(),
+                "dr_elem" => acc.elem_dr_pct += v0.abs(),
+                "dr_hit" => acc.hit_dr_pct += v0.abs(),
+                "dr_dot" => acc.dot_dr_pct += v0.abs(),
+                _ => acc.global_dr_pct += v0.abs(),
+            }
+        }
+        DamageBucket::SkillAreaPct => {
+            acc.active_affix_count += 1;
+            acc.skill_area_pct += v0;
+        }
+        DamageBucket::ProjectileCount => {
+            acc.active_affix_count += 1;
+            acc.projectile_count += v0.round() as i32;
+        }
+        DamageBucket::MoveSpeedPct => {
+            acc.active_affix_count += 1;
+            acc.move_speed_inc += v0;
+        }
+        DamageBucket::MoreMoveSpeedPct => {
+            acc.active_affix_count += 1;
+            acc.move_speed_more.push(v0);
+        }
+        DamageBucket::ReapRecoveryPct => {
+            acc.active_affix_count += 1;
+            acc.reap_recovery_pct += v0;
+        }
+        DamageBucket::AuraEffectPct => {
+            acc.active_affix_count += 1;
+            acc.aura_effect_pct += v0;
+        }
+        DamageBucket::SealedManaCompPct => {
+            acc.active_affix_count += 1;
+            acc.sealed_mana_comp_pct += v0;
         }
         DamageBucket::Unclassified => {}
     }
@@ -232,6 +865,7 @@ fn collect_text_block(
     acc: &mut AggregatedStats,
     raw_text: &str,
     source_label: &str,
+    skill: &SkillProfile,
     include_unverified: bool,
 ) {
     if raw_text.trim().is_empty() {
@@ -239,41 +873,17 @@ fn collect_text_block(
     }
     let affixes = parse_affix_block(raw_text, 0.95, 0.85);
     for affix in &affixes {
-        collect_affix(acc, affix, source_label, include_unverified);
+        collect_affix(acc, affix, source_label, skill, include_unverified);
     }
 }
 
-fn calculate_survival(ctx: &BuildContext) -> SurvivalBreakdown {
-    let d = &ctx.defense;
-    let total_pool = (d.max_life + d.max_energy_shield).max(0.0);
-    let global_factor = (1.0 - (d.global_dr_pct / 100.0).clamp(0.0, 0.90)).max(0.10);
-
-    // Approximate armor physical mitigation (standard ARPG curve, capped at 90%)
-    let armor_mit = if d.armor > 0.0 {
-        (d.armor / (d.armor + 5000.0)).min(0.90)
-    } else {
-        0.0
-    };
-    let phys_taken = ((1.0 - armor_mit) * global_factor).max(0.05);
-
-    let elem_ehp = |res_pct: f64| -> f64 {
-        let clamped_res = res_pct.clamp(-100.0, 90.0);
-        let taken = ((1.0 - clamped_res / 100.0) * global_factor).max(0.05);
-        (total_pool / taken).round()
-    };
-
-    SurvivalBreakdown {
-        total_pool: total_pool.round(),
-        phys_mitigation_pct: (armor_mit * 100.0 * 10.0).round() / 10.0,
-        ehp_phys: (total_pool / phys_taken).round(),
-        ehp_fire: elem_ehp(d.fire_res_pct),
-        ehp_cold: elem_ehp(d.cold_res_pct),
-        ehp_lightning: elem_ehp(d.lightning_res_pct),
-        ehp_erosion: elem_ehp(d.erosion_res_pct),
-    }
+fn product_more(list: &[f64]) -> f64 {
+    list.iter()
+        .fold(1.0, |acc, m| acc * (1.0 + m / 100.0).max(0.0))
 }
 
 pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsResult {
+    let skill = resolve_skill_profile(ctx);
     let mut agg = AggregatedStats::default();
 
     if ctx.main_skill.verification_status == VerificationStatus::Unverified {
@@ -311,7 +921,7 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
             slot.label_zh().to_string()
         };
         for affix in &item.affixes {
-            collect_affix(&mut agg, affix, &src_tag, include_unverified);
+            collect_affix(&mut agg, affix, &src_tag, &skill, include_unverified);
         }
     }
 
@@ -325,6 +935,7 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
                 &mut agg,
                 affix,
                 &format!("石板:{}", slate.name),
+                &skill,
                 include_unverified,
             );
         }
@@ -335,12 +946,19 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
             &mut agg,
             &affix,
             &format!("神格石板:{}", src_label),
+            &skill,
             include_unverified,
         );
     }
 
     // 3. Hero Trait (Lv.1 core + unlocked Lv.45/60/75 trait nodes) & Prerequisite-Gated Memories
-    collect_text_block(&mut agg, &ctx.hero.trait_raw_text, "英雄特性自訂", include_unverified);
+    collect_text_block(
+        &mut agg,
+        &ctx.hero.trait_raw_text,
+        "英雄特性自訂",
+        &skill,
+        include_unverified,
+    );
     let trait_spec = find_hero_trait_spec(&ctx.hero.hero_name, &ctx.hero.trait_name);
     if let Some(spec) = trait_spec {
         if !spec.lv1.calc_mod_text.is_empty() {
@@ -348,17 +966,17 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
                 &mut agg,
                 spec.lv1.calc_mod_text,
                 &format!("英雄特性:Lv.1 {}", spec.lv1.name),
+                &skill,
                 include_unverified,
             );
         }
     }
     let tier_labels = ["Lv.45", "Lv.60", "Lv.75"];
     for (idx, mem) in ctx.hero.memories.iter().enumerate() {
-        // Strict prerequisite chain: Lv.60/75 memories & traits only take effect when prior memories are equipped!
         if !ctx.hero.is_trait_tier_unlocked(idx) {
             continue;
         }
-        collect_text_block(&mut agg, &mem.raw_text, &mem.slot_label, include_unverified);
+        collect_text_block(&mut agg, &mem.raw_text, &mem.slot_label, &skill, include_unverified);
         if let Some(spec) = trait_spec {
             let nodes = spec.tier_nodes(idx);
             if !nodes.is_empty() {
@@ -371,17 +989,32 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
                         &mut agg,
                         node.calc_mod_text,
                         &format!("英雄特性:{} {}", tier_labels[idx], node.name),
+                        &skill,
                         include_unverified,
                     );
                 }
             }
         }
     }
+    // Lv.1 額外追憶槽位（由復甦詞綴「基礎特性新增槽位」或「人造月亮」解鎖）
+    if let Some(grant) = ctx.hero.lv1_extra_slot_grant() {
+        if let Some(extra) = &ctx.hero.lv1_extra_memory {
+            if extra.enabled && !extra.raw_text.trim().is_empty() {
+                collect_text_block(
+                    &mut agg,
+                    &extra.raw_text,
+                    &format!("Lv.1 額外追憶:{}", grant.kind.label_zh()),
+                    &skill,
+                    include_unverified,
+                );
+            }
+        }
+    }
 
-    // 4. Pactspirits (legacy free-text slots + 91TOB 3-sector PactBoard)
+    // 4. Pactspirits
     for pact in &ctx.pactspirits {
         if pact.enabled {
-            collect_text_block(&mut agg, &pact.raw_text, &pact.name, include_unverified);
+            collect_text_block(&mut agg, &pact.raw_text, &pact.name, &skill, include_unverified);
         }
     }
     let pact_eval = evaluate_pact_board(&ctx.pact_board);
@@ -390,6 +1023,7 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
             &mut agg,
             &affix,
             &format!("契約:{}", src_label),
+            &skill,
             include_unverified,
         );
     }
@@ -401,6 +1035,7 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
                 &mut agg,
                 &cond.raw_text,
                 &format!("條件:{}", cond.name),
+                &skill,
                 include_unverified,
             );
         }
@@ -414,37 +1049,135 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
             } else {
                 format!("被動:{}", passive.name)
             };
-            collect_text_block(&mut agg, &passive.passive_raw_text, &label, include_unverified);
+            collect_text_block(&mut agg, &passive.passive_raw_text, &label, &skill, include_unverified);
         }
     }
 
-    // 7. Custom Modifiers (one per line)
-    collect_text_block(&mut agg, &ctx.custom_mods_text, "自訂詞條", include_unverified);
+    // 7. Custom Modifiers
+    collect_text_block(&mut agg, &ctx.custom_mods_text, "自訂詞條", &skill, include_unverified);
 
-    // --- Standard Torchlight: Infinite Multiplier Pipeline ---
-    // 1. Base Flat Damage
+    // =========================================================================
+    // A. 核心屬性計算（依火炬編年史 TLIDB 官方規則）
+    //    - 每 1 點 [力量/敏捷/智慧] 額外增加 0.5% 主屬性包含該屬性的技能傷害（多主屬性先加總再算一次額外）
+    //    - 每 1 點力量 +0.2 最大生命
+    //    - 每 1 點敏捷 +0.02% 閃避值加成
+    //    - 每 1 點智慧 +0.05% 最大護盾加成、+0.5 最大魔力
+    // =========================================================================
+    let d = &ctx.defense;
+    let final_str = ((d.strength + agg.str_flat) * (1.0 + agg.str_pct / 100.0)).max(0.0);
+    let final_dex = ((d.dexterity + agg.dex_flat) * (1.0 + agg.dex_pct / 100.0)).max(0.0);
+    let final_int = ((d.intelligence + agg.int_flat) * (1.0 + agg.int_pct / 100.0)).max(0.0);
+
+    let mut main_attr_sum = 0.0;
+    let mut main_attr_parts: Vec<&str> = Vec::new();
+    if skill.has_str {
+        main_attr_sum += final_str;
+        main_attr_parts.push("力量");
+    }
+    if skill.has_dex {
+        main_attr_sum += final_dex;
+        main_attr_parts.push("敏捷");
+    }
+    if skill.has_int {
+        main_attr_sum += final_int;
+        main_attr_parts.push("智慧");
+    }
+    let main_attr_label = if main_attr_parts.is_empty() {
+        "無".to_string()
+    } else {
+        main_attr_parts.join("+")
+    };
+    let main_attr_more_pct = main_attr_sum * 0.5;
+    if main_attr_more_pct > 0.001 {
+        agg.sources.more.push(BucketSourceItem {
+            source: format!("主屬性({})", main_attr_label),
+            detail: format!("主屬性總和 {:.0} × 0.5%（編年史疊乘規則）", main_attr_sum),
+            value_text: format!("×{:.3} (+{:.1}%)", 1.0 + main_attr_more_pct / 100.0, main_attr_more_pct),
+        });
+    }
+
+    // =========================================================================
+    // B. 5 元素基礎點傷 + 傷害轉化（物理→閃電→冰冷→火焰→腐蝕）+ 額外獲得屬性傷害
+    // =========================================================================
     let skill_flat_avg = (ctx.main_skill.base_flat_min + ctx.main_skill.base_flat_max) / 2.0;
-    let added_min = ctx.baseline.flat_damage_min + agg.flat_min;
-    let added_max = ctx.baseline.flat_damage_max + agg.flat_max;
-    let added_flat_avg = ((added_min + added_max) / 2.0) * ctx.main_skill.added_damage_effectiveness;
-    let base_flat_avg = skill_flat_avg + added_flat_avg;
+    let baseline_added_avg = (ctx.baseline.flat_damage_min + ctx.baseline.flat_damage_max) / 2.0;
 
-    // 2. Increased Damage (Additive)
-    let total_inc_pct = ctx.baseline.increased_damage_pct + agg.increased_pct;
-    let increased_factor = (1.0 + total_inc_pct / 100.0).max(0.0);
+    let mut raw_elem_flat = [0.0_f64; 5];
+    raw_elem_flat[skill.primary_elem as usize] +=
+        skill_flat_avg + baseline_added_avg * ctx.main_skill.added_damage_effectiveness;
 
-    // 3. More Damage (Multiplicative: baseline + skill supports + gear/slates/conditions/custom)
-    let mut more_factor = 1.0;
+    let mut total_added_flat_avg = baseline_added_avg * ctx.main_skill.added_damage_effectiveness;
+    for e in ElemIdx::ALL {
+        let (mn, mx) = agg.added_flat[e as usize];
+        let avg = ((mn + mx) / 2.0) * ctx.main_skill.added_damage_effectiveness;
+        raw_elem_flat[e as usize] += avg;
+        total_added_flat_avg += avg;
+    }
+
+    // 追蹤每個傷害切片：(最終元素, 歷史來源+目標元素遮罩, 點傷值)
+    // 被轉化的傷害同時享受來源與目標元素的 Inc/More 加成（且同條詞綴只加一次）
+    let mut slices: Vec<(ElemIdx, u8, f64)> = Vec::new();
+    for e in ElemIdx::ALL {
+        let v = raw_elem_flat[e as usize];
+        if v > 0.0 {
+            slices.push((e, e.bit(), v));
+        }
+    }
+    // 按編年史優先級 0(Phys) -> 1(Lightning) -> 2(Cold) -> 3(Fire) -> 4(Erosion) 依序轉化與額外獲得
+    for from_i in 0..5 {
+        let mut next_slices: Vec<(ElemIdx, u8, f64)> = Vec::new();
+        // 計算從 from_i 轉出的總比例（超過 100% 依權重重分配）
+        let conv_sum: f64 = (from_i + 1..5).map(|to_i| agg.conversions[from_i][to_i]).sum();
+        let conv_scale = if conv_sum > 100.0 { 100.0 / conv_sum } else { 1.0 };
+
+        for (cur_elem, mask, amt) in slices {
+            if cur_elem as usize != from_i {
+                next_slices.push((cur_elem, mask, amt));
+                continue;
+            }
+            // Gain as Extra（額外獲得不扣除原傷害）
+            for to_i in 0..5 {
+                let g_pct = agg.gain_as_extra[from_i][to_i];
+                if g_pct > 0.0 {
+                    let to_e = ElemIdx::ALL[to_i];
+                    next_slices.push((to_e, mask | to_e.bit(), amt * (g_pct / 100.0)));
+                }
+            }
+            // Conversion（低→高優先級轉化）
+            let mut converted_ratio = 0.0;
+            for to_i in (from_i + 1)..5 {
+                let c_pct = agg.conversions[from_i][to_i] * conv_scale;
+                if c_pct > 0.0 {
+                    let ratio = c_pct / 100.0;
+                    let to_e = ElemIdx::ALL[to_i];
+                    next_slices.push((to_e, mask | to_e.bit(), amt * ratio));
+                    converted_ratio += ratio;
+                }
+            }
+            let remain = (1.0 - converted_ratio).max(0.0);
+            if remain > 1e-6 {
+                next_slices.push((cur_elem, mask, amt * remain));
+            }
+        }
+        slices = next_slices;
+    }
+
+    let base_flat_avg: f64 = slices.iter().map(|(_, _, amt)| *amt).sum();
+
+    // =========================================================================
+    // C. 全域共用乘區：More（輔助 + 基礎 + 主屬性）、Taken、Crit、Double、Speed
+    // =========================================================================
+    let mut global_more_factor = 1.0;
     for m in &ctx.baseline.more_multipliers_pct {
-        more_factor *= (1.0 + m / 100.0).max(0.0);
+        global_more_factor *= (1.0 + m / 100.0).max(0.0);
         agg.sources.more.push(BucketSourceItem {
             source: "基礎設定".to_string(),
             detail: format!("基礎額外傷害 {:+.1}%", m),
-            value_text: format!("×{:.3}", 1.0 + m / 100.0),
+            value_text: format!("×{:.3}", (1.0 + m / 100.0).max(0.0)),
         });
     }
     for (idx, m) in ctx.main_skill.support_more_multipliers_pct.iter().enumerate() {
-        more_factor *= (1.0 + m / 100.0).max(0.0);
+        global_more_factor *= (1.0 + m / 100.0).max(0.0);
         let sup_name = ctx
             .main_skill
             .support_names
@@ -454,65 +1187,348 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         agg.sources.more.push(BucketSourceItem {
             source: format!("輔助技能:{}", sup_name),
             detail: format!("{} ({:+.1}%)", sup_name, m),
-            value_text: format!("×{:.3}", 1.0 + m / 100.0),
+            value_text: format!("×{:.3}", (1.0 + m / 100.0).max(0.0)),
         });
     }
-    for m in &agg.more_pct {
-        more_factor *= (1.0 + m / 100.0).max(0.0);
+    if main_attr_more_pct > 0.001 {
+        global_more_factor *= 1.0 + main_attr_more_pct / 100.0;
     }
 
-    // 4. Enemy Damage Taken (Additive among Taken sources, independent multiplier bucket)
+    // Taken（敵人承受傷害）
     let total_taken_pct = ctx.baseline.taken_damage_pct + agg.taken_pct;
     let taken_factor = (1.0 + total_taken_pct / 100.0).max(0.0);
 
-    // 5. Crit Expected Multiplier
-    let base_crit_chance = ctx.main_skill.base_crit_chance_pct / 100.0;
-    let total_crit_rating = ctx.baseline.increased_crit_rating_pct + agg.crit_rating_pct;
-    let effective_crit_chance = (base_crit_chance * (1.0 + total_crit_rating / 100.0)).clamp(0.0, 1.0);
+    // Crit（火炬編年史：最終暴擊值 = 基礎暴擊值 × (1 + 暴擊值%加算) × Π(1 + 額外暴擊值%)；暴擊率 = 最終暴擊值 / 100 %）
+    let base_crit_rating = ctx.main_skill.base_crit_chance_pct * 100.0 + agg.flat_crit_rating;
+    let total_crit_rating_pct = ctx.baseline.increased_crit_rating_pct + agg.crit_rating_pct;
+    let crit_rating_more_factor = product_more(&agg.more_crit_rating_pct);
+    let final_crit_rating =
+        (base_crit_rating * (1.0 + total_crit_rating_pct / 100.0) * crit_rating_more_factor)
+            .max(0.0);
+    let effective_crit_chance = (final_crit_rating / 10000.0).clamp(0.0, 1.0);
     let total_crit_dmg_pct = (ctx.baseline.crit_damage_pct + agg.crit_damage_pct).max(100.0);
     let effective_crit_dmg = total_crit_dmg_pct / 100.0;
     let crit_factor = 1.0 + effective_crit_chance * (effective_crit_dmg - 1.0);
 
-    // 6. Double Damage Expected Multiplier
+    // Double Damage（擊中雙倍傷害）
     let double_damage_chance_pct =
         (ctx.baseline.double_damage_chance_pct + agg.double_damage_pct).clamp(0.0, 100.0);
     let double_damage_factor = 1.0 + double_damage_chance_pct / 100.0;
 
-    // 7. Attack / Cast Speed (Inc * More)
+    // Attack / Cast Speed（Inc 加算 × More 疊乘）
     let total_speed_inc_pct = ctx.baseline.increased_speed_pct + agg.speed_pct;
-    let mut speed_more_factor = 1.0;
-    for ms in &agg.more_speed_pct {
-        speed_more_factor *= (1.0 + ms / 100.0).max(0.0);
-    }
+    let speed_more_factor = product_more(&agg.more_speed_pct);
     let effective_speed = (ctx.main_skill.base_speed
         * (1.0 + total_speed_inc_pct / 100.0)
         * speed_more_factor)
         .max(0.01);
 
-    // 8. Enemy Resistance & Penetration
-    let total_penetration_pct = ctx.baseline.penetration_pct + agg.penetration_pct;
-    let effective_enemy_res_pct = ctx.baseline.enemy_resistance_pct - total_penetration_pct;
-    let resistance_factor = (1.0 - effective_enemy_res_pct / 100.0).max(0.0);
+    // =========================================================================
+    // D. 逐切片套用：Inc（加算） × More（疊乘） × 抗性與穿透
+    // =========================================================================
+    let mut weighted_inc_sum = 0.0;
+    let mut weighted_more_sum = 0.0;
+    let mut weighted_res_factor_sum = 0.0;
+    let mut weighted_pen_sum = 0.0;
+    let mut pre_global_hit_sum = 0.0;
 
-    let avg_hit = base_flat_avg
-        * increased_factor
-        * more_factor
-        * taken_factor
-        * crit_factor
-        * double_damage_factor
-        * resistance_factor;
+    for (final_elem, mask, amt) in &slices {
+        // Inc 加算：所有符合該切片元素遮罩（含轉化來源元素）的非額外百分比加成直接相加
+        let slice_inc_pct = ctx.baseline.increased_damage_pct
+            + agg
+                .inc_mods
+                .iter()
+                .filter(|m| (m.elem_mask & mask) != 0)
+                .map(|m| m.value_pct)
+                .sum::<f64>();
+        let slice_inc_factor = (1.0 + slice_inc_pct / 100.0).max(0.0);
+
+        // More 疊乘：所有符合該切片元素遮罩的「額外」詞綴逐條相乘
+        let mut slice_more_factor = global_more_factor;
+        for m in &agg.more_mods {
+            if (m.elem_mask & mask) != 0 {
+                slice_more_factor *= (1.0 + m.value_pct / 100.0).max(0.0);
+            }
+        }
+
+        // 抗性與穿透（物理吃護甲減傷穿透；元素/腐蝕吃對應抗性穿透）
+        let (pen_pct, res_factor) = if *final_elem == ElemIdx::Phys {
+            let eff_phys_pen = ctx.baseline.penetration_pct + agg.pen_armor_pct;
+            let eff_res = ctx.baseline.enemy_resistance_pct - eff_phys_pen;
+            (eff_phys_pen, (1.0 - eff_res / 100.0).max(0.0))
+        } else {
+            let eff_pen = ctx.baseline.penetration_pct + agg.pen_elem[*final_elem as usize];
+            let eff_res = ctx.baseline.enemy_resistance_pct - eff_pen;
+            (eff_pen, (1.0 - eff_res / 100.0).max(0.0))
+        };
+
+        let slice_dmg = amt * slice_inc_factor * slice_more_factor * res_factor;
+        pre_global_hit_sum += slice_dmg;
+        weighted_inc_sum += amt * slice_inc_pct;
+        weighted_more_sum += amt * slice_more_factor;
+        weighted_res_factor_sum += amt * res_factor;
+        weighted_pen_sum += amt * pen_pct;
+    }
+
+    let (eff_inc_pct, eff_more_factor, eff_res_factor, eff_pen_pct) = if base_flat_avg > 0.0 {
+        (
+            weighted_inc_sum / base_flat_avg,
+            weighted_more_sum / base_flat_avg,
+            weighted_res_factor_sum / base_flat_avg,
+            weighted_pen_sum / base_flat_avg,
+        )
+    } else {
+        let fallback_pen = ctx.baseline.penetration_pct
+            + agg.pen_elem[skill.primary_elem as usize];
+        let fallback_res = (1.0 - (ctx.baseline.enemy_resistance_pct - fallback_pen) / 100.0).max(0.0);
+        (ctx.baseline.increased_damage_pct, global_more_factor, fallback_res, fallback_pen)
+    };
+    let eff_inc_factor = (1.0 + eff_inc_pct / 100.0).max(0.0);
+    let eff_enemy_res_pct = ctx.baseline.enemy_resistance_pct - eff_pen_pct;
+
+    let avg_hit = pre_global_hit_sum * taken_factor * crit_factor * double_damage_factor;
     let estimated_dps = avg_hit * effective_speed;
+
+    // =========================================================================
+    // E. 生存、資源、護甲公式（依火炬編年史 TLIDB 官方公式）與 91TOB 完整屬性面板
+    // =========================================================================
+    let life_from_str = final_str * 0.2;
+    let evasion_inc_from_dex = final_dex * 0.02;
+    let es_inc_from_int = final_int * 0.05;
+    let mana_from_int = final_int * 0.5;
+
+    let life_more_factor = product_more(&agg.life_more);
+    let final_life = ((d.max_life + agg.life_flat + life_from_str)
+        * (1.0 + agg.life_inc / 100.0)
+        * life_more_factor)
+        .max(1.0);
+
+    let es_total_inc = agg.es_inc + es_inc_from_int;
+    let es_more_factor = product_more(&agg.es_more);
+    let final_es = ((d.max_energy_shield + agg.es_flat)
+        * (1.0 + es_total_inc / 100.0)
+        * es_more_factor)
+        .max(0.0);
+
+    let mana_more_factor = product_more(&agg.mana_more);
+    let final_mana = ((d.max_mana + agg.mana_flat + mana_from_int)
+        * (1.0 + agg.mana_inc / 100.0)
+        * mana_more_factor)
+        .max(0.0);
+
+    let armor_more_factor = product_more(&agg.armor_more);
+    let final_armor = ((d.armor + agg.armor_flat)
+        * (1.0 + agg.armor_inc / 100.0)
+        * armor_more_factor)
+        .max(0.0);
+
+    let evasion_total_inc = agg.evasion_inc + evasion_inc_from_dex;
+    let evasion_more_factor = product_more(&agg.evasion_more);
+    let final_evasion = ((d.evasion + agg.evasion_flat)
+        * (1.0 + evasion_total_inc / 100.0)
+        * evasion_more_factor)
+        .max(0.0);
+
+    // 火炬編年史官方護甲公式（敵人 90 級：3000 + 300×90 = 30000；上限 80%；非物理生效 60%）
+    let armor_phys_mit = if final_armor > 0.0 {
+        (final_armor / (0.9 * final_armor + 30000.0)).clamp(0.0, 0.80)
+    } else {
+        0.0
+    };
+    let armor_non_phys_mit = (armor_phys_mit * 0.60).clamp(0.0, 0.80);
+
+    // 閃避率估算（同階曲線，上限 75%）
+    let dodge_chance = if final_evasion > 0.0 {
+        (final_evasion / (final_evasion + 20000.0)).clamp(0.0, 0.75)
+    } else {
+        0.0
+    };
+
+    // 抗性與上限（基礎上限 75% 與編年史最高 90% 上限）
+    let fire_cap = (75.0 + agg.max_res_add[0]).clamp(60.0, 90.0);
+    let cold_cap = (75.0 + agg.max_res_add[1]).clamp(60.0, 90.0);
+    let light_cap = (75.0 + agg.max_res_add[2]).clamp(60.0, 90.0);
+    let ero_cap = (75.0 + agg.max_res_add[3]).clamp(60.0, 90.0);
+
+    let fire_res = (d.fire_res_pct + agg.res_add[0]).clamp(-100.0, fire_cap);
+    let cold_res = (d.cold_res_pct + agg.res_add[1]).clamp(-100.0, cold_cap);
+    let light_res = (d.lightning_res_pct + agg.res_add[2]).clamp(-100.0, light_cap);
+    let ero_res = (d.erosion_res_pct + agg.res_add[3]).clamp(-100.0, ero_cap);
+
+    let total_global_dr = (d.global_dr_pct + agg.global_dr_pct).clamp(0.0, 90.0);
+    let global_factor = (1.0 - total_global_dr / 100.0).max(0.10);
+    let phys_dr_factor = (1.0 - agg.phys_dr_pct.clamp(0.0, 90.0) / 100.0).max(0.10);
+    let elem_dr_factor = (1.0 - agg.elem_dr_pct.clamp(0.0, 90.0) / 100.0).max(0.10);
+    let hit_dr_factor = (1.0 - agg.hit_dr_pct.clamp(0.0, 90.0) / 100.0).max(0.10);
+
+    let total_pool = final_life + final_es;
+    let phys_taken = ((1.0 - armor_phys_mit) * global_factor * phys_dr_factor * hit_dr_factor).max(0.04);
+    let max_hit_phys = (total_pool / phys_taken).round();
+
+    let calc_elem_max_hit = |res_pct: f64, is_elem: bool| -> f64 {
+        let extra = if is_elem { elem_dr_factor } else { 1.0 };
+        let taken = ((1.0 - res_pct / 100.0) * (1.0 - armor_non_phys_mit) * global_factor * extra * hit_dr_factor)
+            .max(0.04);
+        (total_pool / taken).round()
+    };
+    let max_hit_fire = calc_elem_max_hit(fire_res, true);
+    let max_hit_cold = calc_elem_max_hit(cold_res, true);
+    let max_hit_light = calc_elem_max_hit(light_res, true);
+    let max_hit_ero = calc_elem_max_hit(ero_res, false);
+
+    // 期望閃避 + 格擋等效放大 EHP
+    let block_cap = 60.0;
+    let atk_block = agg.attack_block_pct.clamp(0.0, block_cap);
+    let spl_block = agg.spell_block_pct.clamp(0.0, block_cap);
+    let avg_block_mit = ((atk_block + spl_block) * 0.5 / 100.0) * 0.5; // 基礎格擋比例 50%
+    let avoidance_mult = 1.0 / ((1.0 - dodge_chance) * (1.0 - avg_block_mit)).max(0.15);
+
+    let ehp_phys = (max_hit_phys * avoidance_mult).round();
+    let ehp_fire = (max_hit_fire * avoidance_mult).round();
+    let ehp_cold = (max_hit_cold * avoidance_mult).round();
+    let ehp_light = (max_hit_light * avoidance_mult).round();
+    let ehp_ero = (max_hit_ero * avoidance_mult).round();
+
+    let ms_more_factor = product_more(&agg.move_speed_more);
+    let ms_total_factor = (1.0 + agg.move_speed_inc / 100.0) * ms_more_factor;
+    let ms_total_pct = (ms_total_factor - 1.0) * 100.0;
+    let ms_mps = (6.0 * ms_total_factor).max(1.0);
+
+    // 計算技能能量使用量（每顆主動/輔助估算）
+    let energy_used: u32 = ctx
+        .active_skills
+        .iter()
+        .chain(ctx.passive_skills.iter())
+        .filter(|s| !s.name.trim().is_empty())
+        .map(|s| 15 + s.supports.iter().flatten().count() as u32 * 18)
+        .sum();
+
+    let mut enemy_debuffs = Vec::new();
+    if total_taken_pct.abs() > 0.05 {
+        enemy_debuffs.push(format!("敵人承受 {:+.1}% 傷害", total_taken_pct));
+    }
+    if agg.pen_elem[ElemIdx::Fire as usize] > 0.0 {
+        enemy_debuffs.push(format!("火焰抗性穿透 +{:.1}%", agg.pen_elem[ElemIdx::Fire as usize]));
+    }
+    if agg.pen_elem[ElemIdx::Cold as usize] > 0.0 {
+        enemy_debuffs.push(format!("冰冷抗性穿透 +{:.1}%", agg.pen_elem[ElemIdx::Cold as usize]));
+    }
+    if agg.pen_elem[ElemIdx::Lightning as usize] > 0.0 {
+        enemy_debuffs.push(format!("閃電抗性穿透 +{:.1}%", agg.pen_elem[ElemIdx::Lightning as usize]));
+    }
+    if agg.pen_elem[ElemIdx::Erosion as usize] > 0.0 {
+        enemy_debuffs.push(format!("腐蝕抗性穿透 +{:.1}%", agg.pen_elem[ElemIdx::Erosion as usize]));
+    }
+    if agg.pen_armor_pct > 0.0 {
+        enemy_debuffs.push(format!("護甲減傷穿透 +{:.1}%", agg.pen_armor_pct));
+    }
+
+    let offhand_speed = if !skill.is_spell && !offhand_locked && ctx.equipped.contains_key(&GearSlot::WeaponOff) {
+        effective_speed
+    } else {
+        0.0
+    };
+
+    let sheet = CharacterSheet {
+        skill_tags: skill.tags_display,
+        is_spell: skill.is_spell,
+        main_attr_label,
+        main_attr_more_pct,
+        strength: final_str.round(),
+        dexterity: final_dex.round(),
+        intelligence: final_int.round(),
+        max_life: final_life.round(),
+        life_inc_pct: agg.life_inc,
+        life_more_pct: (life_more_factor - 1.0) * 100.0,
+        life_from_str: (life_from_str * 10.0).round() / 10.0,
+        max_mana: final_mana.round(),
+        mana_inc_pct: agg.mana_inc,
+        mana_more_pct: (mana_more_factor - 1.0) * 100.0,
+        mana_from_int: (mana_from_int * 10.0).round() / 10.0,
+        sealed_mana_comp_pct: agg.sealed_mana_comp_pct,
+        aura_effect_pct: agg.aura_effect_pct,
+        max_energy_shield: final_es.round(),
+        es_inc_pct: es_total_inc,
+        es_more_pct: (es_more_factor - 1.0) * 100.0,
+        es_inc_from_int: (es_inc_from_int * 100.0).round() / 100.0,
+        energy_used,
+        energy_max: 525,
+        fire_res_pct: fire_res,
+        cold_res_pct: cold_res,
+        lightning_res_pct: light_res,
+        erosion_res_pct: ero_res,
+        fire_res_cap: fire_cap,
+        cold_res_cap: cold_cap,
+        lightning_res_cap: light_cap,
+        erosion_res_cap: ero_cap,
+        main_hand_speed: effective_speed,
+        off_hand_speed: offhand_speed,
+        effective_crit_rating: final_crit_rating.round(),
+        added_phys: agg.added_flat[ElemIdx::Phys as usize],
+        added_fire: agg.added_flat[ElemIdx::Fire as usize],
+        added_cold: agg.added_flat[ElemIdx::Cold as usize],
+        added_lightning: agg.added_flat[ElemIdx::Lightning as usize],
+        added_erosion: agg.added_flat[ElemIdx::Erosion as usize],
+        pen_fire_pct: ctx.baseline.penetration_pct + agg.pen_elem[ElemIdx::Fire as usize],
+        pen_cold_pct: ctx.baseline.penetration_pct + agg.pen_elem[ElemIdx::Cold as usize],
+        pen_lightning_pct: ctx.baseline.penetration_pct + agg.pen_elem[ElemIdx::Lightning as usize],
+        pen_erosion_pct: ctx.baseline.penetration_pct + agg.pen_elem[ElemIdx::Erosion as usize],
+        pen_armor_pct: agg.pen_armor_pct,
+        skill_area_pct: agg.skill_area_pct,
+        projectile_count: agg.projectile_count,
+        reap_recovery_pct: agg.reap_recovery_pct,
+        armor: final_armor.round(),
+        armor_inc_pct: agg.armor_inc,
+        armor_more_pct: (armor_more_factor - 1.0) * 100.0,
+        armor_phys_mit_pct: (armor_phys_mit * 1000.0).round() / 10.0,
+        armor_non_phys_mit_pct: (armor_non_phys_mit * 1000.0).round() / 10.0,
+        evasion: final_evasion.round(),
+        evasion_inc_pct: evasion_total_inc,
+        evasion_more_pct: (evasion_more_factor - 1.0) * 100.0,
+        evasion_inc_from_dex: (evasion_inc_from_dex * 100.0).round() / 100.0,
+        attack_dodge_pct: (dodge_chance * 1000.0).round() / 10.0,
+        spell_dodge_pct: (dodge_chance * 1000.0).round() / 10.0,
+        block_cap_pct: block_cap,
+        attack_block_pct: atk_block,
+        spell_block_pct: spl_block,
+        hit_dr_pct: agg.hit_dr_pct,
+        global_dr_pct: total_global_dr,
+        phys_dr_pct: agg.phys_dr_pct,
+        elem_dr_pct: agg.elem_dr_pct,
+        ailment_avoid_pct: ero_res.clamp(0.0, 100.0),
+        dot_dr_pct: agg.dot_dr_pct,
+        max_hit_phys,
+        max_hit_fire,
+        max_hit_cold,
+        max_hit_lightning: max_hit_light,
+        max_hit_erosion: max_hit_ero,
+        move_speed_inc_pct: agg.move_speed_inc,
+        move_speed_more_pct: (ms_more_factor - 1.0) * 100.0,
+        move_speed_total_pct: ms_total_pct,
+        move_speed_mps: (ms_mps * 100.0).round() / 100.0,
+        enemy_debuffs,
+    };
+
+    let survival = SurvivalBreakdown {
+        total_pool: total_pool.round(),
+        phys_mitigation_pct: sheet.armor_phys_mit_pct,
+        ehp_phys,
+        ehp_fire,
+        ehp_cold,
+        ehp_lightning: ehp_light,
+        ehp_erosion: ehp_ero,
+    };
 
     DpsResult {
         estimated_dps: (estimated_dps * 100.0).round() / 100.0,
         avg_hit: (avg_hit * 100.0).round() / 100.0,
         buckets: BucketBreakdown {
             skill_flat_avg: (skill_flat_avg * 100.0).round() / 100.0,
-            added_flat_avg: (added_flat_avg * 100.0).round() / 100.0,
+            added_flat_avg: (total_added_flat_avg * 100.0).round() / 100.0,
             base_flat_avg: (base_flat_avg * 100.0).round() / 100.0,
-            total_inc_pct,
-            increased_factor,
-            more_factor,
+            total_inc_pct: eff_inc_pct,
+            increased_factor: eff_inc_factor,
+            more_factor: eff_more_factor,
             total_taken_pct,
             taken_factor,
             crit_factor,
@@ -523,11 +1539,12 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
             total_speed_inc_pct,
             speed_more_factor,
             effective_speed,
-            total_penetration_pct,
-            effective_enemy_res_pct,
-            resistance_factor,
+            total_penetration_pct: eff_pen_pct,
+            effective_enemy_res_pct: eff_enemy_res_pct,
+            resistance_factor: eff_res_factor,
         },
-        survival: calculate_survival(ctx),
+        survival,
+        sheet,
         active_affix_count: agg.active_affix_count,
         unverified_count: agg.unverified_notes.len(),
         unverified_notes: agg.unverified_notes,
@@ -602,6 +1619,7 @@ pub fn calculate_marginal_gains(
         ("+15% 攻擊與施法速度", "+15% 攻擊與施法速度"),
         ("+10% 抗性穿透", "+10% 抗性穿透"),
         ("+10% 雙倍傷害機率", "+10% 雙倍傷害機率"),
+        ("+40 全屬性 (主屬性額外增傷)", "+40 全屬性"),
         ("附加 30 - 60 點傷", "附加 30 - 60 點火焰傷害"),
     ];
 
