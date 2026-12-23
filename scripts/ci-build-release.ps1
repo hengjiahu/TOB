@@ -23,9 +23,15 @@ Set-Content -Path $cargoTomlPath -Value $updatedContent -Encoding UTF8 -NoNewlin
 $targetDir = Join-Path $crateDir "target"
 $env:CARGO_TARGET_DIR = $targetDir
 
-Write-Host "==> 執行 Rust Release 編譯 (cargo build --release)"
+Write-Host "==> 執行 Rust 自動化測試 (cargo test)"
 Push-Location $crateDir
 try {
+    cargo test
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo test 執行失敗，已中止 Release 編譯，結束碼：$LASTEXITCODE"
+    }
+
+    Write-Host "==> 測試通過，執行 Rust Release 編譯 (cargo build --release)"
     cargo build --release
     if ($LASTEXITCODE -ne 0) {
         throw "cargo build --release 執行失敗，結束碼：$LASTEXITCODE"
