@@ -767,28 +767,41 @@ fn test_tlidb_revival_affixes_lv1_extra_slot_and_trait_icons() {
 #[test]
 fn test_llm_providers_presets_vision_prompt_and_ollama_url() {
     use tli_assistant::llm::{
-        build_analysis_prompt, ollama_tags_url, LlmConfig, LlmProviderKind,
+        build_analysis_prompt, models_list_endpoint, ollama_tags_url, LlmConfig, LlmProviderKind,
     };
 
-    // 1. Every provider has at least one preset model and valid defaults
+    // 1. Every provider (including Anthropic) has up-to-date presets and valid defaults
+    assert!(LlmProviderKind::ALL.contains(&LlmProviderKind::Anthropic));
     for &kind in LlmProviderKind::ALL {
         assert!(!kind.model_presets().is_empty());
         assert!(!kind.default_model().is_empty());
         assert!(!kind.default_base_url().is_empty());
         assert!(!kind.provider_guide_note().is_empty());
     }
+    assert_eq!(LlmProviderKind::Gemini.default_model(), "gemini-3.8-flash");
+    assert_eq!(LlmProviderKind::OpenAI.default_model(), "gpt-5.6-luna");
+    assert_eq!(LlmProviderKind::Anthropic.default_model(), "claude-sonnet-5-6");
+    assert_eq!(LlmProviderKind::DeepSeek.default_model(), "deepseek-flash");
 
-    // 2. Connection readiness check: cloud providers require API key, Ollama does not
+    // 2. Connection readiness & vision check
     let mut cfg = LlmConfig::default();
     assert_eq!(cfg.provider, LlmProviderKind::Gemini);
     assert!(!cfg.is_connected());
     cfg.api_key = "AIzaTestKey123".to_string();
     assert!(cfg.is_connected());
     assert!(cfg.supports_vision());
+    assert!(models_list_endpoint(&cfg).contains("/models?key=AIzaTestKey123"));
+
+    // Anthropic direct provider
+    cfg.provider = LlmProviderKind::Anthropic;
+    cfg.base_url = LlmProviderKind::Anthropic.default_base_url().to_string();
+    cfg.model = LlmProviderKind::Anthropic.default_model().to_string();
+    assert!(cfg.supports_vision());
+    assert_eq!(models_list_endpoint(&cfg), "https://api.anthropic.com/v1/models");
 
     // DeepSeek text-only models must report supports_vision == false
     cfg.provider = LlmProviderKind::DeepSeek;
-    cfg.model = "deepseek-chat".to_string();
+    cfg.model = "deepseek-flash".to_string();
     assert!(!cfg.supports_vision());
 
     // Ollama does not require API key; vision depends on model
@@ -798,7 +811,7 @@ fn test_llm_providers_presets_vision_prompt_and_ollama_url() {
     cfg.model = "qwen2.5vl:7b".to_string();
     assert!(cfg.is_connected());
     assert!(cfg.supports_vision());
-    cfg.model = "qwen2.5:7b".to_string();
+    cfg.model = "qwen3:8b".to_string();
     assert!(!cfg.supports_vision());
 
     // 3. Ollama /api/tags URL normalization

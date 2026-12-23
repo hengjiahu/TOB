@@ -10,7 +10,7 @@ use crate::calculator::{
 use crate::capture::{capture_clipboard_image_base64, capture_primary_screen_base64};
 use crate::llm::{
     analyze_build_with_llm, build_analysis_prompt, extract_tooltip_lines_from_image,
-    fetch_ollama_models, test_llm_connection, ConnectionTestResult, LlmConfig, LlmProviderKind,
+    fetch_available_models, test_llm_connection, ConnectionTestResult, LlmConfig, LlmProviderKind,
 };
 use crate::models::{
     default_conditions, BuildContext, DamageBucket, EquipmentItem, GearKind, GearSlot,
@@ -175,17 +175,18 @@ pub struct TliDesktopApp {
     ai_analysis_tx: Sender<Result<String, String>>,
     ai_analysis_rx: Receiver<Result<String, String>>,
 
-    // Async AI Connection Test, Ollama Model Discovery & Non-blocking OCR
+    // Async AI Connection Test, Universal Live Model Discovery & Non-blocking OCR
     show_api_key: bool,
     llm_test_running: bool,
     llm_test_status: Option<Result<String, String>>,
     llm_test_tx: Sender<Result<ConnectionTestResult, String>>,
     llm_test_rx: Receiver<Result<ConnectionTestResult, String>>,
-    ollama_models_loading: bool,
-    ollama_detected_models: Vec<String>,
-    ollama_models_status: String,
-    ollama_models_tx: Sender<Result<Vec<String>, String>>,
-    ollama_models_rx: Receiver<Result<Vec<String>, String>>,
+    live_models_loading: bool,
+    live_detected_models: Vec<String>,
+    live_models_status: String,
+    live_models_search: String,
+    live_models_tx: Sender<Result<Vec<String>, String>>,
+    live_models_rx: Receiver<Result<Vec<String>, String>>,
     ocr_running: bool,
     ocr_tx: Sender<(GearSlot, Result<Vec<String>, String>)>,
     ocr_rx: Receiver<(GearSlot, Result<Vec<String>, String>)>,
@@ -279,7 +280,7 @@ impl TliDesktopApp {
         let cached_gains = calculate_marginal_gains(&sandbox_bd, include_unverified);
         let (ai_analysis_tx, ai_analysis_rx) = mpsc::channel();
         let (llm_test_tx, llm_test_rx) = mpsc::channel();
-        let (ollama_models_tx, ollama_models_rx) = mpsc::channel();
+        let (live_models_tx, live_models_rx) = mpsc::channel();
         let (ocr_tx, ocr_rx) = mpsc::channel();
 
         Self {
@@ -308,11 +309,12 @@ impl TliDesktopApp {
             llm_test_status: None,
             llm_test_tx,
             llm_test_rx,
-            ollama_models_loading: false,
-            ollama_detected_models: Vec::new(),
-            ollama_models_status: String::new(),
-            ollama_models_tx,
-            ollama_models_rx,
+            live_models_loading: false,
+            live_detected_models: Vec::new(),
+            live_models_status: String::new(),
+            live_models_search: String::new(),
+            live_models_tx,
+            live_models_rx,
             ocr_running: false,
             ocr_tx,
             ocr_rx,
@@ -414,20 +416,21 @@ impl TliDesktopApp {
             }
         }
 
-        // 1c. Poll async Ollama local model discovery
-        while let Ok(res) = self.ollama_models_rx.try_recv() {
-            self.ollama_models_loading = false;
+        // 1c. Poll async live model list discovery (all providers)
+        while let Ok(res) = self.live_models_rx.try_recv() {
+            self.live_models_loading = false;
             match res {
                 Ok(models) => {
                     let count = models.len();
-                    self.ollama_detected_models = models;
-                    self.ollama_models_status = format!("✅ 偵測到 {} 個本機已安裝模型（點選即可套用）", count);
-                    self.status_message = self.ollama_models_status.clone();
+                    self.live_detected_models = models;
+                    self.live_models_status =
+                        format!("✅ 已即時同步 {} 個可用模型（點選即可套用）", count);
+                    self.status_message = self.live_models_status.clone();
                 }
                 Err(err) => {
-                    self.ollama_detected_models.clear();
-                    self.ollama_models_status = format!("❌ {}", err);
-                    self.status_message = format!("偵測 Ollama 模型失敗：{}", err);
+                    self.live_detected_models.clear();
+                    self.live_models_status = format!("❌ {}", err);
+                    self.status_message = format!("拉取模型清單失敗：{}", err);
                 }
             }
         }
@@ -4800,6 +4803,9 @@ impl TliDesktopApp {
                             self.llm_config.base_url = kind.default_base_url().to_string();
                             self.llm_config.model = kind.default_model().to_string();
                             self.llm_test_status = None;
+                            self.live_detected_models.clear();
+                            self.live_models_status.clear();
+                            self.live_models_search.clear();
                             llm_dirty = true;
                         }
                     }
@@ -4884,56 +4890,97 @@ impl TliDesktopApp {
                     }
                 });
 
-                // Ollama-specific: Auto-detect locally installed models
-                if cur_provider == LlmProviderKind::Ollama {
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        let btn_text = if self.ollama_models_loading {
-                            "⏳ 正在掃描本機 Ollama..."
-                        } else {
-                            "🔍 偵測本機已安裝模型"
-                        };
-                        if ui
-                            .add_enabled(!self.ollama_models_loading, egui::Button::new(btn_text))
-                            .clicked()
-                        {
-                            self.ollama_models_loading = true;
-                            self.ollama_models_status = "正在查詢本機 Ollama...".to_string();
-                            let base = self.llm_config.base_url.clone();
-                            let tx = self.ollama_models_tx.clone();
-                            let ctx_clone = ui.ctx().clone();
-                            std::thread::spawn(move || {
-                                let res = fetch_ollama_models(&base);
-                                let _ = tx.send(res);
-                                ctx_clone.request_repaint();
-                            });
-                        }
-                        if !self.ollama_models_status.is_empty() {
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(&self.ollama_models_status)
-                                        .small()
-                                        .color(TEXT_MUTED),
-                                )
-                                .wrap(),
-                            );
-                        }
-                    });
-                    if !self.ollama_detected_models.is_empty() {
-                        ui.add_space(4.0);
-                        let detected = self.ollama_detected_models.clone();
-                        ui.horizontal_wrapped(|ui| {
-                            ui.weak("本機模型:");
-                            for m in detected {
-                                let active = self.llm_config.model == m;
-                                if ui.selectable_label(active, &m).clicked() {
-                                    self.llm_config.model = m;
-                                    self.llm_test_status = None;
-                                    llm_dirty = true;
-                                }
-                            }
+                // Universal live model discovery (Gemini / OpenAI / Anthropic / DeepSeek / OpenRouter / Custom / Ollama)
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    let btn_text = if self.live_models_loading {
+                        "⏳ 正在即時查詢官方模型清單..."
+                    } else if cur_provider == LlmProviderKind::Ollama {
+                        "🔍 偵測本機已安裝模型"
+                    } else {
+                        "🔄 從官方 API 即時拉取最新可用模型"
+                    };
+                    if ui
+                        .add_enabled(!self.live_models_loading, egui::Button::new(btn_text))
+                        .clicked()
+                    {
+                        self.live_models_loading = true;
+                        self.live_models_status = format!(
+                            "正在向 {} 查詢最新可用模型清單...",
+                            cur_provider.short_label()
+                        );
+                        let cfg = self.llm_config.clone();
+                        let tx = self.live_models_tx.clone();
+                        let ctx_clone = ui.ctx().clone();
+                        std::thread::spawn(move || {
+                            let res = fetch_available_models(&cfg);
+                            let _ = tx.send(res);
+                            ctx_clone.request_repaint();
                         });
                     }
+                    if !self.live_models_status.is_empty() {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&self.live_models_status)
+                                    .small()
+                                    .color(TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+                    }
+                });
+
+                if !self.live_detected_models.is_empty() {
+                    ui.add_space(4.0);
+                    egui::Frame::none()
+                        .fill(BG_INNER_CARD)
+                        .stroke(egui::Stroke::new(1.0_f32, STEEL_DARK))
+                        .rounding(egui::Rounding::same(5.0))
+                        .inner_margin(egui::Margin::same(6.0))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            if self.live_detected_models.len() > 8 {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.weak("篩選模型:");
+                                    let sw = (ui.available_width() - 90.0).clamp(120.0, 260.0);
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut self.live_models_search)
+                                            .desired_width(sw)
+                                            .hint_text("輸入關鍵字如 flash / gpt-6 / claude / deepseek"),
+                                    );
+                                });
+                                ui.add_space(4.0);
+                            }
+                            let q = self.live_models_search.trim().to_ascii_lowercase();
+                            let filtered: Vec<String> = self
+                                .live_detected_models
+                                .iter()
+                                .filter(|m| q.is_empty() || m.to_ascii_lowercase().contains(&q))
+                                .cloned()
+                                .collect();
+                            let total_matched = filtered.len();
+                            let limit = 24usize;
+                            ui.horizontal_wrapped(|ui| {
+                                for m in filtered.iter().take(limit) {
+                                    let active = self.llm_config.model == *m;
+                                    if ui.selectable_label(active, m).clicked() {
+                                        self.llm_config.model = m.clone();
+                                        self.llm_test_status = None;
+                                        llm_dirty = true;
+                                    }
+                                }
+                            });
+                            if total_matched > limit {
+                                ui.colored_label(
+                                    TEXT_MUTED,
+                                    egui::RichText::new(format!(
+                                        "僅顯示前 {} / {} 個模型，請輸入關鍵字縮小範圍。",
+                                        limit, total_matched
+                                    ))
+                                    .small(),
+                                );
+                            }
+                        });
                 }
 
                 ui.add_space(10.0);

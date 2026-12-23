@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 pub enum LlmProviderKind {
     Gemini,
     OpenAI,
+    Anthropic,
     DeepSeek,
     OpenRouter,
     CustomOpenAI,
@@ -26,10 +27,13 @@ pub struct ConnectionTestResult {
     pub reply_preview: String,
 }
 
+const ANTHROPIC_API_VERSION: &str = "2023-06-01";
+
 impl LlmProviderKind {
     pub const ALL: &'static [LlmProviderKind] = &[
         LlmProviderKind::Gemini,
         LlmProviderKind::OpenAI,
+        LlmProviderKind::Anthropic,
         LlmProviderKind::DeepSeek,
         LlmProviderKind::OpenRouter,
         LlmProviderKind::CustomOpenAI,
@@ -40,6 +44,7 @@ impl LlmProviderKind {
         match self {
             LlmProviderKind::Gemini => "Gemini (推薦免費)",
             LlmProviderKind::OpenAI => "OpenAI",
+            LlmProviderKind::Anthropic => "Claude (Anthropic)",
             LlmProviderKind::DeepSeek => "DeepSeek",
             LlmProviderKind::OpenRouter => "OpenRouter",
             LlmProviderKind::CustomOpenAI => "自訂 OpenAI 相容",
@@ -51,6 +56,7 @@ impl LlmProviderKind {
         match self {
             LlmProviderKind::Gemini => "Gemini",
             LlmProviderKind::OpenAI => "OpenAI",
+            LlmProviderKind::Anthropic => "Claude",
             LlmProviderKind::DeepSeek => "DeepSeek",
             LlmProviderKind::OpenRouter => "OpenRouter",
             LlmProviderKind::CustomOpenAI => "自訂相容 API",
@@ -66,6 +72,7 @@ impl LlmProviderKind {
         match self {
             LlmProviderKind::Gemini => "https://generativelanguage.googleapis.com/v1beta",
             LlmProviderKind::OpenAI => "https://api.openai.com/v1",
+            LlmProviderKind::Anthropic => "https://api.anthropic.com/v1",
             LlmProviderKind::DeepSeek => "https://api.deepseek.com/v1",
             LlmProviderKind::OpenRouter => "https://openrouter.ai/api/v1",
             LlmProviderKind::CustomOpenAI => "https://api.openai.com/v1",
@@ -81,112 +88,156 @@ impl LlmProviderKind {
         match self {
             LlmProviderKind::Gemini => &[
                 ModelPreset {
-                    id: "gemini-2.5-flash",
-                    display_name: "Gemini 2.5 Flash",
+                    id: "gemini-3.8-flash",
+                    display_name: "Gemini 3.8 Flash",
                     supports_vision: true,
-                    note: "免費額度佳・快速均衡・支援截圖 OCR（推薦）",
+                    note: "最新 Flash 主力・快速均衡・支援截圖 OCR（推薦）",
                 },
                 ModelPreset {
-                    id: "gemini-2.5-flash-lite",
-                    display_name: "Gemini 2.5 Flash-Lite",
+                    id: "gemini-3.5-flash-lite",
+                    display_name: "Gemini 3.5 Flash-Lite",
                     supports_vision: true,
                     note: "極速超省額度・支援截圖 OCR",
                 },
                 ModelPreset {
-                    id: "gemini-2.5-pro",
-                    display_name: "Gemini 2.5 Pro",
+                    id: "gemini-4-hydrogen",
+                    display_name: "Gemini 4 Hydrogen",
                     supports_vision: true,
-                    note: "深度推理・適合複雜 BD 乘區診斷",
+                    note: "Gemini 4 高效能多模態主力",
                 },
                 ModelPreset {
-                    id: "gemini-2.0-flash",
-                    display_name: "Gemini 2.0 Flash",
+                    id: "gemini-4-neon",
+                    display_name: "Gemini 4 Neon",
                     supports_vision: true,
-                    note: "舊版穩定模型・支援截圖",
+                    note: "Gemini 4 均衡推理・適合深度 BD 診斷",
+                },
+                ModelPreset {
+                    id: "gemini-4-carbon",
+                    display_name: "Gemini 4 Carbon",
+                    supports_vision: true,
+                    note: "Gemini 4 旗艦深度分析",
+                },
+                ModelPreset {
+                    id: "gemini-4-argon",
+                    display_name: "Gemini 4 Argon",
+                    supports_vision: true,
+                    note: "Gemini 4 高階推理模型",
                 },
             ],
             LlmProviderKind::OpenAI => &[
                 ModelPreset {
-                    id: "gpt-4o-mini",
-                    display_name: "GPT-4o mini",
+                    id: "gpt-5.6-luna",
+                    display_name: "GPT-5.6 Luna",
                     supports_vision: true,
-                    note: "性價比高・支援截圖 OCR（推薦）",
+                    note: "高性價比日常主力・支援截圖 OCR（推薦）",
                 },
                 ModelPreset {
-                    id: "gpt-4.1-mini",
-                    display_name: "GPT-4.1 mini",
+                    id: "gpt-5.6-terra",
+                    display_name: "GPT-5.6 Terra",
                     supports_vision: true,
-                    note: "指令遵循強・支援截圖",
+                    note: "均衡多模態分析・支援截圖",
                 },
                 ModelPreset {
-                    id: "gpt-4.1",
-                    display_name: "GPT-4.1",
+                    id: "gpt-5.6-sol",
+                    display_name: "GPT-5.6 Sol",
                     supports_vision: true,
-                    note: "高精度分析・支援截圖",
+                    note: "深度推理旗艦・複雜 BD 乘區計算強",
                 },
                 ModelPreset {
-                    id: "gpt-4o",
-                    display_name: "GPT-4o",
+                    id: "gpt-6-luna",
+                    display_name: "GPT-6 Luna",
                     supports_vision: true,
-                    note: "全能多模態模型",
+                    note: "GPT-6 世代高效率主力",
                 },
                 ModelPreset {
-                    id: "o4-mini",
-                    display_name: "o4-mini",
+                    id: "gpt-6.2-sol",
+                    display_name: "GPT-6.2 Sol",
                     supports_vision: true,
-                    note: "數學推理強・分析較慢",
+                    note: "最新旗艦推理模型",
+                },
+            ],
+            LlmProviderKind::Anthropic => &[
+                ModelPreset {
+                    id: "claude-sonnet-5-6",
+                    display_name: "Claude Sonnet 5.6",
+                    supports_vision: true,
+                    note: "最新均衡主力・分析細緻・支援截圖 OCR（推薦）",
+                },
+                ModelPreset {
+                    id: "claude-haiku-5-5",
+                    display_name: "Claude Haiku 5.5",
+                    supports_vision: true,
+                    note: "高速低成本・支援截圖 OCR",
+                },
+                ModelPreset {
+                    id: "claude-opus-5-6",
+                    display_name: "Claude Opus 5.6",
+                    supports_vision: true,
+                    note: "最高階深度推理・適合極限配裝分析",
+                },
+                ModelPreset {
+                    id: "claude-fable-5-2",
+                    display_name: "Claude Fable 5.2",
+                    supports_vision: true,
+                    note: "進階綜合推理與說明",
                 },
             ],
             LlmProviderKind::DeepSeek => &[
                 ModelPreset {
-                    id: "deepseek-chat",
-                    display_name: "DeepSeek-V3 (deepseek-chat)",
+                    id: "deepseek-flash",
+                    display_name: "DeepSeek V4.1 Flash (deepseek-flash)",
                     supports_vision: false,
-                    note: "超便宜・中文強・僅文字（不支援截圖 OCR）",
+                    note: "最新主力・原生支援思考模式・僅文字（不支援截圖）",
                 },
                 ModelPreset {
-                    id: "deepseek-reasoner",
-                    display_name: "DeepSeek-R1 (deepseek-reasoner)",
+                    id: "deepseek-v4-pro",
+                    display_name: "DeepSeek V4 Pro (deepseek-v4-pro)",
                     supports_vision: false,
-                    note: "深度思考推理・僅文字（不支援截圖 OCR）",
+                    note: "高階深度推理・僅文字（不支援截圖 OCR）",
                 },
             ],
             LlmProviderKind::OpenRouter => &[
                 ModelPreset {
-                    id: "google/gemini-2.5-flash",
-                    display_name: "Gemini 2.5 Flash (via OpenRouter)",
+                    id: "openrouter/auto",
+                    display_name: "OpenRouter Auto（自動路由）",
                     supports_vision: true,
-                    note: "速度快・支援截圖",
+                    note: "自動挑選當下最佳模型・永不過時（推薦）",
                 },
                 ModelPreset {
-                    id: "openai/gpt-4o-mini",
-                    display_name: "GPT-4o mini (via OpenRouter)",
+                    id: "google/gemini-4-hydrogen",
+                    display_name: "Gemini 4 Hydrogen (via OpenRouter)",
                     supports_vision: true,
-                    note: "性價比高・支援截圖",
+                    note: "速度快・支援截圖 OCR",
                 },
                 ModelPreset {
-                    id: "anthropic/claude-sonnet-4",
-                    display_name: "Claude Sonnet 4 (via OpenRouter)",
+                    id: "openai/gpt-6-luna",
+                    display_name: "GPT-6 Luna (via OpenRouter)",
                     supports_vision: true,
-                    note: "分析細緻・支援截圖",
+                    note: "高性價比・支援截圖 OCR",
                 },
                 ModelPreset {
-                    id: "deepseek/deepseek-chat-v3-0324",
-                    display_name: "DeepSeek V3 (via OpenRouter)",
+                    id: "anthropic/claude-sonnet-5.5",
+                    display_name: "Claude Sonnet 5.5 (via OpenRouter)",
+                    supports_vision: true,
+                    note: "分析細緻・支援截圖 OCR",
+                },
+                ModelPreset {
+                    id: "anthropic/claude-opus-5.5",
+                    display_name: "Claude Opus 5.5 (via OpenRouter)",
+                    supports_vision: true,
+                    note: "旗艦深度診斷・支援截圖 OCR",
+                },
+                ModelPreset {
+                    id: "deepseek/deepseek-v4.1-flash",
+                    display_name: "DeepSeek V4.1 Flash (via OpenRouter)",
                     supports_vision: false,
-                    note: "高性價比純文字分析",
-                },
-                ModelPreset {
-                    id: "meta-llama/llama-4-maverick:free",
-                    display_name: "Llama 4 Maverick (Free)",
-                    supports_vision: true,
-                    note: "OpenRouter 免費層模型",
+                    note: "超高性價比純文字分析",
                 },
             ],
             LlmProviderKind::CustomOpenAI => &[
                 ModelPreset {
-                    id: "gpt-4o-mini",
-                    display_name: "自訂模型（請於下方輸入 Model ID）",
+                    id: "gpt-5.6-luna",
+                    display_name: "自訂模型（建議直接按下方即時拉取清單）",
                     supports_vision: true,
                     note: "適用於中轉站、Groq、SiliconFlow、LM Studio 等",
                 },
@@ -202,19 +253,19 @@ impl LlmProviderKind {
                     id: "gemma3:12b",
                     display_name: "Gemma 3 12B",
                     supports_vision: true,
-                    note: "多模態均衡・支援截圖",
+                    note: "多模態均衡・支援截圖 OCR",
                 },
                 ModelPreset {
-                    id: "qwen2.5:7b",
-                    display_name: "Qwen 2.5 7B",
+                    id: "qwen3:8b",
+                    display_name: "Qwen 3 8B",
                     supports_vision: false,
-                    note: "輕量純文字分析・速度快",
+                    note: "新一代輕量純文字分析・速度快",
                 },
                 ModelPreset {
-                    id: "qwen2.5:14b",
-                    display_name: "Qwen 2.5 14B",
+                    id: "qwen3:14b",
+                    display_name: "Qwen 3 14B",
                     supports_vision: false,
-                    note: "較強純文字 BD 分析（需約 10GB 顯存）",
+                    note: "新一代高階純文字 BD 分析（需約 10GB 顯存）",
                 },
                 ModelPreset {
                     id: "llama3.2-vision:11b",
@@ -230,6 +281,7 @@ impl LlmProviderKind {
         match self {
             LlmProviderKind::Gemini => Some("https://aistudio.google.com/apikey"),
             LlmProviderKind::OpenAI => Some("https://platform.openai.com/api-keys"),
+            LlmProviderKind::Anthropic => Some("https://console.anthropic.com/settings/keys"),
             LlmProviderKind::DeepSeek => Some("https://platform.deepseek.com/api_keys"),
             LlmProviderKind::OpenRouter => Some("https://openrouter.ai/keys"),
             LlmProviderKind::CustomOpenAI => None,
@@ -241,6 +293,7 @@ impl LlmProviderKind {
         match self {
             LlmProviderKind::Gemini => "🔗 前往 Google AI Studio 免費領取 API Key",
             LlmProviderKind::OpenAI => "🔗 前往 OpenAI Platform 管理 API Key",
+            LlmProviderKind::Anthropic => "🔗 前往 Anthropic Console 管理 API Key",
             LlmProviderKind::DeepSeek => "🔗 前往 DeepSeek 開放平台取得 API Key",
             LlmProviderKind::OpenRouter => "🔗 前往 OpenRouter 取得 API Key",
             LlmProviderKind::CustomOpenAI => "",
@@ -252,6 +305,7 @@ impl LlmProviderKind {
         match self {
             LlmProviderKind::Gemini => "貼上 AIza... 開頭的 Gemini API Key",
             LlmProviderKind::OpenAI => "貼上 sk-... 開頭的 OpenAI API Key",
+            LlmProviderKind::Anthropic => "貼上 sk-ant-... 開頭的 Anthropic API Key",
             LlmProviderKind::DeepSeek => "貼上 sk-... 開頭的 DeepSeek API Key",
             LlmProviderKind::OpenRouter => "貼上 sk-or-... 開頭的 OpenRouter API Key",
             LlmProviderKind::CustomOpenAI => "貼上中轉站 / 服務商提供的 API Key",
@@ -262,22 +316,25 @@ impl LlmProviderKind {
     pub fn provider_guide_note(&self) -> &'static str {
         match self {
             LlmProviderKind::Gemini => {
-                "最推薦給一般玩家：使用 Google 帳號登入 AI Studio 即可免費建立 API Key（無需綁卡），支援 BD 分析與裝備截圖辨識。"
+                "最推薦給一般玩家：使用 Google 帳號登入 AI Studio 即可免費建立 API Key（無需綁卡），填完後可按「即時拉取最新模型」取得當前帳號可用版本。"
             }
             LlmProviderKind::OpenAI => {
-                "注意：ChatGPT Plus / Pro 網頁月費與 API 分開計費，需於 OpenAI Platform 另外儲值才能使用 API Key。"
+                "注意：ChatGPT Plus / Pro 網頁月費與 API 分開計費，需於 OpenAI Platform 另外儲值。支援直接點下方按鈕即時同步最新 GPT 模型清單。"
+            }
+            LlmProviderKind::Anthropic => {
+                "注意：Claude Pro / Max 網頁月費與 API 分開計費，需於 Anthropic Console 儲值。原生支援 Claude 5.x 與裝備截圖 OCR。"
             }
             LlmProviderKind::DeepSeek => {
                 "單價極低、中文 BD 分析品質佳；但官方模型目前僅支援純文字，無法用於裝備截圖 OCR。"
             }
             LlmProviderKind::OpenRouter => {
-                "單一金鑰即可切換 Gemini / GPT / Claude / DeepSeek 等數百種模型，亦提供多款 :free 免費模型。"
+                "單一金鑰即可切換 Gemini / GPT / Claude / DeepSeek 等數百種最新模型，亦可點下方按鈕即時拉取全站清單。"
             }
             LlmProviderKind::CustomOpenAI => {
-                "相容任何提供 /chat/completions 介面的服務（如 Groq、SiliconFlow、LM Studio、第三方中轉站）。"
+                "相容任何提供 /v1/models 與 /v1/chat/completions 介面的服務（如 Groq、SiliconFlow、LM Studio、第三方中轉站）。"
             }
             LlmProviderKind::Ollama => {
-                "完全免費且離線運行於自己的電腦，請先啟動本機 Ollama 並下載模型（可點下方「偵測本機模型」自動帶入）。"
+                "完全免費且離線運行於自己的電腦，請先啟動本機 Ollama 並下載模型（點下方按鈕可自動偵測本機已安裝清單）。"
             }
         }
     }
@@ -303,7 +360,7 @@ impl Default for LlmConfig {
 }
 
 impl LlmConfig {
-    /// 檢查是否已填寫基本 AI 連線設定（Gemini / OpenAI / DeepSeek / OpenRouter / 自訂需填 API Key；Ollama 需填位址與模型）
+    /// 檢查是否已填寫基本 AI 連線設定
     pub fn is_connected(&self) -> bool {
         let has_model = !self.model.trim().is_empty();
         let has_url = !self.base_url.trim().is_empty();
@@ -327,13 +384,18 @@ impl LlmConfig {
         }
         let lower = model_id.to_ascii_lowercase();
         if matches!(self.provider, LlmProviderKind::DeepSeek)
+            || lower.contains("deepseek-flash")
+            || lower.contains("deepseek-v4")
             || lower.contains("deepseek-chat")
             || lower.contains("deepseek-reasoner")
             || lower.contains("deepseek-r1")
         {
             return false;
         }
-        if matches!(self.provider, LlmProviderKind::Gemini) {
+        if matches!(
+            self.provider,
+            LlmProviderKind::Gemini | LlmProviderKind::Anthropic
+        ) {
             return true;
         }
         if matches!(self.provider, LlmProviderKind::Ollama) {
@@ -341,6 +403,7 @@ impl LlmConfig {
                 || lower.contains("vision")
                 || lower.contains("llava")
                 || lower.contains("gemma3")
+                || lower.contains("gemma4")
                 || lower.contains("minicpm-v")
                 || lower.contains("moondream");
         }
@@ -363,9 +426,9 @@ pub fn build_analysis_prompt(build_summary: &str) -> String {
 fn friendly_http_error(provider: LlmProviderKind, status: reqwest::StatusCode, body: &str) -> String {
     let snippet: String = body.chars().take(240).collect();
     let hint = match status.as_u16() {
-        400 => "請求格式錯誤或模型名稱不正確（請檢查 Model 名稱與該模型是否支援目前功能）",
+        400 => "請求格式錯誤或模型名稱不正確（建議點「🔄 即時拉取最新模型」挑選該帳號可用型號）",
         401 | 403 => "API Key 無效、權限不足或已過期（提醒：ChatGPT Plus / Claude Pro 網頁月費無法直接當 API Key 使用）",
-        404 => "找不到指定的 API 端點或模型（請檢查 Base URL 與 Model 名稱）",
+        404 => "找不到指定的 API 端點或模型已停用（請點「🔄 即時拉取最新模型」更新為最新可用型號）",
         429 => "API 額度不足或觸發每分鐘頻率限制（Rate Limit），請稍後再試或檢查帳戶餘額",
         500..=599 => "AI 服務商伺服器暫時忙碌或異常，請稍後重試",
         _ => "API 回傳非預期狀態碼",
@@ -387,6 +450,176 @@ fn friendly_network_error(provider: LlmProviderKind, err: &reqwest::Error) -> St
         return "無法連線到本機 Ollama，請確認已開啟 Ollama 服務且 Base URL 正確（預設 http://localhost:11434/v1）。".to_string();
     }
     format!("{} 網路連線失敗：{}", provider.short_label(), err)
+}
+
+/// 推導本機 Ollama 的 `/api/tags` 位址（兼容結尾有無 `/v1`）
+pub fn ollama_tags_url(base_url: &str) -> String {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    let root = trimmed.strip_suffix("/v1").unwrap_or(trimmed);
+    format!("{}/api/tags", root)
+}
+
+/// 推導各服務商的「查詢可用模型清單」端點 URL（方便測試與除錯）
+pub fn models_list_endpoint(config: &LlmConfig) -> String {
+    let base = config.base_url.trim().trim_end_matches('/');
+    match config.provider {
+        LlmProviderKind::Gemini => {
+            format!("{}/models?key={}&pageSize=100", base, config.api_key.trim())
+        }
+        LlmProviderKind::Ollama => ollama_tags_url(base),
+        LlmProviderKind::OpenAI
+        | LlmProviderKind::Anthropic
+        | LlmProviderKind::DeepSeek
+        | LlmProviderKind::OpenRouter
+        | LlmProviderKind::CustomOpenAI => format!("{}/models", base),
+    }
+}
+
+fn is_likely_chat_model(provider: LlmProviderKind, id: &str) -> bool {
+    let lower = id.to_ascii_lowercase();
+    let skip_keywords = [
+        "embedding",
+        "text-embedding",
+        "whisper",
+        "tts-",
+        "dall-e",
+        "moderation",
+        "transcribe",
+        "realtime",
+        "audio-preview",
+        "babbage",
+        "davinci",
+        "omni-moderation",
+        "sora",
+        "imagen",
+        "veo",
+        "aqa",
+    ];
+    if skip_keywords.iter().any(|k| lower.contains(k)) {
+        return false;
+    }
+    if provider == LlmProviderKind::OpenAI {
+        return lower.starts_with("gpt-")
+            || lower.starts_with("o1")
+            || lower.starts_with("o3")
+            || lower.starts_with("o4")
+            || lower.starts_with("chatgpt-");
+    }
+    true
+}
+
+/// 全服務商通用：向官方 API / 本機 Ollama 即時拉取當前帳號最新可用模型清單
+pub fn fetch_available_models(config: &LlmConfig) -> Result<Vec<String>, String> {
+    if config.base_url.trim().is_empty() {
+        return Err("請先填寫 Base URL。".to_string());
+    }
+    if config.provider.requires_api_key() && config.api_key.trim().is_empty() {
+        return Err(format!(
+            "請先填入 {} API Key，再點擊即時拉取最新可用模型清單。",
+            config.provider.short_label()
+        ));
+    }
+
+    let url = models_list_endpoint(config);
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let mut req = client.get(&url);
+    match config.provider {
+        LlmProviderKind::Anthropic => {
+            req = req
+                .header("x-api-key", config.api_key.trim())
+                .header("anthropic-version", ANTHROPIC_API_VERSION);
+        }
+        LlmProviderKind::OpenAI
+        | LlmProviderKind::DeepSeek
+        | LlmProviderKind::OpenRouter
+        | LlmProviderKind::CustomOpenAI => {
+            if !config.api_key.trim().is_empty() {
+                req = req.bearer_auth(config.api_key.trim());
+            }
+        }
+        LlmProviderKind::Gemini | LlmProviderKind::Ollama => {}
+    }
+
+    let resp = req
+        .send()
+        .map_err(|e| friendly_network_error(config.provider, &e))?;
+    if !resp.status().is_success() {
+        let st = resp.status();
+        let txt = resp.text().unwrap_or_default();
+        return Err(friendly_http_error(config.provider, st, &txt));
+    }
+    let v: serde_json::Value = resp.json().map_err(|e| e.to_string())?;
+
+    let mut models: Vec<String> = Vec::new();
+    match config.provider {
+        LlmProviderKind::Gemini => {
+            if let Some(arr) = v["models"].as_array() {
+                for item in arr {
+                    let supports_gen = item["supportedGenerationMethods"]
+                        .as_array()
+                        .map(|m| m.iter().any(|x| x.as_str() == Some("generateContent")))
+                        .unwrap_or(true);
+                    if !supports_gen {
+                        continue;
+                    }
+                    if let Some(raw) = item["name"].as_str() {
+                        let id = raw.strip_prefix("models/").unwrap_or(raw);
+                        if is_likely_chat_model(config.provider, id) {
+                            models.push(id.to_string());
+                        }
+                    }
+                }
+            }
+            // Reverse sort so newer versions (gemini-4 > gemini-3.8 > ...) appear first
+            models.sort_by(|a, b| b.cmp(a));
+        }
+        LlmProviderKind::Ollama => {
+            if let Some(arr) = v["models"].as_array() {
+                for item in arr {
+                    if let Some(name) = item["name"].as_str() {
+                        models.push(name.to_string());
+                    }
+                }
+            }
+        }
+        LlmProviderKind::OpenAI
+        | LlmProviderKind::Anthropic
+        | LlmProviderKind::DeepSeek
+        | LlmProviderKind::OpenRouter
+        | LlmProviderKind::CustomOpenAI => {
+            if let Some(arr) = v["data"].as_array() {
+                for item in arr {
+                    if let Some(id) = item["id"].as_str() {
+                        if is_likely_chat_model(config.provider, id) {
+                            models.push(id.to_string());
+                        }
+                    }
+                }
+            }
+            if config.provider == LlmProviderKind::OpenAI
+                || config.provider == LlmProviderKind::Anthropic
+            {
+                models.sort_by(|a, b| b.cmp(a));
+            }
+        }
+    }
+
+    models.dedup();
+    if models.is_empty() {
+        return Err(if config.provider == LlmProviderKind::Ollama {
+            "已連線到 Ollama，但尚未下載任何模型。請先執行例如 `ollama pull qwen2.5vl:7b`。".to_string()
+        } else {
+            format!(
+                "已連線到 {}，但未回傳可用的對話模型清單，請手動輸入 Model ID。",
+                config.provider.short_label()
+            )
+        });
+    }
+    Ok(models)
 }
 
 /// 真實發送極簡請求測試 AI 連線是否可用，回傳延遲毫秒數與回應預覽
@@ -434,6 +667,35 @@ pub fn test_llm_connection(config: &LlmConfig) -> Result<ConnectionTestResult, S
                 .trim()
                 .to_string()
         }
+        LlmProviderKind::Anthropic => {
+            let url = format!(
+                "{}/messages",
+                config.base_url.trim().trim_end_matches('/')
+            );
+            let body = json!({
+                "model": config.model.trim(),
+                "max_tokens": 16,
+                "messages": [{ "role": "user", "content": "Reply OK" }]
+            });
+            let resp = client
+                .post(url)
+                .header("x-api-key", config.api_key.trim())
+                .header("anthropic-version", ANTHROPIC_API_VERSION)
+                .json(&body)
+                .send()
+                .map_err(|e| friendly_network_error(config.provider, &e))?;
+            if !resp.status().is_success() {
+                let st = resp.status();
+                let txt = resp.text().unwrap_or_default();
+                return Err(friendly_http_error(config.provider, st, &txt));
+            }
+            let v: serde_json::Value = resp.json().map_err(|e| e.to_string())?;
+            v["content"][0]["text"]
+                .as_str()
+                .unwrap_or("OK")
+                .trim()
+                .to_string()
+        }
         LlmProviderKind::OpenAI
         | LlmProviderKind::DeepSeek
         | LlmProviderKind::OpenRouter
@@ -443,15 +705,17 @@ pub fn test_llm_connection(config: &LlmConfig) -> Result<ConnectionTestResult, S
                 "{}/chat/completions",
                 config.base_url.trim().trim_end_matches('/')
             );
+            let model_trim = config.model.trim();
             let mut body = json!({
-                "model": config.model.trim(),
+                "model": model_trim,
                 "messages": [{ "role": "user", "content": "Reply OK" }],
                 "max_tokens": 16
             });
-            // o-series reasoning models reject max_tokens in favor of max_completion_tokens
-            if config.model.trim().starts_with("o1")
-                || config.model.trim().starts_with("o3")
-                || config.model.trim().starts_with("o4")
+            if model_trim.starts_with("o1")
+                || model_trim.starts_with("o3")
+                || model_trim.starts_with("o4")
+                || model_trim.starts_with("gpt-5")
+                || model_trim.starts_with("gpt-6")
             {
                 if let Some(obj) = body.as_object_mut() {
                     obj.remove("max_tokens");
@@ -483,44 +747,6 @@ pub fn test_llm_connection(config: &LlmConfig) -> Result<ConnectionTestResult, S
         latency_ms: started.elapsed().as_millis(),
         reply_preview: reply.chars().take(40).collect(),
     })
-}
-
-/// 推導本機 Ollama 的 `/api/tags` 位址（兼容結尾有無 `/v1`）
-pub fn ollama_tags_url(base_url: &str) -> String {
-    let trimmed = base_url.trim().trim_end_matches('/');
-    let root = trimmed.strip_suffix("/v1").unwrap_or(trimmed);
-    format!("{}/api/tags", root)
-}
-
-/// 向本機 Ollama 查詢已安裝的模型清單
-pub fn fetch_ollama_models(base_url: &str) -> Result<Vec<String>, String> {
-    let url = ollama_tags_url(base_url);
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let resp = client
-        .get(url)
-        .send()
-        .map_err(|e| friendly_network_error(LlmProviderKind::Ollama, &e))?;
-    if !resp.status().is_success() {
-        let st = resp.status();
-        let txt = resp.text().unwrap_or_default();
-        return Err(friendly_http_error(LlmProviderKind::Ollama, st, &txt));
-    }
-    let v: serde_json::Value = resp.json().map_err(|e| e.to_string())?;
-    let mut models = Vec::new();
-    if let Some(arr) = v["models"].as_array() {
-        for item in arr {
-            if let Some(name) = item["name"].as_str() {
-                models.push(name.to_string());
-            }
-        }
-    }
-    if models.is_empty() {
-        return Err("已連線到 Ollama，但尚未下載任何模型。請先執行例如 `ollama pull qwen2.5vl:7b`。".to_string());
-    }
-    Ok(models)
 }
 
 /// 呼叫已連接的 LLM 進行《火炬之光：無限》BD 瓶頸與升級建議分析
@@ -562,6 +788,35 @@ pub fn analyze_build_with_llm(config: &LlmConfig, build_summary: &str) -> Result
                 .trim()
                 .to_string())
         }
+        LlmProviderKind::Anthropic => {
+            let url = format!(
+                "{}/messages",
+                config.base_url.trim().trim_end_matches('/')
+            );
+            let body = json!({
+                "model": config.model.trim(),
+                "max_tokens": 2048,
+                "messages": [{ "role": "user", "content": prompt }]
+            });
+            let resp = client
+                .post(url)
+                .header("x-api-key", config.api_key.trim())
+                .header("anthropic-version", ANTHROPIC_API_VERSION)
+                .json(&body)
+                .send()
+                .map_err(|e| friendly_network_error(config.provider, &e))?;
+            if !resp.status().is_success() {
+                let st = resp.status();
+                let txt = resp.text().unwrap_or_default();
+                return Err(friendly_http_error(config.provider, st, &txt));
+            }
+            let v: serde_json::Value = resp.json().map_err(|e| e.to_string())?;
+            Ok(v["content"][0]["text"]
+                .as_str()
+                .unwrap_or("（AI 未回傳文字內容）")
+                .trim()
+                .to_string())
+        }
         LlmProviderKind::OpenAI
         | LlmProviderKind::DeepSeek
         | LlmProviderKind::OpenRouter
@@ -571,14 +826,17 @@ pub fn analyze_build_with_llm(config: &LlmConfig, build_summary: &str) -> Result
                 "{}/chat/completions",
                 config.base_url.trim().trim_end_matches('/')
             );
+            let model_trim = config.model.trim();
             let mut body = json!({
-                "model": config.model.trim(),
+                "model": model_trim,
                 "temperature": 0.3,
                 "messages": [{ "role": "user", "content": prompt }]
             });
-            if config.model.trim().starts_with("o1")
-                || config.model.trim().starts_with("o3")
-                || config.model.trim().starts_with("o4")
+            if model_trim.starts_with("o1")
+                || model_trim.starts_with("o3")
+                || model_trim.starts_with("o4")
+                || model_trim.starts_with("gpt-5")
+                || model_trim.starts_with("gpt-6")
             {
                 if let Some(obj) = body.as_object_mut() {
                     obj.remove("temperature");
@@ -616,7 +874,7 @@ pub fn extract_tooltip_lines_from_image(
     }
     if !config.supports_vision() {
         return Err(format!(
-            "目前模型「{}」僅支援純文字，無法進行截圖 OCR。請至「⚙ 設定」切換支援圖片的模型（例如 Gemini 2.5 Flash、GPT-4o mini 或 Ollama qwen2.5vl:7b）。",
+            "目前模型「{}」僅支援純文字，無法進行截圖 OCR。請至「⚙ 設定」切換支援圖片的模型（例如 Gemini 3.8 Flash、GPT-5.6 Luna、Claude Sonnet 5.6 或 Ollama qwen2.5vl:7b）。",
             config.model
         ));
     }
@@ -660,6 +918,47 @@ pub fn extract_tooltip_lines_from_image(
                 .unwrap_or("")
                 .to_string()
         }
+        LlmProviderKind::Anthropic => {
+            let url = format!(
+                "{}/messages",
+                config.base_url.trim().trim_end_matches('/')
+            );
+            let body = json!({
+                "model": config.model.trim(),
+                "max_tokens": 1024,
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": "image/png",
+                                "data": image_base64
+                            }
+                        },
+                        { "type": "text", "text": prompt }
+                    ]
+                }]
+            });
+            let resp = client
+                .post(url)
+                .header("x-api-key", config.api_key.trim())
+                .header("anthropic-version", ANTHROPIC_API_VERSION)
+                .json(&body)
+                .send()
+                .map_err(|e| friendly_network_error(config.provider, &e))?;
+            if !resp.status().is_success() {
+                let st = resp.status();
+                let txt = resp.text().unwrap_or_default();
+                return Err(friendly_http_error(config.provider, st, &txt));
+            }
+            let v: serde_json::Value = resp.json().map_err(|e| e.to_string())?;
+            v["content"][0]["text"]
+                .as_str()
+                .unwrap_or("")
+                .to_string()
+        }
         LlmProviderKind::OpenAI
         | LlmProviderKind::DeepSeek
         | LlmProviderKind::OpenRouter
@@ -671,7 +970,6 @@ pub fn extract_tooltip_lines_from_image(
             );
             let body = json!({
                 "model": config.model.trim(),
-                "temperature": 0.1,
                 "messages": [{
                     "role": "user",
                     "content": [
