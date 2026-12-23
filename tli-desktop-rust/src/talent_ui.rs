@@ -771,22 +771,43 @@ fn show_active_tree_editor(
 
         let unlocked24 = spent >= 24;
         let c24 = board.slots[slot_idx].core_24_id.as_deref().and_then(find_core_talent);
-        let label24 = match c24 {
-            Some(c) => format!("★ 24點: {}", c.name),
-            None if unlocked24 => "＋ 24點核心".to_string(),
-            None => format!("24點核心 ({}/24)", spent),
+        let prism_override = board.placed_prism_in_slot(slot_idx).and_then(|(_, cfg)| {
+            let base = find_prism_base_affix(&cfg.base_affix_id)?;
+            if base.kind != "replacement_core_talent" {
+                return None;
+            }
+            let (cname, ceff) = PrismConfig::replacement_core_info(&cfg.base_affix_id)?;
+            Some((cname, ceff, cfg.keep_original_core_penalty))
+        });
+        let label24 = match (c24, prism_override) {
+            (_, Some((cname, _, None))) => format!("★ 24點: [稜鏡覆蓋] {}", cname),
+            (Some(c), Some((cname, _, Some(_)))) => format!("★ 24點: {} [+附加 {}]", c.name, cname),
+            (None, Some((cname, _, Some(_)))) => format!("★ 24點: [+附加 {}]", cname),
+            (Some(c), None) => format!("★ 24點: {}", c.name),
+            (None, None) if unlocked24 => "＋ 24點核心".to_string(),
+            (None, None) => format!("24點核心 ({}/24)", spent),
         };
-        if ui
-            .add_enabled(
-                unlocked24,
-                egui::Button::new(
-                    egui::RichText::new(label24)
-                        .font(scaled_font(ui, 11.5))
-                        .color(if c24.is_some() { EMBER_GOLD } else { TEXT_LIGHT }),
+        let mut resp24 = ui.add_enabled(
+            unlocked24,
+            egui::Button::new(
+                egui::RichText::new(label24)
+                    .font(scaled_font(ui, 11.5))
+                    .color(if c24.is_some() || prism_override.is_some() { EMBER_GOLD } else { TEXT_LIGHT }),
+            ),
+        );
+        if let Some((cname, ceff, pen)) = prism_override {
+            let tip = match pen {
+                Some(idx) => format!(
+                    "【不替換附加】{}\n效果：{}\n代價：{}",
+                    cname,
+                    ceff,
+                    PrismConfig::keep_original_penalty_text(idx)
                 ),
-            )
-            .clicked()
-        {
+                None => format!("【稜鏡覆蓋】{}\n效果：{}", cname, ceff),
+            };
+            resp24 = resp24.on_hover_text(tip);
+        }
+        if resp24.clicked() {
             state.core_picker = Some((slot_idx, 24));
         }
 
@@ -799,7 +820,14 @@ fn show_active_tree_editor(
                 .color(theme),
         );
 
-        if ui.small_button("重選").clicked() {
+        let reselect_btn = egui::Button::new(
+            egui::RichText::new("重選")
+                .font(scaled_font(ui, 11.5))
+                .color(TEXT_LIGHT),
+        )
+        .fill(egui::Color32::from_rgb(38, 44, 58))
+        .stroke(egui::Stroke::new(1.0_f32, BRONZE_BORDER));
+        if ui.add(reselect_btn).clicked() {
             board.slots[slot_idx].reset_tree();
             if board.placed_prism.as_ref().is_some_and(|p| p.slot_idx == slot_idx) {
                 board.remove_prism();
@@ -810,11 +838,21 @@ fn show_active_tree_editor(
             state.placement_mode = PlacementMode::None;
             did_reselect = true;
         }
-        if ui.small_button("清空").clicked() {
+        let clear_btn = egui::Button::new(
+            egui::RichText::new("清空")
+                .font(scaled_font(ui, 11.5))
+                .color(TEXT_LIGHT),
+        )
+        .fill(egui::Color32::from_rgb(48, 32, 34))
+        .stroke(egui::Stroke::new(1.0_f32, BRONZE_BORDER));
+        if ui.add(clear_btn).clicked() {
             board.slots[slot_idx].clear_points();
             changed = true;
         }
-        ui.checkbox(&mut state.show_node_labels, "顯示詞條");
+        ui.checkbox(
+            &mut state.show_node_labels,
+            egui::RichText::new("顯示詞條").color(TEXT_LIGHT),
+        );
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if slot_idx == 0 {
@@ -2106,6 +2144,37 @@ fn show_ethereal_prism_form(ui: &mut egui::Ui, state: &mut TalentUiState) {
             p.base_affix_id = fixed.to_string();
         }
         ui.label(egui::RichText::new(cur_base_txt).color(TEXT_LIGHT));
+        if let Some((cname, ceff)) = PrismConfig::replacement_core_info(fixed) {
+            ui.label(
+                egui::RichText::new(format!("核心天賦效果：【{}】{}", cname, ceff))
+                    .small()
+                    .color(EMBER_GOLD),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new("核心天賦替換方式（選填 [不替換] 為原天賦額外附加）")
+                    .small()
+                    .color(TEXT_MUTED),
+            );
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut p.keep_original_core_penalty, None, "替換原天賦");
+                ui.selectable_value(
+                    &mut p.keep_original_core_penalty,
+                    Some(0),
+                    "[不替換] -5% 元素抗性",
+                );
+                ui.selectable_value(
+                    &mut p.keep_original_core_penalty,
+                    Some(1),
+                    "[不替換] -30 全屬性",
+                );
+                ui.selectable_value(
+                    &mut p.keep_original_core_penalty,
+                    Some(2),
+                    "[不替換] -8% 防禦值",
+                );
+            });
+        }
     } else {
         egui::ComboBox::from_id_salt("prism_base_combo")
             .width(ui.available_width() - 8.0)
@@ -2191,9 +2260,16 @@ fn show_ethereal_prism_form(ui: &mut egui::Ui, state: &mut TalentUiState) {
                     if !q.is_empty() && !a.text.to_lowercase().contains(&q) {
                         continue;
                     }
+                    let kind_tag = if a.modifier_id.starts_with("122431") {
+                        "詭幻"
+                    } else if a.modifier_id.starts_with("123430") {
+                        "至臻"
+                    } else {
+                        "傳奇"
+                    };
                     let sel = p.legendary_gauge_affix_id.as_deref() == Some(a.modifier_id);
                     if ui
-                        .selectable_label(sel, format!("[{}] {}", a.tier, a.text))
+                        .selectable_label(sel, format!("[{} {}] {}", kind_tag, a.tier, a.text))
                         .clicked()
                     {
                         p.legendary_gauge_affix_id = Some(a.modifier_id.to_string());

@@ -1762,10 +1762,187 @@ impl TliDesktopApp {
                                     );
                                 } else {
                                     // Clean empty space (matching 91TOB when no extra slot revival is active)
-                                    ui.allocate_exact_size(
-                                        egui::vec2(mem_slot_sz, mem_slot_sz + 14.0),
-                                        egui::Sense::hover(),
-                                    );
+                                    // For 藥香師 賽琪（甘草前調）, render the linked 藥香瓶 herb selector here!
+                                    if self.sandbox_bd.hero.trait_name == "甘草前調" {
+                                        let slot2_skill = self
+                                            .sandbox_bd
+                                            .active_skills
+                                            .get(1)
+                                            .map(|s| s.name.trim())
+                                            .filter(|n| !n.is_empty())
+                                            .unwrap_or("未裝備")
+                                            .to_string();
+                                        let lv45_unlocked = self.sandbox_bd.hero.is_trait_tier_unlocked(0);
+                                        ui.add_space(2.0);
+                                        ui.label(
+                                            egui::RichText::new("藥香瓶藥材")
+                                                .size(scaled_size(ui, 9.0))
+                                                .color(egui::Color32::from_rgb(0x4A, 0xDE, 0x80)),
+                                        )
+                                        .on_hover_text(format!(
+                                            "連動主動技能 #2（目前：{}）\n甘草前調提供 2 格基礎藥材；Lv.45 辛味通竅鹽解鎖第 3 格功能藥材",
+                                            slot2_skill
+                                        ));
+                                        ui.add_space(2.0);
+                                        let total_slots = if lv45_unlocked { 3 } else { 2 };
+                                        for h_idx in 0..total_slots {
+                                            let cur_sel = self.sandbox_bd.hero.herb_choices[h_idx].clone();
+                                            let (btn_lbl, btn_col, tip_txt) = if let Some(ref sel) = cur_sel {
+                                                if let Some(def) = crate::models::find_herb_def(&sel.herb_id) {
+                                                    let col = match def.category {
+                                                        crate::models::HerbCategory::Damage => egui::Color32::from_rgb(0xF8, 0x71, 0x71),
+                                                        crate::models::HerbCategory::Defense => egui::Color32::from_rgb(0x60, 0xA5, 0xFA),
+                                                        crate::models::HerbCategory::Utility => egui::Color32::from_rgb(0x4A, 0xDE, 0x80),
+                                                    };
+                                                    (
+                                                        format!("{} Lv.{}", def.name, sel.level),
+                                                        col,
+                                                        format!(
+                                                            "【{} · {}】Lv.{}\n{}\n連動主動技能 #2（{}）",
+                                                            def.category.label_zh(),
+                                                            def.name,
+                                                            sel.level,
+                                                            def.format_desc(sel.level),
+                                                            slot2_skill
+                                                        ),
+                                                    )
+                                                } else {
+                                                    (
+                                                        "＋選擇藥材".to_string(),
+                                                        TEXT_MUTED,
+                                                        format!("點擊選擇藥材（連動 #2 {}）", slot2_skill),
+                                                    )
+                                                }
+                                            } else {
+                                                let hint = if h_idx == 2 { "＋功能藥材" } else { "＋選擇藥材" };
+                                                (
+                                                    hint.to_string(),
+                                                    TEXT_MUTED,
+                                                    format!("點擊選擇藥材（連動主動技能 #2：{}）", slot2_skill),
+                                                )
+                                            };
+                                            let btn = egui::Button::new(
+                                                egui::RichText::new(btn_lbl)
+                                                    .size(scaled_size(ui, 9.0))
+                                                    .color(btn_col),
+                                            )
+                                            .fill(egui::Color32::from_rgb(0x13, 0x16, 0x1C))
+                                            .stroke(egui::Stroke::new(
+                                                1.0_f32,
+                                                if cur_sel.is_some() {
+                                                    egui::Color32::from_rgb(0x3A, 0x5A, 0x42)
+                                                } else {
+                                                    egui::Color32::from_rgb(0x32, 0x36, 0x40)
+                                                },
+                                            ))
+                                            .min_size(egui::vec2((col_w - 14.0).max(46.0), 19.0));
+                                            let resp = ui.add(btn).on_hover_text(tip_txt);
+                                            let popup_id = ui.make_persistent_id(("licorice_herb_popup", h_idx));
+                                            if resp.clicked() {
+                                                ui.memory_mut(|m| m.toggle_popup(popup_id));
+                                            }
+                                            egui::popup_below_widget(
+                                                ui,
+                                                popup_id,
+                                                &resp,
+                                                egui::PopupCloseBehavior::CloseOnClickOutside,
+                                                |ui| {
+                                                    ui.set_min_width(180.0);
+                                                    let cats = [
+                                                        (
+                                                            crate::models::HerbCategory::Damage,
+                                                            egui::Color32::from_rgb(0xF8, 0x71, 0x71),
+                                                            "傷害藥材",
+                                                        ),
+                                                        (
+                                                            crate::models::HerbCategory::Defense,
+                                                            egui::Color32::from_rgb(0x60, 0xA5, 0xFA),
+                                                            "防禦藥材",
+                                                        ),
+                                                        (
+                                                            crate::models::HerbCategory::Utility,
+                                                            egui::Color32::from_rgb(0x4A, 0xDE, 0x80),
+                                                            "功能藥材",
+                                                        ),
+                                                    ];
+                                                    for (cat, col, label) in cats {
+                                                        ui.menu_button(
+                                                            egui::RichText::new(format!("●  {}   ›", label))
+                                                                .color(col)
+                                                                .strong(),
+                                                            |ui| {
+                                                                ui.set_min_width(210.0);
+                                                                for h in crate::models::LICORICE_HERB_DEFS
+                                                                    .iter()
+                                                                    .filter(|h| h.category == cat)
+                                                                {
+                                                                    let is_sel = cur_sel
+                                                                        .as_ref()
+                                                                        .is_some_and(|s| s.herb_id == h.id);
+                                                                    let cur_lv = cur_sel
+                                                                        .as_ref()
+                                                                        .filter(|s| s.herb_id == h.id)
+                                                                        .map(|s| s.level)
+                                                                        .unwrap_or(5);
+                                                                    ui.menu_button(
+                                                                        egui::RichText::new(if is_sel {
+                                                                            format!("✓ {} (Lv.{})", h.name, cur_lv)
+                                                                        } else {
+                                                                            h.name.to_string()
+                                                                        })
+                                                                        .color(if is_sel { EMBER_GOLD } else { TEXT_LIGHT }),
+                                                                        |ui| {
+                                                                            for lv in (1..=5).rev() {
+                                                                                let lv_sel = is_sel && cur_lv == lv;
+                                                                                if ui
+                                                                                    .selectable_label(
+                                                                                        lv_sel,
+                                                                                        format!(
+                                                                                            "Lv.{}  {}",
+                                                                                            lv,
+                                                                                            h.format_desc(lv)
+                                                                                        ),
+                                                                                    )
+                                                                                    .clicked()
+                                                                                {
+                                                                                    self.sandbox_bd.hero.herb_choices[h_idx] =
+                                                                                        Some(crate::models::HerbSelection {
+                                                                                            herb_id: h.id.to_string(),
+                                                                                            level: lv,
+                                                                                        });
+                                                                                    self.refresh_cache_and_autosave();
+                                                                                    ui.close_menu();
+                                                                                    ui.memory_mut(|m| m.close_popup());
+                                                                                }
+                                                                            }
+                                                                        },
+                                                                    );
+                                                                }
+                                                            },
+                                                        );
+                                                    }
+                                                    ui.separator();
+                                                    if ui
+                                                        .button(
+                                                            egui::RichText::new("🗑 移除藥材")
+                                                                .color(egui::Color32::from_rgb(0xEF, 0x44, 0x44)),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        self.sandbox_bd.hero.herb_choices[h_idx] = None;
+                                                        self.refresh_cache_and_autosave();
+                                                        ui.memory_mut(|m| m.close_popup());
+                                                    }
+                                                },
+                                            );
+                                            ui.add_space(2.0);
+                                        }
+                                    } else {
+                                        ui.allocate_exact_size(
+                                            egui::vec2(mem_slot_sz, mem_slot_sz + 14.0),
+                                            egui::Sense::hover(),
+                                        );
+                                    }
                                 }
                             });
                         });
@@ -2144,7 +2321,33 @@ impl TliDesktopApp {
                             Some(passive_badges[i]),
                         );
                         let tip = if let Some(s) = slot.filter(|s| !s.name.is_empty()) {
-                            format!("被動/光環 [{}]：{}\n點擊檢視/編輯五連輔助", passive_badges[i], s.name)
+                            let st_line = self
+                                .cached_diff
+                                .sandbox_result
+                                .sheet
+                                .aura_statuses
+                                .iter()
+                                .find(|a| a.name == s.name)
+                                .map(|a| {
+                                    let kind = if a.is_life_seal { "生命封印" } else { "魔力封印" };
+                                    let state = if !a.enabled {
+                                        "已停用"
+                                    } else if a.over_budget {
+                                        "⚠ 封印超限（無法開啟）"
+                                    } else {
+                                        "開啟中"
+                                    };
+                                    if a.base_seal_pct > 0.0 {
+                                        format!(
+                                            "\n狀態：{}｜{}: {:.1}%（基礎 {:.0}%）｜光環效果 ×{:.2}",
+                                            state, kind, a.actual_seal_pct, a.base_seal_pct, a.aura_effect_mult
+                                        )
+                                    } else {
+                                        format!("\n狀態：{}｜光環效果 ×{:.2}", state, a.aura_effect_mult)
+                                    }
+                                })
+                                .unwrap_or_default();
+                            format!("被動/光環 [{}]：{}{}\n點擊檢視/編輯五連輔助", passive_badges[i], s.name, st_line)
                         } else {
                             format!("被動/光環 [{}]：空槽位（點擊選取並配置光環）", passive_badges[i])
                         };
@@ -2261,6 +2464,73 @@ impl TliDesktopApp {
                         scaled_font(ui, 10.5),
                         if is_passive { RARITY_PRECIOUS } else { ARCANE_CYAN },
                     );
+                    if let SkillSlotRef::Passive(pi) = self.selected_skill {
+                        if let Some(p_name) = current_slot
+                            .as_ref()
+                            .filter(|s| !s.name.is_empty())
+                            .map(|s| s.name.clone())
+                        {
+                            let is_en = current_slot.as_ref().map(|s| s.enabled).unwrap_or(true);
+                            let st_opt = self
+                                .cached_diff
+                                .sandbox_result
+                                .sheet
+                                .aura_statuses
+                                .iter()
+                                .find(|a| a.name == p_name);
+                            let (btn_text, btn_col) = if !is_en {
+                                ("○ 已停用（點擊開啟）".to_string(), TEXT_MUTED)
+                            } else if let Some(st) = st_opt {
+                                if st.over_budget {
+                                    (
+                                        format!("⚠ 封印超限 {:.1}%", st.actual_seal_pct),
+                                        RED_DOWN,
+                                    )
+                                } else if st.base_seal_pct > 0.0 {
+                                    let kind = if st.is_life_seal { "血" } else { "魔" };
+                                    (
+                                        format!("● 開啟 · 封{:.1}%{}", st.actual_seal_pct, kind),
+                                        GREEN_UP,
+                                    )
+                                } else {
+                                    ("● 開啟中（點擊停用）".to_string(), GREEN_UP)
+                                }
+                            } else {
+                                ("● 開啟中（點擊停用）".to_string(), GREEN_UP)
+                            };
+                            let toggle_rect = egui::Rect::from_center_size(
+                                egui::pos2(center.x, center.y + center_r + 52.0),
+                                egui::vec2(128.0, 20.0),
+                            );
+                            let toggle_resp = ui.interact(
+                                toggle_rect,
+                                ui.id().with(("passive_aura_toggle", pi)),
+                                egui::Sense::click(),
+                            );
+                            ui.painter().rect(
+                                toggle_rect,
+                                egui::Rounding::same(10.0),
+                                egui::Color32::from_rgb(20, 26, 38),
+                                egui::Stroke::new(1.0_f32, btn_col),
+                            );
+                            ui.painter().text(
+                                toggle_rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                btn_text,
+                                scaled_font(ui, 10.0),
+                                btn_col,
+                            );
+                            if toggle_resp
+                                .on_hover_text("點擊切換此光環／被動技能的開啟或停用狀態")
+                                .clicked()
+                            {
+                                if let Some(slot) = self.sandbox_bd.passive_skills.get_mut(pi) {
+                                    slot.enabled = !slot.enabled;
+                                    self.refresh_cache_and_autosave();
+                                }
+                            }
+                        }
+                    }
 
                     // 3. Draw 5 Surrounding Support Gem Hexagons (with real TLIDB icons!)
                     let sup_r = 25.0_f32;
@@ -2588,29 +2858,69 @@ impl TliDesktopApp {
         let b = &res.buckets;
         let sh = &res.sheet;
 
+        let lookup_sources = |label: &str| -> &[crate::calculator::BucketSourceItem] {
+            if let Some(items) = res.stat_sources.get(label) {
+                return items.as_slice();
+            }
+            match label {
+                "傷害加成 (Inc 加算)" => res.sources.inc.as_slice(),
+                "額外傷害總倍率 (More 疊乘)" => res.sources.more.as_slice(),
+                "暴擊率" | "法術暴擊率" | "主手攻擊暴擊率" | "最終暴擊值" | "法術暴擊傷害" | "攻擊暴擊傷害" => {
+                    res.sources.crit.as_slice()
+                }
+                "雙倍傷害機率" => res.sources.double_dmg.as_slice(),
+                "施法速度" | "攻擊速度" | "主手攻擊速度" | "施法速度加成 (Inc)" | "攻擊速度加成 (Inc)" | "施法速度額外加成 (More)" | "攻擊速度額外加成 (More)" => {
+                    res.sources.speed.as_slice()
+                }
+                "火焰穿透" | "冰冷穿透" | "閃電穿透" | "腐蝕穿透" | "護甲減傷穿透" => {
+                    res.sources.penetration.as_slice()
+                }
+                l if l.contains("附加") => res.sources.flat.as_slice(),
+                _ => &[],
+            }
+        };
+
         let render_attr_row = |ui: &mut egui::Ui,
                                label: &str,
                                value: &str,
                                val_col: egui::Color32,
                                tip: &str| {
+            let sources = lookup_sources(label);
+            let expand_id = ui.make_persistent_id(("stat_row_expand", label));
+            let is_expanded = ui.data_mut(|d| d.get_temp::<bool>(expand_id).unwrap_or(false));
             let row_h = 19.0;
             let avail_w = ui.available_width();
             let (rect, resp) =
-                ui.allocate_exact_size(egui::vec2(avail_w, row_h), egui::Sense::hover());
+                ui.allocate_exact_size(egui::vec2(avail_w, row_h), egui::Sense::click());
             let painter = ui.painter();
 
-            if resp.hovered() {
+            if resp.hovered() || is_expanded {
                 painter.rect_filled(
                     rect,
                     egui::Rounding::same(3.0),
-                    egui::Color32::from_rgba_unmultiplied(255, 190, 90, 18),
+                    egui::Color32::from_rgba_unmultiplied(
+                        255,
+                        190,
+                        90,
+                        if is_expanded { 28 } else { 18 },
+                    ),
                 );
             }
+            if resp.clicked() {
+                ui.data_mut(|d| d.insert_temp(expand_id, !is_expanded));
+            }
+
+            let arrow = if is_expanded { "▾ " } else if !sources.is_empty() { "▸ " } else { "" };
+            let display_lbl = if arrow.is_empty() {
+                label.to_string()
+            } else {
+                format!("{}{}", arrow, label)
+            };
 
             let font_lbl = scaled_font(ui, 11.5);
             let font_val = scaled_font(ui, 11.5);
 
-            let lbl_galley = painter.layout_no_wrap(label.to_string(), font_lbl, TEXT_MUTED);
+            let lbl_galley = painter.layout_no_wrap(display_lbl, font_lbl, if is_expanded { EMBER_GOLD } else { TEXT_MUTED });
             let val_galley = painter.layout_no_wrap(value.to_string(), font_val, val_col);
 
             let lbl_w = lbl_galley.size().x;
@@ -2620,7 +2930,7 @@ impl TliDesktopApp {
             painter.galley(
                 egui::pos2(rect.left() + 2.0, cy - lbl_galley.size().y * 0.5),
                 lbl_galley,
-                TEXT_MUTED,
+                if is_expanded { EMBER_GOLD } else { TEXT_MUTED },
             );
             painter.galley(
                 egui::pos2(rect.right() - val_w - 2.0, cy - val_galley.size().y * 0.5),
@@ -2641,10 +2951,53 @@ impl TliDesktopApp {
                 }
             }
 
-            if !tip.is_empty() {
-                resp.on_hover_text(tip);
+            let hover_msg = if !tip.is_empty() {
+                format!("{}\n（點擊展開/收合屬性來源）", tip)
             } else {
-                resp.on_hover_text(format!("{}: {}", label, value));
+                format!("{}: {}\n（點擊展開/收合屬性來源）", label, value)
+            };
+            resp.on_hover_text(hover_msg);
+
+            if is_expanded {
+                egui::Frame::none()
+                    .fill(egui::Color32::from_rgb(0x11, 0x13, 0x18))
+                    .stroke(egui::Stroke::new(0.8_f32, STEEL_DARK))
+                    .rounding(egui::Rounding::same(4.0))
+                    .inner_margin(egui::Margin::symmetric(8.0, 5.0))
+                    .show(ui, |ui| {
+                        ui.set_width((avail_w - 16.0).max(120.0));
+                        if sources.is_empty() {
+                            ui.label(
+                                egui::RichText::new("無額外詞綴來源（僅基礎值或尚無對應詞綴）")
+                                    .size(scaled_size(ui, 10.0))
+                                    .color(TEXT_MUTED),
+                            );
+                        } else {
+                            for item in sources {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(format!("[{}]", item.source))
+                                            .size(scaled_size(ui, 10.0))
+                                            .color(ARCANE_CYAN),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(&item.value_text)
+                                            .size(scaled_size(ui, 10.0))
+                                            .strong()
+                                            .color(EMBER_GOLD),
+                                    );
+                                    if !item.detail.is_empty() {
+                                        ui.label(
+                                            egui::RichText::new(&item.detail)
+                                                .size(scaled_size(ui, 9.5))
+                                                .color(TEXT_MUTED),
+                                        );
+                                    }
+                                });
+                            }
+                        }
+                    });
+                ui.add_space(2.0);
             }
         };
 
@@ -2755,6 +3108,22 @@ impl TliDesktopApp {
                 TEXT_LIGHT,
                 "",
             );
+            render_attr_row(
+                ui,
+                "已封印魔力",
+                &format!("{:.1}%（剩餘 {:.1}%）", sh.sealed_mana_pct, (100.0 - sh.sealed_mana_pct).max(0.0)),
+                if sh.sealed_mana_pct > 100.0 { RED_DOWN } else if sh.sealed_mana_pct > 0.0 { ARCANE_BLUE } else { TEXT_LIGHT },
+                "",
+            );
+            if sh.sealed_life_pct > 0.0 || sh.aura_statuses.iter().any(|a| a.is_life_seal) {
+                render_attr_row(
+                    ui,
+                    "已封印生命",
+                    &format!("{:.1}%（剩餘 {:.1}%）", sh.sealed_life_pct, (100.0 - sh.sealed_life_pct).max(0.0)),
+                    if sh.sealed_life_pct >= 100.0 { RED_DOWN } else { GREEN_UP },
+                    "",
+                );
+            }
             render_attr_row(
                 ui,
                 "光環效果",
@@ -3232,19 +3601,115 @@ impl TliDesktopApp {
             &res.sources.taken,
         );
 
-        render_bucket_node(
-            ui,
-            "calc_node_crit",
-            "5. 暴擊期望 (Crit)",
-            format!("×{:.3}", b.crit_factor),
-            EMBER_GOLD,
-            diff.crit_delta_pct,
-            &[
-                ("有效暴擊率", format!("{:.1}%", b.effective_crit_chance_pct)),
-                ("有效暴擊傷害", format!("{:.0}%", b.effective_crit_damage_pct)),
-            ],
-            &res.sources.crit,
-        );
+        egui::Frame::none()
+            .fill(BG_INNER_CARD)
+            .stroke(egui::Stroke::new(1.0_f32, STEEL_DARK))
+            .rounding(egui::Rounding::same(5.0))
+            .inner_margin(egui::Margin::symmetric(8.0, 4.0))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let delta_txt = if diff.crit_delta_pct.abs() > 0.05 {
+                    format!(" ({:+.1}%)", diff.crit_delta_pct)
+                } else {
+                    String::new()
+                };
+                let header = egui::RichText::new(format!(
+                    "5. 暴擊期望 (Crit)   ×{:.3}   {}",
+                    b.crit_factor, delta_txt
+                ))
+                .color(EMBER_GOLD)
+                .strong();
+                egui::CollapsingHeader::new(header)
+                    .id_salt("calc_node_crit")
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.colored_label(TEXT_MUTED, "├ 有效暴擊率");
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.colored_label(EMBER_GOLD, format!("{:.2}%", b.effective_crit_chance_pct));
+                            });
+                        });
+                        ui.horizontal(|ui| {
+                            ui.colored_label(TEXT_MUTED, "├ 有效暴擊傷害");
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.colored_label(EMBER_GOLD, format!("{:.0}%", b.effective_crit_damage_pct));
+                            });
+                        });
+
+                        // 可展開：暴擊值加總（基礎 + 各來源固定暴擊值）
+                        let flat_hdr = egui::RichText::new(format!(
+                            "暴擊值加總   {:.0}",
+                            b.base_crit_rating_sum
+                        ))
+                        .color(TEXT_LIGHT);
+                        egui::CollapsingHeader::new(flat_hdr)
+                            .id_salt("calc_node_crit_rating_flat")
+                            .default_open(false)
+                            .show(ui, |ui| {
+                                if res.sources.crit_rating_flat.is_empty() {
+                                    ui.weak("└ （目前無額外暴擊值來源）");
+                                } else {
+                                    for item in &res.sources.crit_rating_flat {
+                                        ui.horizontal(|ui| {
+                                            ui.colored_label(ARCANE_CYAN, format!("├ [{}]", item.source));
+                                            let det_w = (ui.available_width() - 95.0).max(60.0);
+                                            ui.add_sized(
+                                                [det_w, 16.0],
+                                                egui::Label::new(
+                                                    egui::RichText::new(&item.detail).color(TEXT_MUTED).size(scaled_size(ui, 11.0)),
+                                                )
+                                                .truncate(),
+                                            );
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                ui.colored_label(EMBER_GOLD, egui::RichText::new(&item.value_text).size(scaled_size(ui, 11.0)));
+                                            });
+                                        });
+                                    }
+                                }
+                            });
+
+                        // 可展開：暴擊值%加總（+% 暴擊值加算與額外 % 疊乘）
+                        let pct_hdr = if (b.crit_rating_more_factor - 1.0).abs() > 0.001 {
+                            egui::RichText::new(format!(
+                                "暴擊值%加總   {:+.1}%  (額外 ×{:.2})",
+                                b.crit_rating_inc_pct, b.crit_rating_more_factor
+                            ))
+                            .color(TEXT_LIGHT)
+                        } else {
+                            egui::RichText::new(format!(
+                                "暴擊值%加總   {:+.1}%",
+                                b.crit_rating_inc_pct
+                            ))
+                            .color(TEXT_LIGHT)
+                        };
+                        egui::CollapsingHeader::new(pct_hdr)
+                            .id_salt("calc_node_crit_rating_pct")
+                            .default_open(false)
+                            .show(ui, |ui| {
+                                if res.sources.crit_rating_pct.is_empty() {
+                                    ui.weak("└ （目前無額外暴擊值%來源）");
+                                } else {
+                                    for item in &res.sources.crit_rating_pct {
+                                        ui.horizontal(|ui| {
+                                            ui.colored_label(ARCANE_CYAN, format!("├ [{}]", item.source));
+                                            let det_w = (ui.available_width() - 95.0).max(60.0);
+                                            ui.add_sized(
+                                                [det_w, 16.0],
+                                                egui::Label::new(
+                                                    egui::RichText::new(&item.detail).color(TEXT_MUTED).size(scaled_size(ui, 11.0)),
+                                                )
+                                                .truncate(),
+                                            );
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                ui.colored_label(EMBER_GOLD, egui::RichText::new(&item.value_text).size(scaled_size(ui, 11.0)));
+                                            });
+                                        });
+                                    }
+                                }
+                            });
+                    });
+            });
+        ui.add_space(4.0);
 
         render_bucket_node(
             ui,
@@ -3333,6 +3798,25 @@ impl TliDesktopApp {
             });
         });
         ui.add_space(4.0);
+
+        // 自動偵測裝備中含條件觸發的目標減抗／額外承傷詞條並同步至條件清單
+        let detected = crate::calculator::discover_conditional_debuffs(&self.sandbox_bd);
+        for (label, raw_txt) in detected {
+            if !self
+                .sandbox_bd
+                .conditions
+                .iter()
+                .any(|c| c.raw_text.trim() == raw_txt.trim())
+            {
+                self.sandbox_bd.conditions.push(crate::models::ConditionBuff {
+                    id: format!("auto_cond_{}", self.sandbox_bd.conditions.len()),
+                    name: label,
+                    description: "由裝備詞條自動偵測之條件效果".to_string(),
+                    enabled: false,
+                    raw_text: raw_txt,
+                });
+            }
+        }
 
         for cond in &mut self.sandbox_bd.conditions {
             let border = if cond.enabled { EMBER_ORANGE } else { STEEL_DARK };
@@ -3942,21 +4426,48 @@ impl TliDesktopApp {
                                         changed = true;
                                     }
                                 });
-                                cols[0].horizontal(|ui| {
-                                    ui.weak("快捷等級:");
-                                    let presets: &[u32] = if is_lv1_extra {
-                                        &[10, 20, 30, 40, 50]
+                                cols[0].horizontal_wrapped(|ui| {
+                                    ui.strong("品質／等級:");
+                                    let presets: &[(u32, &str)] = if is_lv1_extra {
+                                        &[
+                                            (10, "普通 Lv.10"),
+                                            (20, "魔法 Lv.20"),
+                                            (30, "稀有 Lv.30"),
+                                            (40, "卓越 Lv.40"),
+                                            (50, "至臻 Lv.50"),
+                                        ]
                                     } else {
-                                        &[20, 30, 40, 50]
+                                        &[
+                                            (20, "魔法 Lv.20"),
+                                            (30, "稀有 Lv.30"),
+                                            (40, "卓越 Lv.40"),
+                                            (50, "至臻 Lv.50"),
+                                        ]
                                     };
-                                    for &lv in presets {
-                                        if lv <= max_enh
-                                            && ui
-                                                .selectable_label(mem.enhance_level == lv, format!("Lv.{}", lv))
+                                    for &(lv, lbl) in presets {
+                                        if lv <= max_enh {
+                                            let (_, _, q_col) = memory_quality_colors(lv);
+                                            let selected = match lv {
+                                                10 => mem.enhance_level < 20,
+                                                20 => (20..=29).contains(&mem.enhance_level),
+                                                30 => (30..=39).contains(&mem.enhance_level),
+                                                40 => (40..=49).contains(&mem.enhance_level),
+                                                _ => mem.enhance_level >= 50,
+                                            };
+                                            if ui
+                                                .selectable_label(
+                                                    selected,
+                                                    egui::RichText::new(lbl).color(if selected {
+                                                        q_col
+                                                    } else {
+                                                        TEXT_LIGHT
+                                                    }),
+                                                )
                                                 .clicked()
-                                        {
-                                            mem.enhance_level = lv;
-                                            changed = true;
+                                            {
+                                                mem.enhance_level = lv;
+                                                changed = true;
+                                            }
                                         }
                                     }
                                 });

@@ -1118,7 +1118,7 @@ fn show_item_editor_view(
                     .max_height(panel_h)
                     .show(ui, |ui| {
                         // 1. Corroded Base Affix Section (available for Legendary, Crafted, and Vorax!)
-                        show_corroded_base_section(ui, state);
+                        show_corroded_base_section(ui, slot, state);
                         ui.add_space(6.0);
 
                         // 1.2 Belt Blending Section (腰帶調香 — available for Belt slot!)
@@ -1192,7 +1192,9 @@ fn show_item_editor_view(
     });
 }
 
-fn show_corroded_base_section(ui: &mut egui::Ui, state: &mut GearEditorState) {
+const MAX_CORRODED_BASE_AFFIXES: usize = 4;
+
+fn show_corroded_base_section(ui: &mut egui::Ui, slot: GearSlot, state: &mut GearEditorState) {
     let corr_pool = corroded_base_affixes_for_base_type(&state.base_type);
     let corr_indices: Vec<usize> = state
         .entries
@@ -1201,6 +1203,7 @@ fn show_corroded_base_section(ui: &mut egui::Ui, state: &mut GearEditorState) {
         .filter(|(_, e)| e.section == GearAffixSection::CorrodedBase)
         .map(|(i, _)| i)
         .collect();
+    let is_first_aember_glove = slot == GearSlot::Gloves && state.kind == GearKind::Legendary;
 
     egui::Frame::none()
         .fill(egui::Color32::from_rgb(28, 16, 22))
@@ -1210,13 +1213,25 @@ fn show_corroded_base_section(ui: &mut egui::Ui, state: &mut GearEditorState) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.colored_label(
-                    CORRODED_RED,
-                    egui::RichText::new(format!("🔥 侵蝕基礎詞綴（{}/1）", corr_indices.len())).strong(),
-                );
+                let title = if is_first_aember_glove {
+                    format!(
+                        "🔥 侵蝕／災燼基礎詞綴（{}/{} · 支援原初災燼轉換）",
+                        corr_indices.len(),
+                        MAX_CORRODED_BASE_AFFIXES
+                    )
+                } else {
+                    format!(
+                        "🔥 侵蝕基礎詞綴（{}/{}）",
+                        corr_indices.len(),
+                        MAX_CORRODED_BASE_AFFIXES
+                    )
+                };
+                ui.colored_label(CORRODED_RED, egui::RichText::new(title).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if corr_indices.is_empty() {
-                        let btn_lbl = if corr_pool.is_empty() {
+                    if corr_indices.len() < MAX_CORRODED_BASE_AFFIXES {
+                        let btn_lbl = if is_first_aember_glove {
+                            "+ 添加災燼基礎詞"
+                        } else if corr_pool.is_empty() {
                             "+ 選擇通用侵蝕基底"
                         } else {
                             "+ 添加侵蝕基礎詞"
@@ -1228,8 +1243,15 @@ fn show_corroded_base_section(ui: &mut egui::Ui, state: &mut GearEditorState) {
                     }
                 });
             });
+            if is_first_aember_glove {
+                ui.colored_label(
+                    EMBER_GOLD,
+                    egui::RichText::new("原初災燼經褻瀆侵蝕可轉換為稀世傳奇手套並保留最多 4 條災燼基礎詞綴。")
+                        .size(scaled_size(ui, 10.5)),
+                );
+            }
             if corr_indices.is_empty() {
-                ui.weak("侵蝕有可能為裝備新增一條「侵蝕基礎詞」（編年史依裝備底材提供專屬詞池）。");
+                ui.weak("支援多選添加「侵蝕基礎詞」（最多 4 條；編年史依裝備底材提供專屬詞池）。");
             } else {
                 let mut to_remove: Option<usize> = None;
                 for idx in corr_indices {

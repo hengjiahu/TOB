@@ -55,6 +55,7 @@ fn main() -> eframe::Result<()> {
         ),
         options,
         Box::new(move |cc| {
+            cc.egui_ctx.set_theme(egui::Theme::Dark);
             let mut app = TliDesktopApp::new(cc);
             if let Some(dir) = verify_dir {
                 app.enable_visual_verify(dir);

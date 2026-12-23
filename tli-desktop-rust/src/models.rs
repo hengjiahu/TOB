@@ -452,6 +452,150 @@ fn default_enhance_level() -> u32 {
     50
 }
 
+/// 藥香師 賽琪（甘草前調）藥香瓶單一藥材選擇（連動第 2 主動技能槽位：基礎藥香瓶）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HerbSelection {
+    pub herb_id: String,
+    #[serde(default = "default_herb_level")]
+    pub level: u8,
+}
+
+fn default_herb_level() -> u8 {
+    5
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HerbCategory {
+    Damage,
+    Defense,
+    Utility,
+}
+
+impl HerbCategory {
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            HerbCategory::Damage => "傷害藥材",
+            HerbCategory::Defense => "防禦藥材",
+            HerbCategory::Utility => "功能藥材",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct HerbDef {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub category: HerbCategory,
+    /// Lv.1 ～ Lv.5 數值（依 TLIDB `Licorice_Note`）
+    pub values: [f64; 5],
+    pub desc_fmt: &'static str,
+    /// 用於 calculator.rs 解析的標準繁中詞條模板（`{v}` 會替換為當前等級數值）
+    pub calc_mod_fmt: &'static str,
+}
+
+impl HerbDef {
+    pub fn value_at(&self, level: u8) -> f64 {
+        let idx = (level.clamp(1, 5) - 1) as usize;
+        self.values[idx]
+    }
+
+    pub fn format_desc(&self, level: u8) -> String {
+        let v = self.value_at(level);
+        self.desc_fmt.replace("{v}", &format!("{:.0}", v))
+    }
+
+    pub fn format_calc_mod(&self, level: u8) -> String {
+        if self.calc_mod_fmt.is_empty() {
+            return String::new();
+        }
+        let v = self.value_at(level);
+        self.calc_mod_fmt.replace("{v}", &format!("{:.0}", v))
+    }
+}
+
+/// 藥香師 賽琪（甘草前調）TLIDB 全 9 種藥材（3 傷害 / 3 防禦 / 3 功能）
+pub const LICORICE_HERB_DEFS: &[HerbDef] = &[
+    // 傷害藥材
+    HerbDef {
+        id: "sharp_leaf",
+        name: "銳葉草",
+        category: HerbCategory::Damage,
+        values: [8.0, 9.0, 10.0, 11.0, 12.0],
+        desc_fmt: "你和召喚物爆擊時，額外 +{v}% 傷害",
+        calc_mod_fmt: "額外 +{v}% 傷害",
+    },
+    HerbDef {
+        id: "twin_thorn",
+        name: "雙棘花",
+        category: HerbCategory::Damage,
+        values: [10.0, 11.0, 12.0, 13.0, 14.0],
+        desc_fmt: "收割時，+{v}% 的機率收割兩次",
+        calc_mod_fmt: "",
+    },
+    HerbDef {
+        id: "spore_mist",
+        name: "彌散孢子",
+        category: HerbCategory::Damage,
+        values: [5.0, 6.0, 7.0, 8.0, 9.0],
+        desc_fmt: "施放該技能時，15 米內的敵人額外 +{v}% 受到的傷害，最多 2 層，持續 8 秒",
+        calc_mod_fmt: "敵人額外 +{v}% 受到的傷害",
+    },
+    // 防禦藥材
+    HerbDef {
+        id: "tough_moss",
+        name: "韌苔",
+        category: HerbCategory::Defense,
+        values: [6.0, 7.0, 8.0, 9.0, 10.0],
+        desc_fmt: "存在任意召喚物時，額外 -{v}% 受到的傷害（至多額外 -60%）",
+        calc_mod_fmt: "額外 -{v}% 受到的傷害",
+    },
+    HerbDef {
+        id: "ghost_stamen",
+        name: "幽靈花蕊",
+        category: HerbCategory::Defense,
+        values: [6.0, 7.0, 8.0, 9.0, 10.0],
+        desc_fmt: "{v}% 的傷害優先抵扣魔力",
+        calc_mod_fmt: "",
+    },
+    HerbDef {
+        id: "chameleon_vine",
+        name: "變色藤",
+        category: HerbCategory::Defense,
+        values: [6.0, 7.0, 8.0, 9.0, 10.0],
+        desc_fmt: "{v}% 受到的物理傷害轉化為隨機元素傷害",
+        calc_mod_fmt: "",
+    },
+    // 功能藥材（不受靈藥技能效果影響，間隔 0.5 秒）
+    HerbDef {
+        id: "pod_shell",
+        name: "莢果殼",
+        category: HerbCategory::Utility,
+        values: [3.0, 4.0, 5.0, 5.0, 6.0],
+        desc_fmt: "爆擊時，該技能獲得 {v} 充能進度（不受靈藥技能效果影響，間隔 0.5 秒）",
+        calc_mod_fmt: "",
+    },
+    HerbDef {
+        id: "gladiolus_leaf",
+        name: "劍蘭葉片",
+        category: HerbCategory::Utility,
+        values: [3.0, 4.0, 5.0, 5.0, 6.0],
+        desc_fmt: "造成收割時，該技能獲得 {v} 充能進度（不受靈藥技能效果影響，間隔 0.5 秒）",
+        calc_mod_fmt: "",
+    },
+    HerbDef {
+        id: "tumbleweed_seed",
+        name: "風滾草種籽",
+        category: HerbCategory::Utility,
+        values: [2.0, 3.0, 4.0, 4.0, 5.0],
+        desc_fmt: "每移動 6 米，該技能獲得 {v} 充能進度（不受靈藥技能效果影響，間隔 0.5 秒）",
+        calc_mod_fmt: "",
+    },
+];
+
+pub fn find_herb_def(herb_id: &str) -> Option<&'static HerbDef> {
+    LICORICE_HERB_DEFS.iter().find(|h| h.id == herb_id)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HeroConfig {
     pub hero_name: String,
@@ -466,6 +610,9 @@ pub struct HeroConfig {
     /// Lv.45 / Lv.60 / Lv.75 各階選中的英雄特性天賦節點索引（需對應追憶已裝備才會生效）
     #[serde(default = "default_selected_trait_nodes")]
     pub selected_trait_nodes: [Option<usize>; 3],
+    /// 藥香師 賽琪（甘草前調）藥香瓶藥材特性選擇（槽位 0/1 = 基礎藥香瓶 2 藥材；槽位 2 = Lv.45 辛味通竅鹽額外藥材）
+    #[serde(default)]
+    pub herb_choices: [Option<HerbSelection>; 3],
 }
 
 fn default_selected_trait_nodes() -> [Option<usize>; 3] {
@@ -592,6 +739,7 @@ impl HeroConfig {
             ],
             lv1_extra_memory: None,
             selected_trait_nodes: [None, None, None],
+            herb_choices: [None, None, None],
         }
     }
 }
@@ -646,6 +794,7 @@ impl Default for HeroConfig {
             ],
             lv1_extra_memory: None,
             selected_trait_nodes: default_selected_trait_nodes(),
+            herb_choices: [None, None, None],
         }
     }
 }
@@ -749,6 +898,10 @@ fn default_is_spell() -> bool {
     true
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// 主動 / 被動技能與 5 孔輔助連結槽
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillLinkSlot {
@@ -761,6 +914,9 @@ pub struct SkillLinkSlot {
     /// For passive/aura skills: optional flat/inc/more contribution when equipped
     #[serde(default)]
     pub passive_raw_text: String,
+    /// Whether this passive/aura skill is toggled on
+    #[serde(default = "default_true")]
+    pub enabled: bool,
 }
 
 impl SkillLinkSlot {
@@ -772,6 +928,7 @@ impl SkillLinkSlot {
             level: 20,
             supports: [None, None, None, None, None],
             passive_raw_text: String::new(),
+            enabled: true,
         }
     }
 }
@@ -809,6 +966,7 @@ pub fn default_active_skills() -> Vec<SkillLinkSlot> {
                 None,
             ],
             passive_raw_text: String::new(),
+            enabled: true,
         },
         SkillLinkSlot::empty(false),
         SkillLinkSlot::empty(false),
@@ -825,7 +983,8 @@ pub fn default_passive_skills() -> Vec<SkillLinkSlot> {
             icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/Icon_Skill_BoilingMana_128.webp".to_string(),
             level: 20,
             supports: [None, None, None, None, None],
-            passive_raw_text: "額外 +15% 法術傷害".to_string(),
+            passive_raw_text: "額外 +16.65% 法術傷害".to_string(),
+            enabled: true,
         },
         SkillLinkSlot {
             is_passive: true,
@@ -834,6 +993,7 @@ pub fn default_passive_skills() -> Vec<SkillLinkSlot> {
             level: 20,
             supports: [None, None, None, None, None],
             passive_raw_text: String::new(),
+            enabled: true,
         },
         SkillLinkSlot::empty(true),
         SkillLinkSlot::empty(true),

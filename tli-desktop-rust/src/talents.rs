@@ -94,6 +94,10 @@ pub struct PrismConfig {
     pub rare_gauge_affix_id: String,
     #[serde(default)]
     pub legendary_gauge_affix_id: Option<String>,
+    /// 不替換原核心天賦時的代價（僅 replacement_core_talent 基底適用）：
+    /// None = 替換原核心天賦；Some(0) = -5% 元素抗性；Some(1) = -30 全屬性；Some(2) = -8% 防禦值
+    #[serde(default)]
+    pub keep_original_core_penalty: Option<u8>,
 }
 
 impl PrismConfig {
@@ -124,6 +128,44 @@ impl PrismConfig {
             area_affix_id,
             rare_gauge_affix_id,
             legendary_gauge_affix_id: None,
+            keep_original_core_penalty: None,
+        }
+    }
+
+    pub fn keep_original_penalty_text(idx: u8) -> &'static str {
+        match idx {
+            0 => "-5% 元素抗性",
+            1 => "-30 全屬性",
+            _ => "-8% 防禦值",
+        }
+    }
+
+    /// 取得替換型核心天賦棱鏡對應的簡短核心天賦名稱與效果（依 TLIDB）
+    pub fn replacement_core_info(base_affix_id: &str) -> Option<(&'static str, &'static str)> {
+        match base_affix_id {
+            "1204210141" => Some(("萬夫之勇", "固定擁有 130 點戰意值")),
+            "1204210021" => Some(("一榮俱榮", "替換核心天賦")),
+            "1204210031" => Some(("不動如山", "替換核心天賦")),
+            "1204210041" => Some(("所向披靡", "替換核心天賦")),
+            "1204210051" => Some(("動若脫兔", "替換核心天賦")),
+            "1204210061" => Some(("風捲殘雲", "替換核心天賦")),
+            "1204210081" => Some(("神機妙算", "替換核心天賦")),
+            "1204210091" => Some(("盛氣凌人", "替換核心天賦")),
+            "1204210111" => Some(("推波助瀾", "替換核心天賦")),
+            "1204210121" => Some(("勢不可擋", "替換核心天賦")),
+            "1204210131" => Some(("剛柔並濟", "替換核心天賦")),
+            "1204210151" => Some(("自欺欺人", "替換核心天賦")),
+            "1204210161" => Some(("變本加厲", "替換核心天賦")),
+            "1204210181" => Some(("三軍奪帥", "替換核心天賦")),
+            "1204210191" => Some(("生生不息", "替換核心天賦")),
+            "1204210201" => Some(("妙手回春", "替換核心天賦")),
+            "1204210211" => Some(("兵臨城下", "替換核心天賦")),
+            "1204210231" => Some(("運籌帷幄", "替換核心天賦")),
+            "1204210241" => Some(("摧枯拉朽", "替換核心天賦")),
+            "1204210261" => Some(("叱咤風雲", "替換核心天賦")),
+            "1204210271" => Some(("引火上身", "替換核心天賦")),
+            "1204210281" => Some(("異想天開", "替換核心天賦")),
+            _ => None,
         }
     }
 
@@ -868,10 +910,38 @@ pub fn evaluate_talent_board(board: &TalentBoard) -> TalentBoardEval {
         // 3. 已安裝於此槽位的異度稜鏡基礎詞條
         if let Some((_, prism_cfg)) = board.placed_prism_in_slot(slot_idx) {
             if let Some(base) = find_prism_base_affix(&prism_cfg.base_affix_id) {
-                eval.entries.push((
-                    format!("異度稜鏡:{}", prism_cfg.display_name()),
-                    base.text.to_string(),
-                ));
+                if base.kind == "replacement_core_talent" {
+                    let core_info = PrismConfig::replacement_core_info(&prism_cfg.base_affix_id);
+                    if let Some(pen_idx) = prism_cfg.keep_original_core_penalty {
+                        let pen_txt = PrismConfig::keep_original_penalty_text(pen_idx);
+                        if let Some((cname, ceff)) = core_info {
+                            eval.entries.push((
+                                format!("異度稜鏡[不替換]:{}", cname),
+                                format!("{}\n{}", ceff, pen_txt),
+                            ));
+                        } else {
+                            eval.entries.push((
+                                format!("異度稜鏡[不替換]:{}", prism_cfg.display_name()),
+                                format!("{}\n{}", base.text, pen_txt),
+                            ));
+                        }
+                    } else if let Some((cname, ceff)) = core_info {
+                        eval.entries.push((
+                            format!("異度稜鏡[稜鏡覆蓋]:{}", cname),
+                            ceff.to_string(),
+                        ));
+                    } else {
+                        eval.entries.push((
+                            format!("異度稜鏡:{}", prism_cfg.display_name()),
+                            base.text.to_string(),
+                        ));
+                    }
+                } else {
+                    eval.entries.push((
+                        format!("異度稜鏡:{}", prism_cfg.display_name()),
+                        base.text.to_string(),
+                    ));
+                }
             }
         }
     }
