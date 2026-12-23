@@ -1005,3 +1005,55 @@ fn test_tlidb_crafted_vorax_and_legendary_corrosion_editor() {
     assert_eq!(pan_pool1.options.len(), 6);
     assert_eq!(pan_pool2.options.len(), 24);
 }
+
+#[test]
+fn test_tlidb_memory_fixed_and_random_affixes_real_catalog() {
+    use tli_assistant::assets::{MEMORY_FIXED_AFFIXES, MEMORY_RANDOM_AFFIXES};
+
+    // 1. 編年史真實詞庫筆數：固有詞綴 77 筆 + 未選擇 = 78；隨機詞綴 144 筆 + 未選擇 = 145
+    assert_eq!(MEMORY_FIXED_AFFIXES.len(), 78);
+    assert_eq!(MEMORY_RANDOM_AFFIXES.len(), 145);
+
+    // 2. 固有詞綴階級為 T1..=T3，且包含真實編年史詞條、不含舊佔位假詞
+    for o in &MEMORY_FIXED_AFFIXES[1..] {
+        assert!((1..=3).contains(&o.tier), "fixed tier out of range: {}", o.label);
+        let formatted = o.format_with_scale(o.max_val, 1.0);
+        assert!(!formatted.is_empty());
+        assert!(!formatted.contains("{v}") && !formatted.contains("{v2}"), "unreplaced placeholder in {}", formatted);
+    }
+    assert!(MEMORY_FIXED_AFFIXES.iter().any(|o| o.label == "[T1] +2 英雄特性等級"));
+    assert!(MEMORY_FIXED_AFFIXES.iter().any(|o| o.label == "[T1] +(38–42)% 暴擊傷害"));
+    assert!(MEMORY_FIXED_AFFIXES.iter().any(|o| o.label == "[T1] +(2–4)% 火焰抗性上限"));
+    assert!(MEMORY_FIXED_AFFIXES.iter().any(|o| o.label == "[T1] (-60–-40)% 受到詛咒效果"));
+    assert!(MEMORY_FIXED_AFFIXES.iter().any(|o| o.label == "[T1] 免疫點燃傷害；-100% 受到點燃效果"));
+    assert!(!MEMORY_FIXED_AFFIXES.iter().any(|o| o.label.contains("元素抗性穿透")));
+
+    // 3. 隨機詞綴階級覆蓋 T0..=T3（每階 36 筆），且支援單值、範圍、雙數值與懲罰縮放
+    for t in 0..=3u8 {
+        let count = MEMORY_RANDOM_AFFIXES[1..].iter().filter(|o| o.tier == t).count();
+        assert_eq!(count, 36, "random tier T{} should have 36 entries", t);
+    }
+    for o in &MEMORY_RANDOM_AFFIXES[1..] {
+        let formatted = o.format_with_scale(o.max_val, 0.40);
+        assert!(!formatted.is_empty());
+        assert!(!formatted.contains("{v}") && !formatted.contains("{v2}"), "unreplaced placeholder in {}", formatted);
+    }
+
+    // 4. 驗證雙數值連攜詞綴與 Lv.1 額外槽位懲罰縮放
+    let combo = MEMORY_RANDOM_AFFIXES
+        .iter()
+        .find(|o| o.tier == 0 && o.label.contains("連攜起手技"))
+        .expect("T0 combo random affix");
+    assert_eq!(
+        combo.format_with_scale(12.0, 1.0),
+        "連攜起手技額外 +12% 攻擊和施法速度；連攜終結技 +40% 爆擊傷害"
+    );
+    assert_eq!(
+        combo.format_with_scale(10.0, 1.0),
+        "連攜起手技額外 +10% 攻擊和施法速度；連攜終結技 +31% 爆擊傷害"
+    );
+    assert_eq!(
+        combo.format_with_scale(10.0, 0.5),
+        "連攜起手技額外 +5% 攻擊和施法速度；連攜終結技 +16% 爆擊傷害"
+    );
+}

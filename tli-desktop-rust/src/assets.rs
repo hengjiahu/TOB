@@ -345,13 +345,9 @@ pub struct MemoryBaseOption {
     pub mod_suffix: &'static str,
 }
 
-#[derive(Debug, Clone)]
-pub struct MemoryAffixOption {
-    pub label: &'static str,
-    pub min_val: f64,
-    pub max_val: f64,
-    pub template: &'static str, // uses "{v}" placeholder
-}
+pub use crate::tlidb_memory_affixes::{
+    MemoryAffixOption, MEMORY_FIXED_AFFIXES, MEMORY_RANDOM_AFFIXES,
+};
 
 pub fn memory_base_options(level: u32) -> &'static [MemoryBaseOption] {
     match level {
@@ -428,34 +424,6 @@ pub fn format_memory_base_stat_scaled(
     }
     format!("+{:.0}{} {}", val.round(), opt.unit, opt.mod_suffix)
 }
-
-pub const MEMORY_FIXED_AFFIXES: &[MemoryAffixOption] = &[
-    MemoryAffixOption { label: "（未選擇固有詞綴）", min_val: 0.0, max_val: 0.0, template: "" },
-    MemoryAffixOption { label: "+% 攻擊與施法速度 (T0)", min_val: 8.0, max_val: 20.0, template: "+{v}% 攻擊與施法速度" },
-    MemoryAffixOption { label: "+% 暴擊傷害 (T0)", min_val: 20.0, max_val: 55.0, template: "+{v}% 暴擊傷害" },
-    MemoryAffixOption { label: "+% 暴擊值 (T0)", min_val: 30.0, max_val: 80.0, template: "+{v}% 暴擊值" },
-    MemoryAffixOption { label: "+% 元素抗性穿透 (T0)", min_val: 6.0, max_val: 16.0, template: "+{v}% 元素抗性穿透" },
-    MemoryAffixOption { label: "額外 +% 傷害 (T0)", min_val: 6.0, max_val: 16.0, template: "額外 +{v}% 傷害" },
-    MemoryAffixOption { label: "敵人承受 +% 傷害 (T0)", min_val: 5.0, max_val: 14.0, template: "敵人承受 +{v}% 傷害" },
-    MemoryAffixOption { label: "+% 雙倍傷害機率 (T0)", min_val: 5.0, max_val: 14.0, template: "+{v}% 雙倍傷害機率" },
-    MemoryAffixOption { label: "+% 冷卻回復速度 (T0)", min_val: 10.0, max_val: 28.0, template: "+{v}% 冷卻回復速度" },
-    MemoryAffixOption { label: "+% 最大生命 (T0)", min_val: 8.0, max_val: 20.0, template: "+{v}% 最大生命" },
-    MemoryAffixOption { label: "+% 最大護盾 (T0)", min_val: 10.0, max_val: 24.0, template: "+{v}% 最大護盾" },
-];
-
-pub const MEMORY_RANDOM_AFFIXES: &[MemoryAffixOption] = &[
-    MemoryAffixOption { label: "（未選擇隨機詞綴）", min_val: 0.0, max_val: 0.0, template: "" },
-    MemoryAffixOption { label: "+% 暴擊值 (T0)", min_val: 25.0, max_val: 75.0, template: "+{v}% 暴擊值" },
-    MemoryAffixOption { label: "+% 暴擊傷害 (T0)", min_val: 18.0, max_val: 48.0, template: "+{v}% 暴擊傷害" },
-    MemoryAffixOption { label: "+% 攻擊與施法速度 (T0)", min_val: 6.0, max_val: 18.0, template: "+{v}% 攻擊與施法速度" },
-    MemoryAffixOption { label: "+% 元素傷害 (T0)", min_val: 25.0, max_val: 65.0, template: "+{v}% 元素傷害" },
-    MemoryAffixOption { label: "+% 火焰傷害 (T0)", min_val: 25.0, max_val: 70.0, template: "+{v}% 火焰傷害" },
-    MemoryAffixOption { label: "+% 冰冷傷害 (T0)", min_val: 25.0, max_val: 70.0, template: "+{v}% 冰冷傷害" },
-    MemoryAffixOption { label: "+% 閃電傷害 (T0)", min_val: 25.0, max_val: 70.0, template: "+{v}% 閃電傷害" },
-    MemoryAffixOption { label: "+% 物理傷害 (T0)", min_val: 25.0, max_val: 70.0, template: "+{v}% 物理傷害" },
-    MemoryAffixOption { label: "+% 腐蝕傷害 (T0)", min_val: 25.0, max_val: 70.0, template: "+{v}% 腐蝕傷害" },
-    MemoryAffixOption { label: "+% 最大生命 / 護盾 (T0)", min_val: 6.0, max_val: 18.0, template: "+{v}% 最大生命" },
-];
 
 pub const MEMORY_PRESETS: &[MemoryPreset] = &[];
 
