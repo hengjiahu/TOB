@@ -33,7 +33,11 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "火炬之光：無限 BD 軍械庫模擬器 (TLI Assistant)",
+        concat!(
+            "火炬之光：無限 BD 軍械庫模擬器 (TLI Assistant v",
+            env!("CARGO_PKG_VERSION"),
+            ")"
+        ),
         options,
         Box::new(|cc| Ok(Box::new(TliDesktopApp::new(cc)))),
     )

@@ -983,6 +983,14 @@ impl TliDesktopApp {
                             .truncate(),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.colored_label(
+                            EMBER_GOLD,
+                            egui::RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
+                                .strong()
+                                .size(11.5),
+                        )
+                        .on_hover_text("目前執行檔版本號（與 Cargo.toml / Git Tag 同步）");
+                        ui.separator();
                         ui.checkbox(&mut self.include_unverified, "模擬包含 Unverified");
                         ui.separator();
                         if ui.small_button("🔄 重試圖示").clicked() {
