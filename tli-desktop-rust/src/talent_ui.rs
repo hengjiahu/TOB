@@ -1232,16 +1232,39 @@ fn show_active_tree_editor(
             );
         }
 
-        // 可選簡短詞條文字（開啟「顯示詞條」時）
+        // 可選簡短詞條文字（開啟「顯示詞條」時；逆像節點直接顯示倍率修正後數值）
         if state.show_node_labels && !is_prism_here && !is_inv_here {
-            let first_line = node.def.affix.lines().next().unwrap_or("");
-            let short: String = first_line.chars().take(11).collect();
+            let (display_line, label_color) = if let Some(pct) = node.reflected_effect_pct {
+                let mult = ((100.0 + pct as f64) / 100.0).max(0.0);
+                if mult <= 1e-6 {
+                    ("失效 (0%)".to_string(), egui::Color32::from_rgb(248, 113, 113))
+                } else {
+                    let scaled = crate::talents::scale_affix_numbers(node.def.affix, mult);
+                    let first_line = scaled.lines().next().unwrap_or("");
+                    let col = if pct > 0 {
+                        GREEN_UP
+                    } else if pct < 0 {
+                        egui::Color32::from_rgb(251, 146, 60)
+                    } else if pts > 0 {
+                        TEXT_LIGHT
+                    } else {
+                        TEXT_MUTED
+                    };
+                    (first_line.chars().take(11).collect(), col)
+                }
+            } else {
+                let first_line = node.def.affix.lines().next().unwrap_or("");
+                (
+                    first_line.chars().take(11).collect(),
+                    if pts > 0 { TEXT_LIGHT } else { TEXT_MUTED },
+                )
+            };
             painter.text(
                 egui::pos2(center.x, center.y + draw_r + 21.0),
                 egui::Align2::CENTER_CENTER,
-                short,
+                display_line,
                 egui::FontId::proportional(9.5),
-                if pts > 0 { TEXT_LIGHT } else { TEXT_MUTED },
+                label_color,
             );
         }
 
@@ -1315,12 +1338,72 @@ fn show_active_tree_editor(
                         .small(),
                     );
                     ui.separator();
-                    ui.label(egui::RichText::new(node.def.affix).color(TEXT_LIGHT));
                     if let Some(pct) = node.reflected_effect_pct {
+                        let mult = ((100.0 + pct as f64) / 100.0).max(0.0);
                         ui.label(
-                            egui::RichText::new(format!("逆像倍率修正：{:+}%", pct))
-                                .color(RARITY_LEGENDARY),
+                            egui::RichText::new(format!("原始每點：{}", node.def.affix))
+                                .color(TEXT_MUTED)
+                                .small(),
                         );
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "逆像倍率修正：{:+}%（實際倍率 {:.0}%）",
+                                pct,
+                                mult * 100.0
+                            ))
+                            .color(RARITY_LEGENDARY)
+                            .strong(),
+                        );
+                        if mult <= 1e-6 {
+                            ui.label(
+                                egui::RichText::new("逆像後每點效果：無效（0%）")
+                                    .color(egui::Color32::from_rgb(248, 113, 113))
+                                    .strong(),
+                            );
+                        } else {
+                            let scaled_per_pt =
+                                crate::talents::scale_affix_numbers(node.def.affix, mult);
+                            let eff_col = if pct > 0 {
+                                GREEN_UP
+                            } else if pct < 0 {
+                                egui::Color32::from_rgb(251, 146, 60)
+                            } else {
+                                TEXT_LIGHT
+                            };
+                            ui.label(
+                                egui::RichText::new(format!("逆像後每點效果：\n{}", scaled_per_pt))
+                                    .color(eff_col)
+                                    .strong(),
+                            );
+                            if pts >= 1 {
+                                let scaled_total = crate::talents::scale_affix_numbers(
+                                    node.def.affix,
+                                    (pts as f64) * mult,
+                                );
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "目前 {} 點累計效果：\n{}",
+                                        pts, scaled_total
+                                    ))
+                                    .color(EMBER_GOLD)
+                                    .strong(),
+                                );
+                            }
+                        }
+                    } else {
+                        ui.label(egui::RichText::new(node.def.affix).color(TEXT_LIGHT));
+                        if pts >= 2 {
+                            let scaled_total =
+                                crate::talents::scale_affix_numbers(node.def.affix, pts as f64);
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "目前 {} 點累計效果：\n{}",
+                                    pts, scaled_total
+                                ))
+                                .color(GREEN_UP)
+                                .small(),
+                            );
+                        }
                     }
                     if let Some(ref bonus) = node.prism_bonus_affix {
                         ui.label(
@@ -1459,8 +1542,8 @@ fn show_core_talent_modal(
     };
 
     let screen = ctx.screen_rect();
-    let win_w = 560.0f32.min(screen.width() - 40.0).max(360.0);
-    let win_h = 460.0f32.min(screen.height() - 60.0).max(300.0);
+    let win_w = 620.0f32.min(screen.width() - 40.0).max(380.0);
+    let win_h = 520.0f32.min(screen.height() - 60.0).max(320.0);
 
     let mut open = true;
     egui::Window::new(format!("選擇 {} 點核心天賦 — {}", slot_pts, tree.name))
@@ -1477,81 +1560,116 @@ fn show_core_talent_modal(
                 board.slots[slot_idx].core_24_id.clone()
             };
 
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                for core in core_talents_for(tree.slug, slot_pts) {
-                    let selected = current_id.as_deref() == Some(core.data_id);
-                    egui::Frame::none()
-                        .fill(if selected {
-                            egui::Color32::from_rgb(42, 36, 22)
-                        } else {
-                            BG_INNER_CARD
-                        })
-                        .stroke(egui::Stroke::new(
-                            if selected { 1.8 } else { 1.0 },
-                            if selected { EMBER_GOLD } else { STEEL_BORDER },
-                        ))
-                        .rounding(egui::Rounding::same(6.0))
-                        .inner_margin(egui::Margin::same(10.0))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal_top(|ui| {
-                                let (irec, _) = ui.allocate_exact_size(
-                                    egui::vec2(52.0, 52.0),
-                                    egui::Sense::hover(),
-                                );
-                                if let Some(tex) = icons.get_or_request(ctx, core.icon_url) {
-                                    paint_image_contain(ui.painter(), irec, tex, egui::Color32::WHITE);
-                                }
-                                ui.add_space(8.0);
-                                let text_w = (ui.available_width() - 88.0).max(160.0);
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(text_w, 52.0),
-                                    egui::Layout::top_down(egui::Align::Min),
-                                    |ui| {
-                                        ui.label(
-                                            egui::RichText::new(core.name)
-                                                .font(scaled_font(ui, 14.0))
-                                                .strong()
-                                                .color(EMBER_GOLD),
+            let options: Vec<_> = core_talents_for(tree.slug, slot_pts).collect();
+            ui.label(
+                egui::RichText::new(format!(
+                    "共 {} 項可選核心天賦（點擊右側按鈕裝備，可上下捲動瀏覽）",
+                    options.len()
+                ))
+                .font(scaled_font(ui, 12.0))
+                .color(TEXT_MUTED),
+            );
+            ui.add_space(6.0);
+
+            let bottom_reserve = if current_id.is_some() { 42.0 } else { 8.0 };
+            let scroll_h = (ui.available_height() - bottom_reserve).max(160.0);
+
+            egui::ScrollArea::vertical()
+                .id_salt(("talent_core_picker_scroll", slot_idx, slot_pts))
+                .max_height(scroll_h)
+                .auto_shrink([false, false])
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                .show(ui, |ui| {
+                    let card_w = (ui.available_width() - 12.0).max(240.0);
+                    for core in &options {
+                        let selected = current_id.as_deref() == Some(core.data_id);
+                        egui::Frame::none()
+                            .fill(if selected {
+                                egui::Color32::from_rgb(42, 36, 22)
+                            } else {
+                                BG_INNER_CARD
+                            })
+                            .stroke(egui::Stroke::new(
+                                if selected { 1.8 } else { 1.0 },
+                                if selected { EMBER_GOLD } else { STEEL_BORDER },
+                            ))
+                            .rounding(egui::Rounding::same(6.0))
+                            .inner_margin(egui::Margin::same(10.0))
+                            .show(ui, |ui| {
+                                ui.set_width((card_w - 20.0).max(200.0));
+                                ui.horizontal_top(|ui| {
+                                    let (irec, _) = ui.allocate_exact_size(
+                                        egui::vec2(48.0, 48.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    if let Some(tex) = icons.get_or_request(ctx, core.icon_url) {
+                                        paint_image_contain(
+                                            ui.painter(),
+                                            irec,
+                                            tex,
+                                            egui::Color32::WHITE,
                                         );
-                                        ui.label(
-                                            egui::RichText::new(core.effect)
-                                                .font(scaled_font(ui, 12.0))
-                                                .color(TEXT_LIGHT),
-                                        );
-                                    },
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        let btn_lbl = if selected { "已裝備" } else { "選擇" };
-                                        if ui
-                                            .add(
-                                                egui::Button::new(btn_lbl).fill(if selected {
-                                                    EMBER_GOLD
-                                                } else {
-                                                    STEEL_DARK
-                                                }),
+                                    }
+                                    ui.add_space(8.0);
+                                    let btn_w = 72.0;
+                                    let text_w = (ui.available_width() - btn_w - 10.0).max(160.0);
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(text_w, 0.0),
+                                        egui::Layout::top_down(egui::Align::Min),
+                                        |ui| {
+                                            ui.set_width(text_w);
+                                            ui.label(
+                                                egui::RichText::new(core.name)
+                                                    .font(scaled_font(ui, 14.0))
+                                                    .strong()
+                                                    .color(EMBER_GOLD),
+                                            );
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(core.effect)
+                                                        .font(scaled_font(ui, 12.0))
+                                                        .color(TEXT_LIGHT),
+                                                )
+                                                .wrap(),
+                                            );
+                                        },
+                                    );
+                                    ui.add_space(6.0);
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(btn_w, 32.0),
+                                        egui::Layout::top_down(egui::Align::Center),
+                                        |ui| {
+                                            let btn_lbl = if selected { "已裝備" } else { "選擇" };
+                                            let btn = egui::Button::new(
+                                                egui::RichText::new(btn_lbl)
+                                                    .font(scaled_font(ui, 12.0))
+                                                    .strong()
+                                                    .color(if selected {
+                                                        egui::Color32::BLACK
+                                                    } else {
+                                                        TEXT_LIGHT
+                                                    }),
                                             )
-                                            .clicked()
-                                        {
-                                            if slot_pts == 12 {
-                                                board.slots[slot_idx].core_12_id =
-                                                    Some(core.data_id.to_string());
-                                            } else {
-                                                board.slots[slot_idx].core_24_id =
-                                                    Some(core.data_id.to_string());
+                                            .fill(if selected { EMBER_GOLD } else { STEEL_DARK });
+                                            if ui.add_sized(egui::vec2(btn_w - 4.0, 28.0), btn).clicked()
+                                            {
+                                                if slot_pts == 12 {
+                                                    board.slots[slot_idx].core_12_id =
+                                                        Some(core.data_id.to_string());
+                                                } else {
+                                                    board.slots[slot_idx].core_24_id =
+                                                        Some(core.data_id.to_string());
+                                                }
+                                                state.core_picker = None;
+                                                changed = true;
                                             }
-                                            state.core_picker = None;
-                                            changed = true;
-                                        }
-                                    },
-                                );
+                                        },
+                                    );
+                                });
                             });
-                        });
-                    ui.add_space(6.0);
-                }
-            });
+                        ui.add_space(6.0);
+                    }
+                });
 
             if current_id.is_some() {
                 ui.separator();

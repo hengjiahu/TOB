@@ -628,6 +628,8 @@ impl TliDesktopApp {
                     vv.current_filename = "15_talents_inverse.png".to_string();
                     self.nav_page = NavPage::Talents;
                     self.talent_ui.prism_modal_open = false;
+                    self.talent_ui.core_picker = None;
+                    self.talent_ui.show_node_labels = true;
                     self.talent_ui.active_slot = 1;
                     let tb = &mut self.sandbox_bd.talent_board;
                     let mut inv = crate::talents::InverseImageConfig::default_new(tb.alloc_id("inv"));
@@ -650,15 +652,25 @@ impl TliDesktopApp {
                 15 => {
                     vv.current_filename = "16_talents_prism_modal.png".to_string();
                     self.nav_page = NavPage::Talents;
+                    self.talent_ui.show_node_labels = false;
+                    self.talent_ui.core_picker = None;
                     self.talent_ui.active_slot = 1;
                     self.talent_ui.prism_modal_open = true;
                     self.talent_ui.prism_tab = crate::talent_ui::PrismWorkbenchTab::Creator;
                     self.talent_ui.create_kind = crate::talent_ui::PrismCreateKind::EtherealPrism;
                 }
+                16 => {
+                    vv.current_filename = "17_talents_core_modal.png".to_string();
+                    self.nav_page = NavPage::Talents;
+                    self.talent_ui.prism_modal_open = false;
+                    self.talent_ui.active_slot = 0;
+                    self.talent_ui.core_picker = Some((0, 12));
+                }
                 _ => {
                     self.set_font_scale(ctx, 1.0);
                     self.pact_ui.pact_modal_open = false;
                     self.talent_ui.prism_modal_open = false;
+                    self.talent_ui.core_picker = None;
                     self.active_modal = ActiveModal::None;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     return;
