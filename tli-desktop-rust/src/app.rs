@@ -2102,9 +2102,9 @@ impl TliDesktopApp {
                     // 5 pentagon slots starting from Top and counting COUNTER-CLOCKWISE:
                     // 0 (① 上): -90°  -> 觸媒專屬位 (+一般輔助)
                     // 1 (② 左上): -162° -> 一般輔助
-                    // 2 (③ 左下): +126° -> 崇高專屬位 (+一般輔助)
+                    // 2 (③ 左下): +126° -> 華貴專屬位 (+一般輔助)
                     // 3 (④ 右下): +54°  -> 一般輔助
-                    // 4 (⑤ 右上): -18°  -> 華貴專屬位 (+一般輔助)
+                    // 4 (⑤ 右上): -18°  -> 崇高專屬位 (+一般輔助)
                     let angles_deg: [f32; 5] = [-90.0, -162.0, 126.0, 54.0, -18.0];
                     let mut support_centers = [egui::Pos2::ZERO; 5];
                     for (idx, deg) in angles_deg.iter().enumerate() {
@@ -2202,8 +2202,8 @@ impl TliDesktopApp {
                             paint_support_hex_slot(&mut sup_ui, &mut self.icon_cache, gem, sup_r, idx);
                         let slot_rule_hint = match idx {
                             0 => "第 1 格（上方）：可裝一般輔助 / ◆觸媒",
-                            2 => "第 3 格（左下）：可裝一般輔助 / ★崇高",
-                            4 => "第 5 格（右上）：可裝一般輔助 / ★華貴",
+                            2 => "第 3 格（左下）：可裝一般輔助 / ★華貴",
+                            4 => "第 5 格（右上）：可裝一般輔助 / ★崇高",
                             _ => "一般輔助槽位（僅可裝一般輔助）",
                         };
                         let tip = if let Some(g) = gem {
@@ -4678,14 +4678,14 @@ impl TliDesktopApp {
             ActiveModal::SupportPicker { skill, support_idx } => {
                 let is_passive_skill = matches!(skill, SkillSlotRef::Passive(_));
                 let allow_medium = !is_passive_skill && support_idx == 0;
-                let allow_sublime = support_idx == 2;
-                let allow_noble = support_idx == 4;
+                let allow_noble = support_idx == 2;
+                let allow_sublime = support_idx == 4;
                 let slot_special_tag = match support_idx {
                     0 => if is_passive_skill { "第 1 格 · 上方" } else { "第 1 格 · 上方（觸媒專屬位）" },
                     1 => "第 2 格 · 左上（一般輔助位）",
-                    2 => "第 3 格 · 左下（崇高專屬位）",
+                    2 => "第 3 格 · 左下（華貴專屬位）",
                     3 => "第 4 格 · 右下（一般輔助位）",
-                    4 => "第 5 格 · 右上（華貴專屬位）",
+                    4 => "第 5 格 · 右上（崇高專屬位）",
                     _ => "輔助槽位",
                 };
                 // Auto-reset category tab if the current slot doesn't allow it
@@ -4764,7 +4764,7 @@ impl TliDesktopApp {
                             self.sandbox_bd.sync_main_skill_from_active_slot0();
                         }
 
-                        // Category Filter Tabs (strictly enforcing Slot 1=觸媒, Slot 3=崇高, Slot 5=華貴!)
+                        // Category Filter Tabs (strictly enforcing Slot 1=觸媒, Slot 3=華貴, Slot 5=崇高!)
                         ui.horizontal_wrapped(|ui| {
                             ui.selectable_value(&mut self.support_cat_filter, 0, "全部可用");
                             ui.selectable_value(
@@ -4775,11 +4775,11 @@ impl TliDesktopApp {
                             if allow_medium {
                                 ui.selectable_value(&mut self.support_cat_filter, 2, "◆ 觸媒 (1號位專屬)");
                             }
-                            if allow_sublime {
-                                ui.selectable_value(&mut self.support_cat_filter, 4, "★ 崇高 (3號位專屬)");
-                            }
                             if allow_noble {
-                                ui.selectable_value(&mut self.support_cat_filter, 3, "★ 華貴 (5號位專屬)");
+                                ui.selectable_value(&mut self.support_cat_filter, 3, "★ 華貴 (3號位專屬)");
+                            }
+                            if allow_sublime {
+                                ui.selectable_value(&mut self.support_cat_filter, 4, "★ 崇高 (5號位專屬)");
                             }
 
                             if !target_skill_name.is_empty() && (allow_sublime || allow_noble) {
@@ -4812,8 +4812,8 @@ impl TliDesktopApp {
                                 }
                                 // 2. Strict Slot Position Rule:
                                 //    觸媒 -> 僅限第 1 格 (idx 0)
-                                //    崇高 -> 僅限第 3 格 (idx 2)
-                                //    華貴 -> 僅限第 5 格 (idx 4)
+                                //    華貴 -> 僅限第 3 格 (idx 2)
+                                //    崇高 -> 僅限第 5 格 (idx 4)
                                 match p.category {
                                     SupportCategory::ActivationMedium if !allow_medium => return false,
                                     SupportCategory::Sublime if !allow_sublime => return false,
