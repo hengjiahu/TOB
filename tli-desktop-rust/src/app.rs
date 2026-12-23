@@ -488,6 +488,16 @@ impl TliDesktopApp {
         &mut self.slate_editor_ui
     }
 
+    #[allow(dead_code)]
+    pub fn open_equipment_modal_for_test(&mut self, slot: GearSlot) {
+        self.open_gear_modal(slot);
+    }
+
+    #[allow(dead_code)]
+    pub fn gear_editor_mut(&mut self) -> &mut GearEditorState {
+        &mut self.gear_editor
+    }
+
     /// 供自動化無頭測試直接驅動完整 UI 繪製
     pub fn render_ui_frame(&mut self, ctx: &egui::Context) {
         self.icon_cache.poll(ctx);
@@ -975,7 +985,7 @@ impl TliDesktopApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    let right_reserve = (340.0 * self.font_scale).ceil();
+                    let right_reserve = (450.0 * self.font_scale).ceil();
                     let msg_w = (ui.available_width() - right_reserve).max(120.0);
                     ui.add_sized(
                         [msg_w, 18.0 * self.font_scale],
@@ -983,11 +993,14 @@ impl TliDesktopApp {
                             .truncate(),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.colored_label(
-                            EMBER_GOLD,
-                            egui::RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
-                                .strong()
-                                .size(11.5),
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
+                                    .color(EMBER_GOLD)
+                                    .strong()
+                                    .size(11.5),
+                            )
+                            .wrap_mode(egui::TextWrapMode::Extend),
                         )
                         .on_hover_text("目前執行檔版本號（與 Cargo.toml / Git Tag 同步）");
                         ui.separator();
@@ -996,13 +1009,16 @@ impl TliDesktopApp {
                         if ui.small_button("🔄 重試圖示").clicked() {
                             self.icon_cache.retry_failed();
                         }
-                        ui.colored_label(
-                            TEXT_MUTED,
-                            format!(
-                                "TLIDB 圖示: {} (佇列 {})",
-                                self.icon_cache.loaded_count(),
-                                self.icon_cache.pending_count()
-                            ),
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!(
+                                    "TLIDB 圖示: {} (佇列 {})",
+                                    self.icon_cache.loaded_count(),
+                                    self.icon_cache.pending_count()
+                                ))
+                                .color(TEXT_MUTED),
+                            )
+                            .wrap_mode(egui::TextWrapMode::Extend),
                         );
                     });
                 });
@@ -4465,7 +4481,8 @@ impl TliDesktopApp {
                     });
             }
             ActiveModal::Equipment(slot) => {
-                let win_w = 1040.0_f32.min(max_modal_w);
+                let win_w = 1020.0_f32.min(max_modal_w);
+                let win_h = 680.0_f32.min(max_modal_h);
                 let existing_vorax = self.sandbox_bd.current_vorax_slot();
                 let vorax_conflict_slot = existing_vorax.filter(|s| *s != slot);
                 let is_equipped = self.sandbox_bd.equipped.contains_key(&slot);
@@ -4478,9 +4495,8 @@ impl TliDesktopApp {
                 ))
                 .order(egui::Order::Foreground)
                 .collapsible(false)
-                .resizable(true)
-                .default_width(win_w)
-                .max_height(max_modal_h)
+                .resizable(false)
+                .fixed_size([win_w, win_h])
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
                     modal_action = show_gear_editor_modal(
@@ -4491,7 +4507,8 @@ impl TliDesktopApp {
                         &mut self.icon_cache,
                         is_equipped,
                         vorax_conflict_slot,
-                        max_modal_h,
+                        (win_w - 20.0).max(520.0),
+                        (win_h - 42.0).max(320.0),
                     );
                 });
 

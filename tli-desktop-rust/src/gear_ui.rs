@@ -359,7 +359,8 @@ pub fn show_gear_editor_modal(
     icon_cache: &mut IconCache,
     is_currently_equipped: bool,
     vorax_conflict_slot: Option<GearSlot>,
-    max_modal_h: f32,
+    inner_w: f32,
+    inner_h: f32,
 ) -> GearModalAction {
     let mut action = GearModalAction::None;
 
@@ -367,11 +368,23 @@ pub fn show_gear_editor_modal(
         state.picker_kind = PickerKindFilter::All;
     }
 
-    let body_h = (max_modal_h - 90.0).max(360.0);
+    ui.set_min_width(inner_w);
+    ui.set_max_width(inner_w);
+    ui.set_max_height(inner_h);
 
     match state.view {
         GearEditorView::BasePicker => {
-            show_base_picker_view(ui, ctx, slot, state, icon_cache, is_currently_equipped, body_h, &mut action);
+            show_base_picker_view(
+                ui,
+                ctx,
+                slot,
+                state,
+                icon_cache,
+                is_currently_equipped,
+                inner_w,
+                inner_h,
+                &mut action,
+            );
         }
         GearEditorView::ItemEditor => {
             show_item_editor_view(
@@ -382,12 +395,13 @@ pub fn show_gear_editor_modal(
                 icon_cache,
                 is_currently_equipped,
                 vorax_conflict_slot,
-                body_h,
+                inner_w,
+                inner_h,
                 &mut action,
             );
         }
         GearEditorView::OcrText => {
-            show_ocr_view(ui, slot, state, is_currently_equipped, body_h, &mut action);
+            show_ocr_view(ui, slot, state, is_currently_equipped, inner_h, &mut action);
         }
     }
 
@@ -401,7 +415,8 @@ fn show_base_picker_view(
     state: &mut GearEditorState,
     icon_cache: &mut IconCache,
     is_currently_equipped: bool,
-    body_h: f32,
+    inner_w: f32,
+    inner_h: f32,
     action: &mut GearModalAction,
 ) {
     // Top bar: kind tabs + search + OCR + Unequip/Close
@@ -500,9 +515,9 @@ fn show_base_picker_view(
         state.picker_sub_filter = "全部".to_string();
     }
 
-    let total_w = ui.available_width();
-    let left_w = 136.0_f32;
-    let right_w = (total_w - left_w - 14.0).max(520.0);
+    let left_w = 132.0_f32;
+    let right_w = (inner_w - left_w - 16.0).max(300.0);
+    let split_h = (inner_h - 56.0).max(200.0);
 
     ui.horizontal_top(|ui| {
         // LEFT: Category Tree
@@ -512,10 +527,11 @@ fn show_base_picker_view(
             .rounding(egui::Rounding::same(6.0))
             .inner_margin(egui::Margin::same(6.0))
             .show(ui, |ui| {
-                ui.set_width(left_w - 12.0);
-                ui.set_height(body_h);
+                ui.set_width(left_w - 14.0);
+                ui.set_max_height(split_h);
                 egui::ScrollArea::vertical()
                     .id_salt("gear_cat_tree_scroll")
+                    .max_height(split_h - 12.0)
                     .show(ui, |ui| {
                         for (cat, is_group_hdr) in categories {
                             let selected = state.picker_sub_filter == *cat;
@@ -621,12 +637,14 @@ fn show_base_picker_view(
             ));
             ui.add_space(4.0);
 
-            let cols = ((right_w / 252.0).floor() as usize).clamp(2, 3);
-            let card_w = ((right_w - (cols as f32) * 10.0) / (cols as f32)).max(220.0);
+            let cols = if right_w >= 760.0 { 3 } else { 2 };
+            let card_w = ((right_w - 20.0 - ((cols - 1) as f32) * 8.0) / (cols as f32))
+                .floor()
+                .max(160.0);
 
             egui::ScrollArea::vertical()
                 .id_salt("gear_base_picker_grid_scroll")
-                .max_height((body_h - 24.0).max(240.0))
+                .max_height((split_h - 32.0).max(160.0))
                 .show(ui, |ui| {
                     // 1. Vorax Limbs
                     if !vorax_list.is_empty() {
@@ -755,20 +773,21 @@ fn paint_craft_base_card(
             paint_image_contain(ui, tex, icon_r, 4.0);
         }
     }
+    let clip = ui.painter().with_clip_rect(rect.shrink(4.0));
     let lv_badge = if base.req_level > 0 {
         format!("Lv.{}", base.req_level)
     } else {
         "肢體".to_string()
     };
     let hand_tag = if base.is_two_handed { "[雙手] " } else { "" };
-    ui.painter().text(
+    clip.text(
         egui::pos2(icon_r.right() + 8.0, rect.top() + 17.0),
         egui::Align2::LEFT_CENTER,
         format!("{}{}", hand_tag, base.name),
         egui::FontId::proportional(11.8),
         accent,
     );
-    ui.painter().text(
+    clip.text(
         egui::pos2(icon_r.right() + 8.0, rect.top() + 34.0),
         egui::Align2::LEFT_CENTER,
         format!("{} · {}", base.base_type, lv_badge),
@@ -777,7 +796,7 @@ fn paint_craft_base_card(
     );
     if let Some(first_stat) = base.base_stats.lines().next() {
         let short_s: String = first_stat.chars().take(24).collect();
-        ui.painter().text(
+        clip.text(
             egui::pos2(icon_r.right() + 8.0, rect.top() + 54.0),
             egui::Align2::LEFT_CENTER,
             short_s,
@@ -824,12 +843,13 @@ fn paint_legendary_card(
             paint_image_contain(ui, tex, icon_r, 4.0);
         }
     }
+    let clip = ui.painter().with_clip_rect(rect.shrink(4.0));
     let hand_tag = if slot == GearSlot::WeaponMain {
         if preset.is_two_handed { "[雙手] " } else { "[單手] " }
     } else {
         ""
     };
-    ui.painter().text(
+    clip.text(
         egui::pos2(icon_r.right() + 8.0, rect.top() + 16.0),
         egui::Align2::LEFT_CENTER,
         format!("{}{} ({})", hand_tag, preset.name, preset.base_type),
@@ -838,7 +858,7 @@ fn paint_legendary_card(
     );
     for (li, aff) in preset.raw_affixes.lines().take(3).enumerate() {
         let short_aff: String = aff.chars().take(22).collect();
-        ui.painter().text(
+        clip.text(
             egui::pos2(icon_r.right() + 8.0, rect.top() + 34.0 + (li as f32) * 14.5),
             egui::Align2::LEFT_CENTER,
             short_aff,
@@ -869,7 +889,8 @@ fn show_item_editor_view(
     icon_cache: &mut IconCache,
     is_currently_equipped: bool,
     vorax_conflict_slot: Option<GearSlot>,
-    body_h: f32,
+    inner_w: f32,
+    inner_h: f32,
     action: &mut GearModalAction,
 ) {
     let vorax_blocked = state.kind == GearKind::Vorax && vorax_conflict_slot.is_some();
@@ -949,15 +970,16 @@ fn show_item_editor_view(
     });
     ui.separator();
 
-    // Two-Column 91TOB Layout: Left (~58%) Affix Editor | Right (~40%) Live Preview Card
-    let total_w = ui.available_width();
-    let right_w = (total_w * 0.39).clamp(290.0, 360.0);
-    let left_w = (total_w - right_w - 14.0).max(400.0);
+    // Two-Column 91TOB Layout: Left (~61%) Affix Editor | Right (~37%) Live Preview Card
+    let right_w = (inner_w * 0.37).clamp(260.0, 340.0);
+    let left_w = (inner_w - right_w - 14.0).max(280.0);
+    let panel_h = (inner_h - 54.0).max(200.0);
 
     ui.horizontal_top(|ui| {
         // ==================== LEFT COLUMN: AFFIX EDITOR ====================
         ui.vertical(|ui| {
             ui.set_width(left_w);
+            ui.set_max_width(left_w);
 
             // Vorax whole-body 1-piece conflict banner
             if let Some(other) = vorax_conflict_slot {
@@ -990,13 +1012,13 @@ fn show_item_editor_view(
 
             // Inline Searchable Affix Picker Overlay (when user clicks "+ 添加..." or "更換")
             if let Some(target) = state.affix_picker {
-                show_inline_affix_picker(ui, slot, state, target, body_h);
+                show_inline_affix_picker(ui, slot, state, target, panel_h);
                 return;
             }
 
             egui::ScrollArea::vertical()
                 .id_salt("gear_left_editor_scroll")
-                .max_height(body_h)
+                .max_height(panel_h)
                 .show(ui, |ui| {
                     // 1. Corroded Base Affix Section (available for Legendary, Crafted, and Vorax!)
                     show_corroded_base_section(ui, state);
@@ -1038,8 +1060,9 @@ fn show_item_editor_view(
             .rounding(egui::Rounding::same(8.0))
             .inner_margin(egui::Margin::same(10.0))
             .show(ui, |ui| {
-                ui.set_width(right_w - 20.0);
-                ui.set_min_height(body_h - 12.0);
+                ui.set_width(right_w - 22.0);
+                ui.set_max_width(right_w - 22.0);
+                ui.set_max_height(panel_h - 14.0);
                 show_right_live_preview_card(
                     ui,
                     ctx,
@@ -1048,7 +1071,7 @@ fn show_item_editor_view(
                     icon_cache,
                     is_currently_equipped,
                     vorax_blocked,
-                    body_h,
+                    panel_h - 14.0,
                     action,
                 );
             });

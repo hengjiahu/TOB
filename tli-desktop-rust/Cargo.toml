@@ -1,6 +1,6 @@
 [package]
 name = "tli-assistant"
-version = "1.5.1"
+version = "1.5.2"
 edition = "2021"
 description = "Torchlight: Infinite native desktop BD sandbox, screen-capture OCR, and DPS multiplier calculator (.exe)"
 

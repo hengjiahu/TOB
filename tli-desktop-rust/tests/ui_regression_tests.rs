@@ -174,3 +174,44 @@ fn test_ui_regression_slates_page_full_bleed_utilization_and_in_dropdown_search(
         assert!(used.bottom() <= h + 2.0);
     }
 }
+
+#[test]
+fn test_ui_regression_equipment_modal_and_status_bar_no_overflow() {
+    use tli_assistant::models::GearSlot;
+    use tli_assistant::tlidb_gear::TLIDB_LEGENDARY_GEAR;
+
+    let ctx = egui::Context::default();
+    let mut app = TliDesktopApp::new_for_ctx(&ctx);
+    app.set_nav_page(NavPage::Armory);
+
+    let viewports = [(1180.0_f32, 720.0_f32), (1480.0, 880.0), (1920.0, 1080.0)];
+    let font_scales = [1.0_f32, 1.25, 1.40];
+
+    for &(w, h) in &viewports {
+        for &scale in &font_scales {
+            app.set_font_scale(&ctx, scale);
+
+            // 1. Stage 1: BasePicker view on WeaponMain
+            app.open_equipment_modal_for_test(GearSlot::WeaponMain);
+            app.gear_editor_mut().view = tli_assistant::gear_ui::GearEditorView::BasePicker;
+            let _ = run_headless_frame(&ctx, &mut app, w, h);
+            let (used, _) = run_headless_frame(&ctx, &mut app, w, h);
+            assert!(
+                used.right() <= w + 4.0 && used.bottom() <= h + 4.0,
+                "Equipment BasePicker overflow at {}x{} scale={}: used={:?}",
+                w, h, scale, used
+            );
+
+            // 2. Stage 2: ItemEditor view with Legendary + Corroded affixes
+            let leg = &TLIDB_LEGENDARY_GEAR[0];
+            app.gear_editor_mut().load_legendary(GearSlot::WeaponMain, leg);
+            let _ = run_headless_frame(&ctx, &mut app, w, h);
+            let (used2, _) = run_headless_frame(&ctx, &mut app, w, h);
+            assert!(
+                used2.right() <= w + 4.0 && used2.bottom() <= h + 4.0,
+                "Equipment ItemEditor overflow at {}x{} scale={}: used={:?}",
+                w, h, scale, used2
+            );
+        }
+    }
+}
