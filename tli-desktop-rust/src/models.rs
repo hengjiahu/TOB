@@ -63,6 +63,9 @@ pub enum DamageBucket {
     SkillDurationPct,
     IncomingDamageConversion,
     LuckyEffect,
+    SpellBurstMax,
+    SpellBurstChargeSpeed,
+    MoreSpellBurstChargeSpeed,
     #[serde(other)]
     Unclassified,
 }
@@ -122,6 +125,9 @@ impl DamageBucket {
             DamageBucket::SkillDurationPct => "技能持續時間",
             DamageBucket::IncomingDamageConversion => "承受傷害轉化",
             DamageBucket::LuckyEffect => "幸運效果",
+            DamageBucket::SpellBurstMax => "法術迸發上限",
+            DamageBucket::SpellBurstChargeSpeed => "法術迸發充能速度 (Inc)",
+            DamageBucket::MoreSpellBurstChargeSpeed => "額外法術迸發充能速度 (More)",
             DamageBucket::Unclassified => "未分類",
         }
     }
@@ -145,16 +151,16 @@ pub enum GearSlot {
 impl GearSlot {
     pub fn all() -> &'static [GearSlot] {
         &[
-            GearSlot::WeaponMain,
-            GearSlot::WeaponOff,
             GearSlot::Helm,
             GearSlot::Chest,
-            GearSlot::Gloves,
-            GearSlot::Boots,
-            GearSlot::Belt,
             GearSlot::Necklace,
+            GearSlot::Gloves,
+            GearSlot::Belt,
+            GearSlot::Boots,
             GearSlot::RingLeft,
             GearSlot::RingRight,
+            GearSlot::WeaponMain,
+            GearSlot::WeaponOff,
         ]
     }
 
@@ -903,11 +909,25 @@ pub enum SupportCategory {
 pub struct SupportGem {
     pub name: String,
     pub icon_url: String,
+    #[serde(default = "default_skill_level")]
+    pub level: u32,
     pub more_pct: f64,
     #[serde(default)]
     pub category: SupportCategory,
     #[serde(default)]
     pub desc: String,
+}
+
+impl SupportGem {
+    /// 依輔助技能等級（1–30，以 Lv.20 為編年史基準）換算 More 增傷百分比
+    pub fn scale_more_pct_for_level(base_lv20_more_pct: f64, level: u32) -> f64 {
+        if base_lv20_more_pct.abs() < 1e-6 {
+            return 0.0;
+        }
+        let lv = level.clamp(1, 30) as f64;
+        let mult = (1.0 + 0.025 * (lv - 20.0)).max(0.20);
+        (base_lv20_more_pct * mult * 10.0).round() / 10.0
+    }
 }
 
 fn default_skill_level() -> u32 {
@@ -964,6 +984,7 @@ pub fn default_active_skills() -> Vec<SkillLinkSlot> {
                 Some(SupportGem {
                     name: "法術集中".to_string(),
                     icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/Icon_Support_SpellConcentration_128.webp".to_string(),
+                    level: 20,
                     more_pct: 30.0,
                     category: SupportCategory::NormalActive,
                     desc: "輔助範圍法術技能。；被輔助技能 -15% 技能範圍；被輔助技能額外 +30% 傷害".to_string(),
@@ -971,6 +992,7 @@ pub fn default_active_skills() -> Vec<SkillLinkSlot> {
                 Some(SupportGem {
                     name: "過載".to_string(),
                     icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_Overload_Icon_128.webp".to_string(),
+                    level: 20,
                     more_pct: 32.0,
                     category: SupportCategory::NormalActive,
                     desc: "輔助法術技能。；每有 1 層聚能祝福，被輔助技能額外 +4% 傷害，上限 8 層".to_string(),
@@ -978,6 +1000,7 @@ pub fn default_active_skills() -> Vec<SkillLinkSlot> {
                 Some(SupportGem {
                     name: "提高暴擊傷害".to_string(),
                     icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/Icon_Support_IncreasedCriticalDamage_128.webp".to_string(),
+                    level: 20,
                     more_pct: 35.5,
                     category: SupportCategory::NormalActive,
                     desc: "輔助擊中敵人的技能。；被輔助技能暴擊時，額外 35.5% 傷害".to_string(),
@@ -1149,12 +1172,24 @@ pub struct BaselineBuckets {
     pub increased_speed_pct: f64,
     pub penetration_pct: f64,
     pub enemy_resistance_pct: f64,
+    #[serde(default = "default_enemy_armor_mit_pct")]
+    pub enemy_armor_mit_pct: f64,
+    #[serde(default = "default_enemy_non_phys_armor_eff")]
+    pub enemy_non_phys_armor_eff: f64,
     #[serde(default)]
     pub double_damage_chance_pct: f64,
 }
 
+fn default_enemy_armor_mit_pct() -> f64 {
+    60.0
+}
+
+fn default_enemy_non_phys_armor_eff() -> f64 {
+    0.6
+}
+
 impl BaselineBuckets {
-    /// 全新空白傷害桶（歸零，僅保留基礎暴傷 150% 與敵人基礎抗性 30%）
+    /// 全新空白傷害桶（歸零，預設 Lv.75 木樁基準：抗性 40%、護甲減傷 60%、非物理護甲有效率 60%）
     pub fn blank() -> Self {
         Self {
             flat_damage_min: 0.0,
@@ -1166,7 +1201,9 @@ impl BaselineBuckets {
             crit_damage_pct: 150.0,
             increased_speed_pct: 0.0,
             penetration_pct: 0.0,
-            enemy_resistance_pct: 30.0,
+            enemy_resistance_pct: 40.0,
+            enemy_armor_mit_pct: 60.0,
+            enemy_non_phys_armor_eff: 0.6,
             double_damage_chance_pct: 0.0,
         }
     }
@@ -1184,7 +1221,9 @@ impl Default for BaselineBuckets {
             crit_damage_pct: 150.0,
             increased_speed_pct: 20.0,
             penetration_pct: 0.0,
-            enemy_resistance_pct: 30.0,
+            enemy_resistance_pct: 40.0,
+            enemy_armor_mit_pct: 60.0,
+            enemy_non_phys_armor_eff: 0.6,
             double_damage_chance_pct: 0.0,
         }
     }

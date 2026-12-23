@@ -535,6 +535,24 @@ pub const TLIDB_LEGENDARY_RANDOM_POOLS: &[LegendaryRandomPool] = &[
             LegendaryRandomOption { normal: "擁有戰意時，免疫創傷", corroded: "擁有戰意時， +20% 體型" },
         ],
     },
+    LegendaryRandomPool {
+        item_name: "不軌律",
+        placeholder: "<隨機一條法術迸發上限詞綴>",
+        options: &[
+            LegendaryRandomOption {
+                normal: "每有 1 層法術迸發上限， +(60–80)% 傷害，最多 +320%",
+                corroded: "每有 1 層法術迸發上限， +(90–100)% 傷害，最多 +400%",
+            },
+            LegendaryRandomOption {
+                normal: "每有 1 層法術迸發上限， +(40–60)% 技能範圍，最多 +240%",
+                corroded: "每有 1 層法術迸發上限， +(70–100)% 技能範圍，最多 +320%",
+            },
+            LegendaryRandomOption {
+                normal: "每有 1 層法術迸發上限， +(40–50)% 投射物速度，最多 +200%",
+                corroded: "每有 1 層法術迸發上限， +(55–60)% 投射物速度，最多 +240%",
+            },
+        ],
+    },
 ];
 
 pub fn legendary_random_pool(item_name: &str, placeholder: &str) -> Option<&'static LegendaryRandomPool> {

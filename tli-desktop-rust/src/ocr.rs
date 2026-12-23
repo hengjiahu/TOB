@@ -155,6 +155,30 @@ fn compile_rules() -> Vec<PatternRule> {
                 r"(?i)(?:([+-]?\d+(?:\.\d+)?)%\s*[雙双]倍[傷伤]害[機机幾几]率|([+-]?\d+(?:\.\d+)?)%\s*chance\s*to\s*deal\s*Double\s*Damage)"
             ).unwrap(),
         },
+        // 6b. 額外法術迸發充能速度（More Spell Burst Charge Speed）
+        PatternRule {
+            stat_id: "more_spell_burst_charge_speed",
+            bucket: DamageBucket::MoreSpellBurstChargeSpeed,
+            regex: Regex::new(
+                r"(?i)(?:[額额]外\s*([+-]?\d+(?:\.\d+)?)%\s*(?:法[術术])?迸[發发]充能速度|([+-]?\d+(?:\.\d+)?)%\s*additional\s*Spell\s*Burst\s*Charge\s*Speed)"
+            ).unwrap(),
+        },
+        // 6c. 法術迸發充能速度加成（Inc Spell Burst Charge Speed）
+        PatternRule {
+            stat_id: "spell_burst_charge_speed",
+            bucket: DamageBucket::SpellBurstChargeSpeed,
+            regex: Regex::new(
+                r"(?i)(?:([+-]?\d+(?:\.\d+)?)%\s*(?:法[術术])?迸[發发]充能速度|([+-]?\d+(?:\.\d+)?)%\s*(?:increased\s*)?Spell\s*Burst\s*Charge\s*Speed)"
+            ).unwrap(),
+        },
+        // 6d. 法術迸發上限（Max Spell Burst Stacks）
+        PatternRule {
+            stat_id: "spell_burst_max",
+            bucket: DamageBucket::SpellBurstMax,
+            regex: Regex::new(
+                r"(?i)(?:(?:法[術术])?迸[發发]\s*(?:[層层][數数])?\s*上限\s*([+-]?\d+(?:\.\d+)?)|([+-]?\d+(?:\.\d+)?)\s*(?:[層层])?\s*(?:法[術术])?迸[發发]\s*(?:[層层][數数])?\s*上限|([+-]?\d+(?:\.\d+)?)\s*(?:to\s*)?Max\s*Spell\s*Burst)"
+            ).unwrap(),
+        },
         // 7. 額外攻/施速（More Speed — 疊乘）
         PatternRule {
             stat_id: "more_speed",
@@ -352,7 +376,7 @@ fn compile_rules() -> Vec<PatternRule> {
         PatternRule {
             stat_id: "projectile_count",
             bucket: DamageBucket::ProjectileCount,
-            regex: Regex::new(r"(?i)(?:([+-]?\d+)\s*(?:個|个)?投射物[數数]量|投射物[數数]量\s*([+-]?\d+))").unwrap(),
+            regex: Regex::new(r"(?i)(?:([+-]?\d+(?:\.\d+)?)\s*(?:個|个)?投射物[數数]量|投射物[數数]量\s*([+-]?\d+(?:\.\d+)?))").unwrap(),
         },
         PatternRule {
             stat_id: "more_move_speed",
@@ -404,7 +428,7 @@ fn compile_rules() -> Vec<PatternRule> {
         PatternRule {
             stat_id: "skill_level",
             bucket: DamageBucket::SkillLevel,
-            regex: Regex::new(r"(?i)(?:([+-]?\d+)\s*(?:級|级)?\s*(?:所有|全部|火焰|冰冷|[閃闪][電电]|物理|腐[蝕蚀]|元素|法[術术]|[攻进][擊击]|投射物|核心|被[動动]|主[動动]|位移|射[線线]|激[發发]|防[護护]|地面|召喚|召唤)?技能等[級级]|(?:所有|全部|火焰|冰冷|[閃闪][電电]|物理|腐[蝕蚀]|元素|法[術术]|[攻进][擊击]|投射物|核心|被[動动]|主[動动]|位移|射[線线]|激[發发]|防[護护]|地面|召喚|召唤)?技能等[級级]\s*([+-]?\d+))").unwrap(),
+            regex: Regex::new(r"(?i)(?:([+-]?\d+(?:\.\d+)?)\s*(?:級|级)?\s*(?:所有|全部|火焰|冰冷|[閃闪][電电]|物理|腐[蝕蚀]|元素|法[術术]|[攻进][擊击]|投射物|核心|被[動动]|主[動动]|位移|射[線线]|激[發发]|防[護护]|地面|召喚|召唤)?技能等[級级]|(?:所有|全部|火焰|冰冷|[閃闪][電电]|物理|腐[蝕蚀]|元素|法[術术]|[攻进][擊击]|投射物|核心|被[動动]|主[動动]|位移|射[線线]|激[發发]|防[護护]|地面|召喚|召唤)?技能等[級级]\s*([+-]?\d+(?:\.\d+)?))").unwrap(),
         },
         PatternRule {
             stat_id: "skill_cooldown",
@@ -602,6 +626,45 @@ pub fn parse_affix_line(raw_text: &str, confidence: f32, threshold: f32) -> Pars
     }
 
     for rule in rules() {
+        // 防誤判：法術迸發詞條不可誤抓召喚物專用、縮放條件（「每有 1 層...」/「每 +50%...」）或轉化說明（「同樣作用於...」）
+        if matches!(
+            rule.bucket,
+            DamageBucket::SpellBurstMax
+                | DamageBucket::SpellBurstChargeSpeed
+                | DamageBucket::MoreSpellBurstChargeSpeed
+        ) {
+            let lower = text.to_ascii_lowercase();
+            let is_minion_only = (text.contains("召喚物") || text.contains("召唤物") || lower.contains("minion"))
+                && !(text.contains("你和召喚物") || text.contains("自身和召喚物") || text.contains("你與召喚物"));
+            if is_minion_only
+                || text.contains("每有")
+                || text.contains("每 ")
+                || text.contains("每+")
+                || text.contains("每 +")
+                || text.contains("至少")
+                || text.contains("每消耗")
+                || text.contains("同樣作用於")
+                || text.contains("同样作用于")
+                || text.contains("不低於")
+                || text.contains("不低于")
+                || text.contains("魷型大爆發")
+                || text.contains("鱿型大爆發")
+                || text.contains("鱿型大爆发")
+            {
+                continue;
+            }
+            if rule.bucket == DamageBucket::SpellBurstChargeSpeed
+                && (text.contains("額外") || text.contains("额外") || lower.contains("additional"))
+            {
+                continue;
+            }
+        }
+        // 彩墨朵朵「擁有魷型大爆發時，額外 +4%/+8% 法術傷害」由 calculator 依「至少 4 層法術迸發上限」門檻統一結算
+        if rule.bucket == DamageBucket::MoreDamage
+            && (text.contains("魷型大爆發") || text.contains("鱿型大爆發") || text.contains("鱿型大爆发"))
+        {
+            continue;
+        }
         // 防誤判：DamageConversion 不可匹配「受到的/承受的」承受傷害轉化
         if rule.bucket == DamageBucket::DamageConversion
             && (text.contains("受到") || text.contains("承受"))
@@ -825,6 +888,66 @@ pub fn expand_affix_lines(raw_text: &str) -> Vec<String> {
             out.push(format!("{}{}% 攻擊與施法速度", prefix, pct));
             out.push(format!("{}{}% 移動速度", prefix, pct));
             continue;
+        }
+        // 5b. 分號串接的核心天賦／調香複合詞條（例如「[穩紮穩打] ...；額外 -33% 法術迸發充能速度；法術迸發釋放的技能額外 +40% 擊中傷害」）
+        if (t.contains('；') || t.contains(';'))
+            && (t.contains("法術迸發") || t.contains("法术迸发") || t.contains("穩紮穩打") || t.contains("稳扎稳打"))
+        {
+            for part in t.split(|c| c == '；' || c == ';') {
+                let p = part.trim();
+                if !p.is_empty() {
+                    out.push(p.to_string());
+                }
+            }
+            continue;
+        }
+        // 5c. 黏連的法術迸發雙段詞條（例如「法術迸發上限 +1法術迸發釋放的技能額外 +13% 擊中傷害」、「[燈塔] 法術迸發上限 +2額外 +8% 傷害」、「+(46–50)% 法術迸發充能速度使用技能時，...」）
+        if t.contains("法術迸發上限") || t.contains("法术迸发上限") {
+            let split_kws = ["法術迸發釋放", "法術迸發施放", "法术迸发释放", "法术迸发施放", "額外", "额外", "+("];
+            let mut did_split = false;
+            for kw in split_kws {
+                if let Some(pos) = t.find(kw) {
+                    if pos > 0 {
+                        let left = t[..pos].trim();
+                        let right = t[pos..].trim();
+                        if !left.is_empty() && !right.is_empty() {
+                            out.push(left.to_string());
+                            out.push(right.to_string());
+                            did_split = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if did_split {
+                continue;
+            }
+            // 例：「[燈塔] 法術迸發上限 +2+35% 法術迸發充能速度」
+            if let Some(first_plus) = t.find('+') {
+                if let Some(rel) = t[first_plus + 1..].find('+') {
+                    let pos = first_plus + 1 + rel;
+                    let left = t[..pos].trim();
+                    let right = t[pos..].trim();
+                    if !left.is_empty() && !right.is_empty() {
+                        out.push(left.to_string());
+                        out.push(right.to_string());
+                        continue;
+                    }
+                }
+            }
+        }
+        if (t.contains("法術迸發充能速度") || t.contains("法术迸发充能速度")) && t.contains("使用技能時") {
+            if let Some(pos) = t.find("使用技能時") {
+                if pos > 0 {
+                    let left = t[..pos].trim();
+                    let right = t[pos..].trim();
+                    if !left.is_empty() && !right.is_empty() {
+                        out.push(left.to_string());
+                        out.push(right.to_string());
+                        continue;
+                    }
+                }
+            }
         }
         // 6. 黏連的雙段詞條（例如「+6% 攻擊與施法速度+6% 召喚物攻擊與施法速度」、「...技能等級額外 +21% 元素傷害」）
         if let Some(pos) = t.find("技能等級額外") {

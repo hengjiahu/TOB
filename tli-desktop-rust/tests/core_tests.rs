@@ -185,6 +185,7 @@ fn test_skill_level_scaling_and_support_category() {
         name: "裂變火球：炎爆 (華貴)".to_string(),
         icon_url: String::new(),
         more_pct: 42.0,
+        level: 20,
         category: SupportCategory::Noble,
         desc: String::new(),
     };
@@ -1499,7 +1500,8 @@ fn test_sealed_mana_life_and_comp_stat_sources() {
         name: "節流".to_string(),
         icon_url: String::new(),
         more_pct: 0.0,
-        category: SupportCategory::Normal,
+        level: 20,
+        category: SupportCategory::PassiveOnly,
         desc: "+10% 魔力封印補償".to_string(),
     });
 
@@ -1510,8 +1512,17 @@ fn test_sealed_mana_life_and_comp_stat_sources() {
         name: "封印轉化".to_string(),
         icon_url: String::new(),
         more_pct: 0.0,
-        category: SupportCategory::Normal,
+        level: 20,
+        category: SupportCategory::PassiveOnly,
         desc: "該技能的魔力封印替代為生命封印".to_string(),
+    });
+    life_aura.supports[1] = Some(SupportGem {
+        name: "精密 節流".to_string(),
+        icon_url: String::new(),
+        more_pct: 0.0,
+        level: 20,
+        category: SupportCategory::PassiveOnly,
+        desc: "被輔助技能 +25% 魔力封印補償".to_string(),
     });
 
     ctx.passive_skills = vec![mana_aura, life_aura];
@@ -1658,4 +1669,316 @@ fn test_cr_fixes_scaling_dirge_swiftness_elixir_ocr() {
         "疾速滴露應維持基礎 +32% 移速（不受人造月亮影響），實際為 {}",
         moon_res.sheet.move_speed_inc_pct
     );
+}
+
+#[test]
+fn test_three_saints_decimal_skill_level_from_inverse_image() {
+    // 逆像倍率 -40% 會把 "+1 火焰技能等級" 縮放成 "+0.6 火焰技能等級"
+    // 過去 skill_level 正則僅匹配整數 ([+-]?\d+)，會誤抓小數點後的 6 變成 +6 等
+    let parsed_fire = parse_affix_line("+0.6 火焰技能等級", 0.95, 0.85);
+    assert_eq!(parsed_fire.stat_id.as_deref(), Some("skill_lv_fire"));
+    assert_eq!(parsed_fire.values.len(), 1);
+    assert!(
+        (parsed_fire.values[0] - 0.6).abs() < 1e-6,
+        "應解析為 0.6 而非 6.0，實際為 {:?}",
+        parsed_fire.values
+    );
+
+    let parsed_proj = parse_affix_line("+0.6 投射物數量", 0.95, 0.85);
+    assert!(
+        (parsed_proj.values[0] - 0.6).abs() < 1e-6,
+        "投射物數量應解析為 0.6，實際為 {:?}",
+        parsed_proj.values
+    );
+
+    let parsed_burst = parse_affix_line("+0.6 法術迸發上限", 0.95, 0.85);
+    assert!(
+        (parsed_burst.values[0] - 0.6).abs() < 1e-6,
+        "法術迸發上限應解析為 0.6，實際為 {:?}",
+        parsed_burst.values
+    );
+
+    // 驗證三聖等級總和：抗性 90% / 21% = 4 + 天賦面板 1 + 逆像(+0.6→四捨五入 1) = 6
+    let mut ctx = BuildContext::default();
+    ctx.main_skill.name = "裂變火球".to_string();
+    ctx.main_skill.is_spell = true;
+    ctx.main_skill.base_flat_min = 100.0;
+    ctx.main_skill.base_flat_max = 100.0;
+    ctx.custom_mods_text = [
+        "+30% 元素抗性上限",
+        "+90% 元素抗性",
+        "每擁有 21% 有效元素抗性， +1 對應元素的技能等級",
+        "三聖神諭",
+        "+1 火焰技能等級",
+        "+1 冰冷技能等級",
+        "+1 閃電技能等級",
+        "+0.6 火焰技能等級",
+        "+0.6 冰冷技能等級",
+        "+0.6 閃電技能等級",
+    ]
+    .join("\n");
+
+    let res = calculate_build_dps(&ctx, false);
+    let three_saints_more: Vec<_> = res
+        .sources
+        .more
+        .iter()
+        .filter(|s| s.source == "三聖:三聖神諭")
+        .collect();
+    assert_eq!(three_saints_more.len(), 3, "應有三元素各自的三聖神諭乘區");
+    for item in &three_saints_more {
+        assert!(
+            item.detail.contains("技能等級 6 級（生效 6 級"),
+            "預期應為 6 級（生效 6 級），實際為: {}",
+            item.detail
+        );
+    }
+}
+
+#[test]
+fn test_gear_slot_order_and_law_of_greed_and_spell_burst() {
+    use tli_assistant::tlidb_gear::TLIDB_LEGENDARY_GEAR;
+    use tli_assistant::tlidb_legendary_randoms::legendary_random_pool;
+
+    // 1. 裝備 2×5 排版順序：頭 衣 / 項鍊 手 / 腰帶 鞋子 / 戒指 戒指 / 主手 副手
+    assert_eq!(
+        GearSlot::all(),
+        [
+            GearSlot::Helm,
+            GearSlot::Chest,
+            GearSlot::Necklace,
+            GearSlot::Gloves,
+            GearSlot::Belt,
+            GearSlot::Boots,
+            GearSlot::RingLeft,
+            GearSlot::RingRight,
+            GearSlot::WeaponMain,
+            GearSlot::WeaponOff,
+        ]
+    );
+
+    // 2. 不軌律第三條詞綴為 <> 可選隨機詞綴池（3 條常規 + 侵蝕版本）
+    let law = TLIDB_LEGENDARY_GEAR
+        .iter()
+        .find(|g| g.name == "不軌律")
+        .expect("應包含傳奇項鍊 不軌律");
+    assert!(law.raw_affixes.contains("<隨機一條法術迸發上限詞綴>"));
+    let entries = tli_assistant::gear_ui::build_legendary_entries(law);
+    assert_eq!(entries.len(), 4);
+    assert_eq!(entries[2].lib, "<隨機一條法術迸發上限詞綴>");
+    let pool = legendary_random_pool("不軌律", "<隨機一條法術迸發上限詞綴>")
+        .expect("不軌律應有法術迸發上限隨機詞綴池");
+    assert_eq!(pool.options.len(), 3);
+    assert!(pool.options.iter().all(|o| o.normal.contains("每有 1 層法術迸發上限") && o.corroded.contains("每有 1 層法術迸發上限")));
+
+    // 3. 法術迸發上限、充能速度、慾求無厭、穩紮穩打、不軌律縮放與封印魔力完整驗證
+    let mut ctx = BuildContext::blank();
+    ctx.main_skill.name = "裂變火球".to_string();
+    ctx.main_skill.is_spell = true;
+    ctx.main_skill.base_flat_min = 100.0;
+    ctx.main_skill.base_flat_max = 100.0;
+    ctx.hero.hero_name = "逃脫者 賓".to_string();
+    ctx.hero.trait_name = "創想鬼才".to_string(); // Lv.1 提供 法術迸發上限 +1
+
+    ctx.custom_mods_text = [
+        "法術迸發上限 +2",
+        "+20% 法術迸發充能速度",
+        "+40% 攻擊速度",       // 純攻速：慾求無厭 150% -> +60% 充能 Inc
+        "+30% 施法速度",       // 純施速：穩紮穩打 100% -> +30% 充能 Inc
+        "+20% 攻擊與施法速度", // 混合：攻速 +20% (×1.5=+30%) + 施速 +20% (×1.0=+20%) = +50% 充能 Inc
+        "額外 +20% 施法速度",  // 穩紮穩打 100% -> 額外 +20% 充能 More
+        "對施法速度的加成與額外加成的 100% 同樣作用於法術迸發充能速度；額外 -33% 法術迸發充能速度；法術迸發釋放的技能額外 +40% 擊中傷害",
+        "每有 1 層法術迸發上限， +80% 傷害，最多 +320%",
+        "封印 10% 最大魔力，獲得慾求無厭",
+    ]
+    .join("\n");
+
+    let res = calculate_build_dps(&ctx, false);
+    // 法術迸發上限 = 1 (賓創想鬼才) + 2 = 3
+    assert_eq!(res.sheet.spell_burst_max, 3, "法術迸發上限應為 3");
+    assert!(res.sheet.has_play_safe);
+    assert!(res.sheet.has_insatiable_greed);
+    assert!((res.sheet.sealed_mana_pct - 10.0).abs() < 1e-4, "不軌律應封印 10% 最大魔力");
+
+    // 充能速度 Inc = 20 (直接) + 50 (穩紮穩打: 30+20) + 90 (慾求無厭: (40+20)*1.5) = 160%
+    assert!(
+        (res.sheet.spell_burst_charge_inc_pct - 160.0).abs() < 1e-4,
+        "充能速度 Inc 應為 160.0%，實際為 {}",
+        res.sheet.spell_burst_charge_inc_pct
+    );
+
+    // 充能速度 More = (1 + 0.20) * (1 - 0.33) = 1.2 * 0.67 = 0.804 -> -19.6%
+    let expected_more_factor = 1.20 * 0.67;
+    let expected_mult = (1.0 + 1.60) * expected_more_factor; // 2.6 * 0.804 = 2.0904
+    assert!(
+        (res.sheet.spell_burst_charge_speed_pct - expected_mult * 100.0).abs() < 0.05,
+        "充能恢復速度應為 {:.2}%，實際為 {:.2}%",
+        expected_mult * 100.0,
+        res.sheet.spell_burst_charge_speed_pct
+    );
+    let expected_time = (2.0 / expected_mult * 100.0).round() / 100.0;
+    assert!(
+        (res.sheet.spell_burst_charge_time_sec - expected_time).abs() < 0.02,
+        "充能時間應為 {:.2} 秒，實際為 {:.2} 秒",
+        expected_time,
+        res.sheet.spell_burst_charge_time_sec
+    );
+
+    // 不軌律每層 +80% 傷害 × 3 層 = +240% Inc
+    assert!(
+        (res.buckets.total_inc_pct - 240.0).abs() < 1e-4,
+        "不軌律 3 層迸發上限應提供 +240% Inc，實際為 {}",
+        res.buckets.total_inc_pct
+    );
+    // 賓 Lv.1 (+20% More) × 穩紮穩打 (+40% More，不重複計入) = 1.68
+    assert!(
+        (res.buckets.more_factor - (1.20 * 1.40)).abs() < 1e-3,
+        "穩紮穩打 +40% 擊中傷害不可重複計入，預期 ×1.68，實際 ×{:.4}",
+        res.buckets.more_factor
+    );
+
+    // 4. 燈塔 (+2) 與 彩墨朵朵 Lv.6 (門檻 ≥4 層觸發魷型大爆發 → 再 +1 法術迸發上限、+24% 迸發擊中、+8% 法術傷害)
+    let mut sq_ctx = BuildContext::blank();
+    sq_ctx.main_skill.name = "裂變火球".to_string();
+    sq_ctx.main_skill.is_spell = true;
+    sq_ctx.main_skill.base_flat_min = 100.0;
+    sq_ctx.main_skill.base_flat_max = 100.0;
+    sq_ctx.pact_board.sectors[0].pactspirit_slug = Some("Squiddle".to_string());
+    sq_ctx.pact_board.sectors[0].level = 6;
+    sq_ctx.custom_mods_text = "法術迸發上限 +2".to_string();
+    let res_below = calculate_build_dps(&sq_ctx, false);
+    assert_eq!(res_below.sheet.spell_burst_max, 2, "未達 4 層門檻時彩墨朵朵不應額外 +1");
+
+    // 啟用知識之神核心天賦「燈塔」(data_id = 30001100)：2 + 2 = 4 層，達標後彩墨朵朵 Lv.6 再 +1 = 5 層
+    sq_ctx.talent_board.slots[0].tree_slug = Some("Goddess_of_Knowledge".to_string());
+    sq_ctx.talent_board.slots[0].core_12_id = Some("30001100".to_string());
+    let res_with_beacon = calculate_build_dps(&sq_ctx, false);
+    assert_eq!(
+        res_with_beacon.sheet.spell_burst_max, 5,
+        "加上燈塔(+2)達 4 層後，彩墨朵朵 Lv.6 應再 +1 成為 5 層，實際為 {}",
+        res_with_beacon.sheet.spell_burst_max
+    );
+    assert!(
+        (res_with_beacon.buckets.more_factor - (1.24 * 1.08)).abs() < 1e-3,
+        "彩墨朵朵 Lv.6 魷型大爆發應套用 ×1.24 × 1.08 = ×1.3392，實際為 ×{:.4}",
+        res_with_beacon.buckets.more_factor
+    );
+}
+
+#[test]
+fn test_skill_level_modifiers_and_three_saints_exception() {
+    // 1. 無三聖時：法術(+4) + 核心(+2) + 全部(+1) + 閃電(+2) = +9 等，且被動光環「法術增幅」吃 全部(+1) + 法術(+4) + 被動(+2) = +7 等
+    let mut ctx = BuildContext::blank();
+    ctx.main_skill.name = "閃電鏈".to_string();
+    ctx.main_skill.is_spell = true;
+    ctx.main_skill.level = 20;
+    ctx.main_skill.base_flat_min = 100.0;
+    ctx.main_skill.base_flat_max = 100.0;
+    ctx.custom_mods_text = [
+        "+4 法術技能等級",
+        "+2 核心技能等級",
+        "+1 全部技能等級",
+        "+2 閃電技能等級",
+        "+2 被動技能等級",
+    ]
+    .join("\n");
+
+    let mut spell_aura = SkillLinkSlot::empty(true);
+    spell_aura.name = "法術增幅".to_string();
+    spell_aura.enabled = true;
+    spell_aura.level = 20;
+    ctx.passive_skills = vec![spell_aura];
+
+    let res_no_saints = calculate_build_dps(&ctx, false);
+    assert_eq!(res_no_saints.sheet.main_skill_base_level, 20);
+    assert_eq!(res_no_saints.sheet.skill_level_bonus, 9);
+    assert_eq!(res_no_saints.sheet.main_skill_effective_level, 29);
+    assert_eq!(res_no_saints.sheet.three_saints_blocked_elem_levels, 0);
+    let expected_flat_9 = (100.0 * 1.105_f64.powi(9) * 100.0).round() / 100.0;
+    assert!(
+        (res_no_saints.buckets.skill_flat_avg - expected_flat_9).abs() < 0.05,
+        "主技能 +9 等應縮放基礎點傷至 {:.2}，實際 {:.2}",
+        expected_flat_9,
+        res_no_saints.buckets.skill_flat_avg
+    );
+    let aura_st = res_no_saints
+        .sheet
+        .aura_statuses
+        .iter()
+        .find(|a| a.name == "法術增幅")
+        .expect("應有法術增幅狀態");
+    assert_eq!(aura_st.level_bonus, 7);
+    assert_eq!(aura_st.effective_level, 27);
+
+    // 2. 啟用三聖神諭：只阻斷「+2 閃電技能等級」，其餘 法術(+4) + 核心(+2) + 全部(+1) = +7 等仍照常生效！
+    ctx.custom_mods_text.push_str("\n三聖神諭");
+    let res_saints = calculate_build_dps(&ctx, false);
+    assert_eq!(res_saints.sheet.three_saints_blocked_elem_levels, 2);
+    assert_eq!(res_saints.sheet.skill_level_bonus, 7);
+    assert_eq!(res_saints.sheet.main_skill_effective_level, 27);
+    let expected_flat_7 = (100.0 * 1.105_f64.powi(7) * 100.0).round() / 100.0;
+    assert!(
+        (res_saints.buckets.skill_flat_avg - expected_flat_7).abs() < 0.05,
+        "三聖僅阻斷閃電+2，法術/核心/全部+7 仍應生效至 {:.2}，實際 {:.2}",
+        expected_flat_7,
+        res_saints.buckets.skill_flat_avg
+    );
+}
+
+#[test]
+fn test_support_gem_level_scaling_for_restrain_and_seal_conversion() {
+    let run_with_support = |sup_name: &str, sup_lv: u32, extra_comp: &str| -> f64 {
+        let mut ctx = BuildContext::blank();
+        ctx.main_skill.name = "閃電鏈".to_string();
+        ctx.main_skill.is_spell = true;
+        ctx.custom_mods_text = extra_comp.to_string();
+        let mut aura = SkillLinkSlot::empty(true);
+        aura.name = "法術增幅".to_string(); // 基礎封印 50%
+        aura.enabled = true;
+        aura.supports[0] = Some(SupportGem {
+            name: sup_name.to_string(),
+            icon_url: String::new(),
+            more_pct: 0.0,
+            level: sup_lv,
+            category: SupportCategory::PassiveOnly,
+            desc: String::new(),
+        });
+        ctx.passive_skills = vec![aura];
+        let res = calculate_build_dps(&ctx, false);
+        res.sheet.aura_statuses[0].actual_seal_pct
+    };
+
+    // 節流：Lv.1 (+0.5%) -> Lv.20 (+10.0%) -> Lv.30 (+15.0%)
+    let r1 = run_with_support("節流", 1, "");
+    let r20 = run_with_support("節流", 20, "");
+    let r30 = run_with_support("節流", 30, "");
+    assert!((r1 - 50.0 / 1.005).abs() < 1e-3, "節流 Lv.1 應為 {:.3}%，實際 {:.3}%", 50.0 / 1.005, r1);
+    assert!((r20 - 50.0 / 1.10).abs() < 1e-3, "節流 Lv.20 應為 {:.3}%，實際 {:.3}%", 50.0 / 1.10, r20);
+    assert!((r30 - 50.0 / 1.15).abs() < 1e-3, "節流 Lv.30 應為 {:.3}%，實際 {:.3}%", 50.0 / 1.15, r30);
+    assert!(r1 > r20 && r20 > r30);
+
+    // 精密 節流：Lv.1 (+15.5%) -> Lv.20 (+25.0%) -> Lv.30 (+30.0%)
+    let pr1 = run_with_support("精密 節流", 1, "");
+    let pr20 = run_with_support("精密 節流", 20, "");
+    assert!((pr1 - 50.0 / 1.155).abs() < 1e-3);
+    assert!((pr20 - 50.0 / 1.25).abs() < 1e-3);
+    assert!(pr1 > pr20 && pr20 < r20);
+
+    // 封印轉化：Lv.1 (-70.0%) -> Lv.20 (-65.25%) -> Lv.30 (-62.75%)
+    let sc1 = run_with_support("封印轉化", 1, "+100% 魔力封印補償");
+    let sc20 = run_with_support("封印轉化", 20, "+100% 魔力封印補償");
+    let sc30 = run_with_support("封印轉化", 30, "+100% 魔力封印補償");
+    assert!((sc1 - 50.0 / 2.0 / 0.30).abs() < 1e-3);
+    assert!((sc20 - 50.0 / 2.0 / 0.3475).abs() < 1e-3);
+    assert!((sc30 - 50.0 / 2.0 / 0.3725).abs() < 1e-3);
+    assert!(sc1 > sc20 && sc20 > sc30);
+
+    // 精密 封印轉化：Lv.7 (-57.5%) -> Lv.20 (-50.5%) -> Lv.30 (-45.5%)
+    let psc7 = run_with_support("精密 封印轉化", 7, "+100% 魔力封印補償");
+    let psc20 = run_with_support("精密 封印轉化", 20, "+100% 魔力封印補償");
+    let psc30 = run_with_support("精密 封印轉化", 30, "+100% 魔力封印補償");
+    assert!((psc7 - 50.0 / 2.0 / 0.425).abs() < 1e-3);
+    assert!((psc20 - 50.0 / 2.0 / 0.495).abs() < 1e-3);
+    assert!((psc30 - 50.0 / 2.0 / 0.545).abs() < 1e-3);
+    assert!(psc7 > psc20 && psc20 > psc30 && psc20 < sc20);
 }
