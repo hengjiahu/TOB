@@ -541,6 +541,61 @@ fn default_hero_icon_url() -> String {
         .to_string()
 }
 
+impl HeroConfig {
+    /// 全新空白英雄配置（新用戶初次開啟或重置時使用）
+    pub fn blank() -> Self {
+        Self {
+            hero_name: String::new(),
+            trait_name: String::new(),
+            icon_url: String::new(),
+            trait_raw_text: String::new(),
+            memories: vec![
+                HeroMemorySlot {
+                    level: 45,
+                    slot_label: "本源的追憶 (Lv.45)".to_string(),
+                    name: String::new(),
+                    enabled: true,
+                    raw_text: String::new(),
+                    enhance_level: 50,
+                    profit_loss_active: false,
+                    base_stat_idx: 0,
+                    revival_idx: 0,
+                    fixed_affixes: [(0, 0.0), (0, 0.0)],
+                    random_affixes: [(0, 0.0), (0, 0.0)],
+                },
+                HeroMemorySlot {
+                    level: 60,
+                    slot_label: "守己的追憶 (Lv.60)".to_string(),
+                    name: String::new(),
+                    enabled: true,
+                    raw_text: String::new(),
+                    enhance_level: 50,
+                    profit_loss_active: false,
+                    base_stat_idx: 0,
+                    revival_idx: 0,
+                    fixed_affixes: [(0, 0.0), (0, 0.0)],
+                    random_affixes: [(0, 0.0), (0, 0.0)],
+                },
+                HeroMemorySlot {
+                    level: 75,
+                    slot_label: "奮進的追憶 (Lv.75)".to_string(),
+                    name: String::new(),
+                    enabled: true,
+                    raw_text: String::new(),
+                    enhance_level: 50,
+                    profit_loss_active: false,
+                    base_stat_idx: 0,
+                    revival_idx: 0,
+                    fixed_affixes: [(0, 0.0), (0, 0.0)],
+                    random_affixes: [(0, 0.0), (0, 0.0)],
+                },
+            ],
+            lv1_extra_memory: None,
+            selected_trait_nodes: [None, None, None],
+        }
+    }
+}
+
 impl Default for HeroConfig {
     fn default() -> Self {
         Self {
@@ -859,6 +914,27 @@ fn default_skill_icon_url() -> String {
         .to_string()
 }
 
+impl SkillSetup {
+    /// 全新空白主技能設定（未裝備任何主動技能時使用）
+    pub fn blank() -> Self {
+        Self {
+            name: String::new(),
+            icon_url: String::new(),
+            level: 20,
+            is_spell: true,
+            base_flat_min: 0.0,
+            base_flat_max: 0.0,
+            added_damage_effectiveness: 1.0,
+            base_speed: 1.0,
+            base_crit_chance_pct: 5.0,
+            base_crit_damage_pct: 150.0,
+            support_more_multipliers_pct: Vec::new(),
+            support_names: Vec::new(),
+            verification_status: VerificationStatus::Unverified,
+        }
+    }
+}
+
 impl Default for SkillSetup {
     fn default() -> Self {
         Self {
@@ -895,6 +971,25 @@ pub struct BaselineBuckets {
     pub enemy_resistance_pct: f64,
     #[serde(default)]
     pub double_damage_chance_pct: f64,
+}
+
+impl BaselineBuckets {
+    /// 全新空白傷害桶（歸零，僅保留基礎暴傷 150% 與敵人基礎抗性 30%）
+    pub fn blank() -> Self {
+        Self {
+            flat_damage_min: 0.0,
+            flat_damage_max: 0.0,
+            increased_damage_pct: 0.0,
+            more_multipliers_pct: Vec::new(),
+            taken_damage_pct: 0.0,
+            increased_crit_rating_pct: 0.0,
+            crit_damage_pct: 150.0,
+            increased_speed_pct: 0.0,
+            penetration_pct: 0.0,
+            enemy_resistance_pct: 30.0,
+            double_damage_chance_pct: 0.0,
+        }
+    }
 }
 
 impl Default for BaselineBuckets {
@@ -940,6 +1035,27 @@ pub struct DefenseBaseline {
 
 fn default_base_mana() -> f64 {
     490.0
+}
+
+impl DefenseBaseline {
+    /// 全新空白防禦面板（未裝備／無天賦時皆為 0）
+    pub fn blank() -> Self {
+        Self {
+            max_life: 0.0,
+            max_energy_shield: 0.0,
+            armor: 0.0,
+            evasion: 0.0,
+            max_mana: 0.0,
+            strength: 0.0,
+            dexterity: 0.0,
+            intelligence: 0.0,
+            fire_res_pct: 0.0,
+            cold_res_pct: 0.0,
+            lightning_res_pct: 0.0,
+            erosion_res_pct: 0.0,
+            global_dr_pct: 0.0,
+        }
+    }
 }
 
 impl Default for DefenseBaseline {
@@ -1010,12 +1126,12 @@ impl BuildContext {
     #[allow(dead_code)]
     pub fn sync_main_skill_from_active_slot0(&mut self) {
         if let Some(slot0) = self.active_skills.first() {
-            if !slot0.name.is_empty() {
-                self.main_skill.name = slot0.name.clone();
+            if slot0.name.is_empty() {
+                self.main_skill = SkillSetup::blank();
+                return;
             }
-            if !slot0.icon_url.is_empty() {
-                self.main_skill.icon_url = slot0.icon_url.clone();
-            }
+            self.main_skill.name = slot0.name.clone();
+            self.main_skill.icon_url = slot0.icon_url.clone();
             self.main_skill.level = slot0.level.clamp(1, 30);
             self.main_skill.support_more_multipliers_pct.clear();
             self.main_skill.support_names.clear();
@@ -1023,6 +1139,27 @@ impl BuildContext {
                 self.main_skill.support_more_multipliers_pct.push(gem.more_pct);
                 self.main_skill.support_names.push(gem.name.clone());
             }
+        }
+    }
+
+    /// 建立完全空白的新角色構築（供新用戶首次開啟與一鍵重置使用）
+    pub fn blank() -> Self {
+        Self {
+            build_name: "新建構築".to_string(),
+            season: "SS-Current".to_string(),
+            hero: HeroConfig::blank(),
+            main_skill: SkillSetup::blank(),
+            active_skills: (0..5).map(|_| SkillLinkSlot::empty(false)).collect(),
+            passive_skills: (0..4).map(|_| SkillLinkSlot::empty(true)).collect(),
+            baseline: BaselineBuckets::blank(),
+            defense: DefenseBaseline::blank(),
+            equipped: BTreeMap::new(),
+            slates: Vec::new(),
+            slate_board: crate::slates::SlateBoard::default(),
+            pactspirits: default_pactspirits(),
+            pact_board: crate::pacts::PactBoard::default(),
+            conditions: default_conditions(),
+            custom_mods_text: String::new(),
         }
     }
 }

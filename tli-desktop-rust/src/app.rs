@@ -118,20 +118,7 @@ fn session_file_path() -> PathBuf {
 }
 
 fn default_initial_build() -> BuildContext {
-    let mut initial = BuildContext::default();
-    if let Some(fireball) = FULL_ACTIVE_SKILLS.iter().find(|s| s.name == "裂變火球") {
-        initial.main_skill.apply_skill_level_scaling(
-            fireball.lv20_flat_min,
-            fireball.lv20_flat_max,
-            fireball.lv20_effectiveness,
-            fireball.base_speed,
-            fireball.base_crit_pct,
-            fireball.is_spell,
-            20,
-        );
-    }
-    initial.sync_main_skill_from_active_slot0();
-    initial
+    BuildContext::blank()
 }
 
 fn compute_build_hash(baseline: &BuildContext, sandbox: &BuildContext, include_unverified: bool) -> u64 {
@@ -164,6 +151,7 @@ pub struct TliDesktopApp {
     last_applied_font_scale: f32,
 
     // Debounced auto-save state
+    has_user_session: bool,
     last_seen_hash: u64,
     last_saved_hash: u64,
     dirty_since: Option<Instant>,
@@ -309,6 +297,7 @@ impl TliDesktopApp {
             cached_diff,
             cached_gains,
             last_applied_font_scale: font_scale,
+            has_user_session: restored,
             last_seen_hash: calc_hash,
             last_saved_hash: calc_hash,
             dirty_since: None,
@@ -347,7 +336,7 @@ impl TliDesktopApp {
             status_message: if restored {
                 "已自動還原上次關閉前的構築紀錄（編輯將自動本地暫存）。".to_string()
             } else {
-                "就緒：已載入 TLIDB 766 項完整技能（編輯將自動本地暫存）。".to_string()
+                "全新空白構築：請先選擇英雄、技能與裝備（操作後將自動本地暫存）。".to_string()
             },
             visual_verify: None,
         }
@@ -355,6 +344,22 @@ impl TliDesktopApp {
 
     pub fn enable_visual_verify(&mut self, out_dir: PathBuf) {
         let _ = std::fs::create_dir_all(&out_dir);
+        let init = default_initial_build();
+        self.baseline_bd = init.clone();
+        self.sandbox_bd = init;
+        let h = compute_build_hash(&self.baseline_bd, &self.sandbox_bd, self.include_unverified);
+        self.cached_diff =
+            compare_builds(&self.baseline_bd, &self.sandbox_bd, self.include_unverified);
+        self.cached_gains =
+            calculate_marginal_gains(&self.sandbox_bd, self.include_unverified);
+        self.last_calc_hash = h;
+        self.last_seen_hash = h;
+        self.last_saved_hash = h;
+        self.calc_pending = false;
+        self.dirty_since = None;
+        self.has_user_session = false;
+        self.status_message =
+            "全新空白構築：請先選擇英雄、技能與裝備（操作後將自動本地暫存）。".to_string();
         self.visual_verify = Some(VisualVerifyState {
             out_dir,
             step: 0,
@@ -625,6 +630,7 @@ impl TliDesktopApp {
         };
         if let Ok(json) = serde_json::to_string_pretty(&payload) {
             let _ = std::fs::write(session_file_path(), json);
+            self.has_user_session = true;
             self.last_saved_hash = self.last_calc_hash;
             self.dirty_since = None;
         }
@@ -1009,7 +1015,7 @@ impl eframe::App for TliDesktopApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        if self.visual_verify.is_none() {
+        if self.visual_verify.is_none() && (self.has_user_session || self.dirty_since.is_some()) {
             self.save_session_now();
         }
     }
@@ -1043,10 +1049,20 @@ impl TliDesktopApp {
                                     if h_hover { ARCANE_CYAN } else { BRONZE_BORDER },
                                 ),
                             );
-                            if let Some(tex) =
-                                self.icon_cache.get_or_request(ctx, &self.sandbox_bd.hero.icon_url)
-                            {
-                                paint_image_cover(ui, tex, h_rect.shrink(2.5), 4.0, 0.25);
+                            if !self.sandbox_bd.hero.icon_url.is_empty() {
+                                if let Some(tex) =
+                                    self.icon_cache.get_or_request(ctx, &self.sandbox_bd.hero.icon_url)
+                                {
+                                    paint_image_cover(ui, tex, h_rect.shrink(2.5), 4.0, 0.25);
+                                }
+                            } else {
+                                ui.painter().text(
+                                    h_rect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    "+",
+                                    egui::FontId::proportional(22.0),
+                                    TEXT_MUTED,
+                                );
                             }
                             if h_resp.on_hover_text("點擊開啟英雄與特性選擇彈窗").clicked() {
                                 self.hero_search.clear();
@@ -1055,15 +1071,20 @@ impl TliDesktopApp {
 
                             // Hero Name + Up to 3 Clickable Hero Traits (dynamically matched from TLIDB!)
                             ui.vertical(|ui| {
+                                let has_hero = !self.sandbox_bd.hero.hero_name.is_empty();
                                 ui.horizontal(|ui| {
                                     ui.colored_label(
-                                        EMBER_GOLD,
-                                        egui::RichText::new(&self.sandbox_bd.hero.hero_name)
-                                            .size(scaled_size(ui, 14.0))
-                                            .strong(),
+                                        if has_hero { EMBER_GOLD } else { TEXT_MUTED },
+                                        egui::RichText::new(if has_hero {
+                                            self.sandbox_bd.hero.hero_name.as_str()
+                                        } else {
+                                            "尚未選擇英雄"
+                                        })
+                                        .size(scaled_size(ui, 14.0))
+                                        .strong(),
                                     );
                                     if ui
-                                        .small_button("切換英雄")
+                                        .small_button(if has_hero { "切換英雄" } else { "選擇英雄" })
                                         .on_hover_text("開啟全部 28 個英雄特性彈窗")
                                         .clicked()
                                     {
@@ -1073,6 +1094,13 @@ impl TliDesktopApp {
                                 });
                                 let hero_traits = traits_for_hero(&self.sandbox_bd.hero.hero_name);
                                 ui.horizontal(|ui| {
+                                    if hero_traits.is_empty() {
+                                        ui.colored_label(
+                                            TEXT_MUTED,
+                                            egui::RichText::new("請先點擊選擇英雄與特性")
+                                                .size(scaled_size(ui, 11.5)),
+                                        );
+                                    }
                                     for tr in hero_traits {
                                         let active = self.sandbox_bd.hero.trait_name == tr.trait_name;
                                         let btn = egui::Button::new(
@@ -1177,14 +1205,34 @@ impl TliDesktopApp {
                             }
                             if ui
                                 .button("🗑 重置")
-                                .on_hover_text("重置為預設範例構築並覆寫本地暫存")
+                                .on_hover_text("清空為全新空白構築並清除本地暫存紀錄")
                                 .clicked()
                             {
                                 let init = default_initial_build();
                                 self.sandbox_bd = init.clone();
                                 self.baseline_bd = init;
-                                self.trigger_recalculate_now();
-                                self.status_message = "已重置為預設範例構築。".to_string();
+                                self.selected_skill = SkillSlotRef::Active(0);
+                                let h = compute_build_hash(
+                                    &self.baseline_bd,
+                                    &self.sandbox_bd,
+                                    self.include_unverified,
+                                );
+                                self.cached_diff = compare_builds(
+                                    &self.baseline_bd,
+                                    &self.sandbox_bd,
+                                    self.include_unverified,
+                                );
+                                self.cached_gains =
+                                    calculate_marginal_gains(&self.sandbox_bd, self.include_unverified);
+                                self.last_calc_hash = h;
+                                self.last_seen_hash = h;
+                                self.last_saved_hash = h;
+                                self.calc_pending = false;
+                                self.dirty_since = None;
+                                self.has_user_session = false;
+                                let _ = std::fs::remove_file(session_file_path());
+                                self.status_message =
+                                    "已清空為全新空白構築，並清除本地暫存。".to_string();
                             }
 
                             // Right side: OCR + Import/Export
