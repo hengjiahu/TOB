@@ -990,9 +990,9 @@ pub fn paint_support_hex_slot(
         let (empty_label, empty_col) = match slot_idx {
             0 => ("① 觸媒/輔助", ARCANE_CYAN.gamma_multiply(0.85)),
             1 => ("② 輔助槽", TEXT_MUTED.gamma_multiply(0.75)),
-            2 => ("③ 崇高/輔助", EMBER_GOLD.gamma_multiply(0.88)),
+            2 => ("③ 華貴/輔助", RARITY_PRECIOUS.gamma_multiply(0.88)),
             3 => ("④ 輔助槽", TEXT_MUTED.gamma_multiply(0.75)),
-            4 => ("⑤ 華貴/輔助", RARITY_PRECIOUS.gamma_multiply(0.88)),
+            4 => ("⑤ 崇高/輔助", EMBER_GOLD.gamma_multiply(0.88)),
             _ => ("空輔助槽", TEXT_MUTED.gamma_multiply(0.75)),
         };
         ui.painter().text(
