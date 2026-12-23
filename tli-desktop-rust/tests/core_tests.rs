@@ -667,3 +667,95 @@ fn test_tlidb_inc_vs_more_attributes_conversion_and_armor_sheet() {
     assert!((armor_res.sheet.armor_non_phys_mit_pct - 31.6).abs() < 0.2);
     assert!((armor_res.sheet.ailment_avoid_pct - 60.0).abs() < 0.1);
 }
+
+#[test]
+fn test_tlidb_revival_affixes_lv1_extra_slot_and_trait_icons() {
+    use tli_assistant::assets::format_memory_base_stat_scaled;
+    use tli_assistant::models::HeroMemorySlot;
+    use tli_assistant::tlidb_revival::{
+        available_revival_indices, get_revival_affix, ExtraSlotMemoryKind, TLIDB_REVIVAL_AFFIXES,
+    };
+    use tli_assistant::tlidb_traits::HERO_TRAIT_SPECS;
+
+    // 1. All 28 hero traits & all 195 trait nodes must have official TLIDB icon URLs
+    assert_eq!(HERO_TRAIT_SPECS.len(), 28);
+    let mut node_count = 0usize;
+    for spec in HERO_TRAIT_SPECS {
+        assert!(spec.lv1.icon_url.starts_with("https://cdn.tlidb.com/"));
+        node_count += 1;
+        for tier in [spec.lv45, spec.lv60, spec.lv75] {
+            for n in tier {
+                assert!(
+                    n.icon_url.starts_with("https://cdn.tlidb.com/") && n.icon_url.ends_with(".webp"),
+                    "Missing TLIDB icon_url on {} {} -> {}",
+                    spec.hero_name,
+                    spec.trait_name,
+                    n.name
+                );
+                node_count += 1;
+            }
+        }
+    }
+    assert_eq!(node_count, 195);
+
+    // 2. Complete TLIDB revival pool + hero-exclusive filtering
+    assert!(TLIDB_REVIVAL_AFFIXES.len() >= 80);
+    let sage_avail = available_revival_indices("藥香師 賽琪", "甘草前調");
+    let sage_ids: Vec<&str> = sage_avail.iter().map(|&i| get_revival_affix(i).id).collect();
+    assert!(sage_ids.contains(&"moon_origin"));
+    assert!(sage_ids.contains(&"sage1_panacea_side_effect"));
+    assert!(sage_ids.contains(&"sage1_pharmacology"));
+    assert!(!sage_ids.contains(&"rehan1_hero_wit"));
+
+    // 3. 1-only revived memory enforcement + Lv.1 extra memory slot unlock & DPS calculation
+    let mut ctx = BuildContext::default();
+    ctx.main_skill.verification_status = VerificationStatus::Verified;
+    let base_dps = calculate_build_dps(&ctx, false).estimated_dps;
+
+    let moon_origin_idx = TLIDB_REVIVAL_AFFIXES
+        .iter()
+        .position(|a| a.id == "moon_origin")
+        .expect("moon_origin present");
+    ctx.hero.memories[0].name = "至臻·+132% 傷害".to_string();
+    ctx.hero.memories[0].raw_text = "+132% 傷害".to_string();
+    ctx.hero.memories[0].revival_idx = moon_origin_idx;
+
+    // Slot 1 & 2 must see conflict with slot 0; slot 0 itself has no conflict
+    assert_eq!(ctx.hero.revival_conflict_slot(0), None);
+    assert_eq!(ctx.hero.revival_conflict_slot(1), Some(0));
+    assert_eq!(ctx.hero.revival_conflict_slot(2), Some(0));
+
+    // Artificial Moon: Origin unlocks Lv.1 extra Origin slot (max Lv.50, -60% penalty)
+    let grant = ctx.hero.lv1_extra_slot_grant().expect("extra slot unlocked");
+    assert_eq!(grant.kind, ExtraSlotMemoryKind::Origin);
+    assert_eq!(grant.max_enhance_level, 50);
+    assert!((grant.penalty_pct - (-60.0)).abs() < 1e-6);
+    assert!(grant.is_artificial_moon);
+
+    // Base stat with -60% penalty: 132 * 0.4 = 52.8 -> +53% 傷害
+    let penalized_base = format_memory_base_stat_scaled(45, 0, 50, false, grant.penalty_pct);
+    assert_eq!(penalized_base, "+53% 傷害");
+
+    // Equip Lv.1 extra memory with +20% More fixed affix and verify DPS increases
+    let before_extra_dps = calculate_build_dps(&ctx, false).estimated_dps;
+    assert!(before_extra_dps > base_dps);
+    ctx.hero.lv1_extra_memory = Some(HeroMemorySlot {
+        level: 45,
+        slot_label: "Lv.1 額外追憶 · 本源的追憶".to_string(),
+        name: "至臻·+53% 傷害".to_string(),
+        enabled: true,
+        raw_text: "額外 +20% 傷害".to_string(),
+        enhance_level: 50,
+        profit_loss_active: false,
+        base_stat_idx: 0,
+        revival_idx: 0,
+        fixed_affixes: [(0, 0.0), (0, 0.0)],
+        random_affixes: [(0, 0.0), (0, 0.0)],
+    });
+    let after_extra_dps = calculate_build_dps(&ctx, false).estimated_dps;
+    assert!(
+        ((after_extra_dps / before_extra_dps) - 1.20).abs() < 0.01,
+        "Lv.1 extra memory +20% More should yield 1.20x DPS, got {:.4}x",
+        after_extra_dps / before_extra_dps
+    );
+}

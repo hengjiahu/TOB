@@ -379,16 +379,43 @@ pub fn memory_base_options(level: u32) -> &'static [MemoryBaseOption] {
     }
 }
 
+pub const MEMORY_ICON_ORIGIN: &str = "embedded://memory/origin";
+pub const MEMORY_ICON_DISCIPLINE: &str = "embedded://memory/discipline";
+pub const MEMORY_ICON_PROGRESS: &str = "embedded://memory/progress";
+
+const MEMORY_ORIGIN_BYTES: &[u8] = include_bytes!("../assets/memories/memory-of-origin.webp");
+const MEMORY_DISCIPLINE_BYTES: &[u8] = include_bytes!("../assets/memories/memory-of-discipline.webp");
+const MEMORY_PROGRESS_BYTES: &[u8] = include_bytes!("../assets/memories/memory-of-progress.webp");
+
+pub fn memory_icon_for_level(level: u32) -> &'static str {
+    match level {
+        45 => MEMORY_ICON_ORIGIN,
+        60 => MEMORY_ICON_DISCIPLINE,
+        _ => MEMORY_ICON_PROGRESS,
+    }
+}
+
 pub fn memory_enhance_meta(enhance_level: u32) -> (&'static str, u32, f64) {
     match enhance_level {
-        0..=24 => ("魔法", 1, 0.45),
-        25..=34 => ("稀有", 2, 0.65),
-        35..=44 => ("卓越", 2, 0.82),
-        _ => ("至臻", 3, 1.00),
+        0..=19 => ("普通", 0, 0.2727),
+        20..=29 => ("魔法", 1, 0.4545),
+        30..=39 => ("稀有", 2, 0.6364),
+        40..=49 => ("卓越", 2, 0.8182),
+        _ => ("至臻", 3, 1.0000),
     }
 }
 
 pub fn format_memory_base_stat(level: u32, base_idx: usize, enhance_level: u32, profit_loss: bool) -> String {
+    format_memory_base_stat_scaled(level, base_idx, enhance_level, profit_loss, 0.0)
+}
+
+pub fn format_memory_base_stat_scaled(
+    level: u32,
+    base_idx: usize,
+    enhance_level: u32,
+    profit_loss: bool,
+    penalty_pct: f64,
+) -> String {
     let opts = memory_base_options(level);
     let opt = opts.get(base_idx).unwrap_or(&opts[0]);
     let (_, _, scale) = memory_enhance_meta(enhance_level);
@@ -396,17 +423,11 @@ pub fn format_memory_base_stat(level: u32, base_idx: usize, enhance_level: u32, 
     if profit_loss {
         val *= 1.30;
     }
+    if penalty_pct.abs() > 0.01 {
+        val *= (1.0 + penalty_pct / 100.0).max(0.0);
+    }
     format!("+{:.0}{} {}", val.round(), opt.unit, opt.mod_suffix)
 }
-
-pub const MEMORY_REVIVAL_AFFIXES: &[(&str, &str)] = &[
-    ("（無復甦詞綴）", ""),
-    ("額外 +12% 傷害（特性核心復甦）", "額外 +12% 傷害"),
-    ("敵人承受 +10% 傷害（近敵增傷復甦）", "敵人承受 +10% 傷害"),
-    ("+10% 雙倍傷害機率（爆發復甦）", "+10% 雙倍傷害機率"),
-    ("+12% 元素抗性穿透（穿透復甦）", "+12% 元素抗性穿透"),
-    ("額外 +8% 攻擊與施法速度（極速復甦）", "額外 +8% 攻擊與施法速度"),
-];
 
 pub const MEMORY_FIXED_AFFIXES: &[MemoryAffixOption] = &[
     MemoryAffixOption { label: "（未選擇固有詞綴）", min_val: 0.0, max_val: 0.0, template: "" },
@@ -767,6 +788,27 @@ impl IconCache {
         if self.textures.contains_key(url) {
             return self.textures.get(url);
         }
+        if let Some(embedded_bytes) = match url {
+            MEMORY_ICON_ORIGIN => Some(MEMORY_ORIGIN_BYTES),
+            MEMORY_ICON_DISCIPLINE => Some(MEMORY_DISCIPLINE_BYTES),
+            MEMORY_ICON_PROGRESS => Some(MEMORY_PROGRESS_BYTES),
+            _ => None,
+        } {
+            if let Ok(dyn_img) = image::load_from_memory(embedded_bytes) {
+                let rgba = dyn_img.to_rgba8();
+                let size = [rgba.width() as usize, rgba.height() as usize];
+                let color_image = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                let handle = ctx.load_texture(
+                    url.to_string(),
+                    color_image,
+                    egui::TextureOptions::LINEAR,
+                );
+                self.textures.insert(url.to_string(), handle);
+                return self.textures.get(url);
+            }
+            self.failed.insert(url.to_string());
+            return None;
+        }
         if !self.pending.contains(url) && !self.failed.contains(url) {
             self.pending.insert(url.to_string());
             let _ = self.job_tx.send(IconJob {
@@ -789,8 +831,15 @@ fn resolve_cache_dir() -> PathBuf {
 }
 
 fn sanitize_filename(url: &str) -> String {
-    let fname = url.rsplit('/').next().unwrap_or("icon.webp");
-    fname
+    let mut parts = url.rsplit('/');
+    let last = parts.next().unwrap_or("icon.webp");
+    let prev = parts.next().unwrap_or("");
+    let combined = if !prev.is_empty() && !prev.contains(':') {
+        format!("{}_{}", prev, last)
+    } else {
+        last.to_string()
+    };
+    combined
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' { c } else { '_' })
         .collect()

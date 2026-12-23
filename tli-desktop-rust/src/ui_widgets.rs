@@ -1014,3 +1014,365 @@ pub fn paint_constellation_web(
         painter.circle_filled(mid, 2.2, ARCANE_CYAN.gamma_multiply(0.65));
     }
 }
+
+/// 91TOB 追憶品質配色：(漸層頂色, 漸層底色, 亮邊框與 3px 底條色)
+pub fn memory_quality_colors(
+    enhance_level: u32,
+) -> (egui::Color32, egui::Color32, egui::Color32) {
+    match enhance_level {
+        // 普通 (Lv.10~19): 無品質漸層
+        0..=19 => (
+            egui::Color32::from_rgb(0x0A, 0x0C, 0x10),
+            egui::Color32::from_rgb(0x14, 0x17, 0x1E),
+            egui::Color32::from_rgb(0x48, 0x4C, 0x56),
+        ),
+        // 魔法 (Lv.20~29): 青藍漸層 #071B27 -> #22AADD, 邊框 #80E7FF
+        20..=29 => (
+            egui::Color32::from_rgb(0x07, 0x1B, 0x27),
+            egui::Color32::from_rgb(0x22, 0xAA, 0xDD),
+            egui::Color32::from_rgb(0x80, 0xE7, 0xFF),
+        ),
+        // 稀有 (Lv.30~39): 紫韻漸層 #262326 -> #45288E, 邊框 #CC99FF
+        30..=39 => (
+            egui::Color32::from_rgb(0x26, 0x23, 0x26),
+            egui::Color32::from_rgb(0x45, 0x28, 0x8E),
+            egui::Color32::from_rgb(0xCC, 0x99, 0xFF),
+        ),
+        // 卓越 (Lv.40~49): 橙金漸層 #2D1A0B -> #AF622F, 邊框 #FF861C
+        40..=49 => (
+            egui::Color32::from_rgb(0x2D, 0x1A, 0x0B),
+            egui::Color32::from_rgb(0xAF, 0x62, 0x2F),
+            egui::Color32::from_rgb(0xFF, 0x86, 0x1C),
+        ),
+        // 至臻 (Lv.50): 緋紅漸層 #290E0F -> #901B1F, 邊框 #FF2E2E
+        _ => (
+            egui::Color32::from_rgb(0x29, 0x0E, 0x0F),
+            egui::Color32::from_rgb(0x90, 0x1B, 0x1F),
+            egui::Color32::from_rgb(0xFF, 0x2E, 0x2E),
+        ),
+    }
+}
+
+/// 復甦詞綴階級對應色（比照 91TOB：T0 紅、T1 橙、T2 紫、T3 藍）
+pub fn revival_tier_color(tier: &str) -> egui::Color32 {
+    match tier {
+        "T0" => egui::Color32::from_rgb(0xEC, 0x30, 0x30),
+        "T1" => egui::Color32::from_rgb(0xE1, 0x79, 0x00),
+        "T2" => egui::Color32::from_rgb(0xCC, 0x99, 0xFF),
+        "T3" => egui::Color32::from_rgb(0x60, 0xA5, 0xFA),
+        _ => TEXT_MUTED,
+    }
+}
+
+/// 繪製 91TOB 風格圓形英雄特性圖示（編年史真實圖片素材 + 選中藍光環與右上角藍色打勾徽章）
+pub fn paint_91tob_trait_icon(
+    ui: &mut egui::Ui,
+    cache: &mut IconCache,
+    icon_url: &str,
+    fallback_name: &str,
+    diameter: f32,
+    unlocked: bool,
+    selected: bool,
+    clickable: bool,
+) -> egui::Response {
+    let sense = if clickable && unlocked {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(diameter, diameter), sense);
+    let center = rect.center();
+    let radius = diameter * 0.5;
+    let hovered = resp.hovered() && unlocked;
+
+    // Outer blue glow when selected (matching 91TOB shadow-[0_0_0_1px_rgba(96,165,250,0.45),0_0_18px_rgba(39,110,241,0.38)])
+    if selected && unlocked {
+        ui.painter().circle_filled(
+            center,
+            radius + 3.5,
+            egui::Color32::from_rgba_unmultiplied(39, 110, 241, 68),
+        );
+        ui.painter().circle_filled(
+            center,
+            radius + 1.5,
+            egui::Color32::from_rgba_unmultiplied(96, 165, 250, 90),
+        );
+    } else if hovered {
+        ui.painter().circle_filled(
+            center,
+            radius + 2.0,
+            egui::Color32::from_rgba_unmultiplied(96, 165, 250, 48),
+        );
+    }
+
+    // Dark circular plate
+    let bg_col = if unlocked {
+        egui::Color32::from_rgb(0x13, 0x16, 0x1F)
+    } else {
+        egui::Color32::from_rgb(0x0D, 0x0F, 0x14)
+    };
+    ui.painter().circle_filled(center, radius, bg_col);
+
+    // Draw official TLIDB trait icon inside rounded circle
+    let img_rect = rect.shrink(2.0);
+    if !icon_url.is_empty() {
+        if let Some(tex) = cache.get_or_request(ui.ctx(), icon_url) {
+            let tint = if !unlocked {
+                egui::Color32::from_rgba_unmultiplied(125, 130, 140, 160)
+            } else if selected || hovered {
+                egui::Color32::WHITE
+            } else {
+                egui::Color32::from_rgba_unmultiplied(195, 200, 212, 210)
+            };
+            ui.painter().image(
+                tex.id(),
+                img_rect,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                tint,
+            );
+            // Circular mask ring to cleanly round corners on dark background
+            ui.painter().circle_stroke(
+                center,
+                radius - 1.0,
+                egui::Stroke::new(3.0, bg_col),
+            );
+        } else {
+            let abbr: String = fallback_name.chars().take(2).collect();
+            ui.painter().text(
+                center,
+                egui::Align2::CENTER_CENTER,
+                abbr,
+                egui::FontId::proportional((diameter * 0.30).clamp(9.5, 13.0)),
+                if selected { EMBER_GOLD } else { TEXT_MUTED },
+            );
+        }
+    } else {
+        let abbr: String = fallback_name.chars().take(2).collect();
+        ui.painter().text(
+            center,
+            egui::Align2::CENTER_CENTER,
+            abbr,
+            egui::FontId::proportional((diameter * 0.30).clamp(9.5, 13.0)),
+            if selected { EMBER_GOLD } else { TEXT_MUTED },
+        );
+    }
+
+    // Crisp outer ring border
+    let ring_col = if selected && unlocked {
+        egui::Color32::from_rgb(0x60, 0xA5, 0xFA)
+    } else if hovered {
+        egui::Color32::from_rgb(0x93, 0xC5, 0xFD)
+    } else if unlocked {
+        egui::Color32::from_rgb(0x3F, 0x44, 0x52)
+    } else {
+        egui::Color32::from_rgb(0x27, 0x2A, 0x32)
+    };
+    ui.painter().circle_stroke(
+        center,
+        radius,
+        egui::Stroke::new(if selected && unlocked { 1.8 } else { 1.1 }, ring_col),
+    );
+
+    // Top-right 91TOB blue circular checkmark badge when selected & unlocked
+    if selected && unlocked {
+        let badge_r = (diameter * 0.19).clamp(6.0, 8.0);
+        let badge_c = egui::pos2(rect.right() - badge_r * 0.55, rect.top() + badge_r * 0.55);
+        ui.painter().circle_filled(
+            badge_c,
+            badge_r,
+            egui::Color32::from_rgb(0x27, 0x6E, 0xF1),
+        );
+        ui.painter().circle_stroke(
+            badge_c,
+            badge_r,
+            egui::Stroke::new(1.1, egui::Color32::from_rgb(0x9E, 0xD1, 0xFF)),
+        );
+        // White checkmark strokes
+        let p1 = egui::pos2(badge_c.x - badge_r * 0.42, badge_c.y + badge_r * 0.04);
+        let p2 = egui::pos2(badge_c.x - badge_r * 0.08, badge_c.y + badge_r * 0.36);
+        let p3 = egui::pos2(badge_c.x + badge_r * 0.44, badge_c.y - badge_r * 0.32);
+        let check_stroke = egui::Stroke::new(1.5, egui::Color32::WHITE);
+        ui.painter().line_segment([p1, p2], check_stroke);
+        ui.painter().line_segment([p2, p3], check_stroke);
+    }
+
+    resp
+}
+
+/// 繪製 91TOB 風格英雄追憶方格（真實複製的 91TOB 追憶圖示 + 品質垂直漸層 + 1px 亮框 + 3px 底部品質條）
+pub fn paint_91tob_memory_slot(
+    ui: &mut egui::Ui,
+    cache: &mut IconCache,
+    size: f32,
+    icon_key: &str,
+    enhance_level: u32,
+    unlocked: bool,
+    equipped: bool,
+    enabled: bool,
+    has_revival: bool,
+    clickable: bool,
+) -> egui::Response {
+    let sense = if clickable {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), sense);
+    let hovered = resp.hovered() && unlocked && clickable;
+
+    if equipped && unlocked {
+        let (top_col, bot_col, accent_col) = memory_quality_colors(enhance_level);
+        // Smooth vertical quality gradient (10 bands)
+        let bands = 10;
+        let band_h = rect.height() / (bands as f32);
+        for i in 0..bands {
+            let t = ((i as f32) + 0.5) / (bands as f32);
+            let col = lerp_color(top_col, bot_col, t);
+            let col = if enabled {
+                col
+            } else {
+                col.gamma_multiply(0.45)
+            };
+            let b_rect = egui::Rect::from_min_max(
+                egui::pos2(rect.left(), rect.top() + (i as f32) * band_h),
+                egui::pos2(rect.right(), rect.top() + ((i + 1) as f32) * band_h + 0.5),
+            );
+            ui.painter().rect_filled(b_rect, egui::Rounding::ZERO, col);
+        }
+
+        // Actual 91TOB memory icon (.webp)
+        let icon_rect = rect.shrink(size * 0.08);
+        if let Some(tex) = cache.get_or_request(ui.ctx(), icon_key) {
+            let tint = if enabled {
+                egui::Color32::WHITE
+            } else {
+                egui::Color32::from_rgba_unmultiplied(140, 140, 140, 160)
+            };
+            ui.painter().image(
+                tex.id(),
+                icon_rect,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                tint,
+            );
+        }
+
+        // 3px bright quality bottom bar (91TOB signature!)
+        let bar_col = if enabled {
+            accent_col
+        } else {
+            accent_col.gamma_multiply(0.45)
+        };
+        let bar_rect = egui::Rect::from_min_max(
+            egui::pos2(rect.left(), rect.bottom() - 3.0),
+            egui::pos2(rect.right(), rect.bottom()),
+        );
+        ui.painter()
+            .rect_filled(bar_rect, egui::Rounding::ZERO, bar_col);
+
+        // 1px bright inset border
+        let border_col = if hovered {
+            egui::Color32::WHITE
+        } else {
+            bar_col
+        };
+        ui.painter().rect_stroke(
+            rect,
+            egui::Rounding::same(2.0),
+            egui::Stroke::new(if hovered { 1.6 } else { 1.1 }, border_col),
+        );
+
+        // Top-left crescent moon badge if this memory has a 復甦詞綴!
+        if has_revival {
+            let m_c = egui::pos2(rect.left() + 9.0, rect.top() + 9.0);
+            ui.painter().circle_filled(
+                m_c,
+                6.0,
+                egui::Color32::from_rgba_unmultiplied(12, 14, 22, 210),
+            );
+            ui.painter().circle_filled(
+                m_c,
+                4.2,
+                egui::Color32::from_rgb(0xFF, 0xC8, 0x57),
+            );
+            ui.painter().circle_filled(
+                egui::pos2(m_c.x + 2.0, m_c.y - 1.2),
+                3.6,
+                egui::Color32::from_rgba_unmultiplied(12, 14, 22, 235),
+            );
+        }
+    } else if unlocked {
+        // Unlocked empty slot: 91TOB dashed dark square with centered '+'
+        let fill_col = if hovered {
+            egui::Color32::from_rgb(0x14, 0x18, 0x22)
+        } else {
+            egui::Color32::from_rgb(0x06, 0x06, 0x07)
+        };
+        let border_col = if hovered {
+            egui::Color32::from_rgb(0x60, 0xA5, 0xFA)
+        } else {
+            egui::Color32::from_rgb(0x35, 0x35, 0x38)
+        };
+        ui.painter()
+            .rect_filled(rect, egui::Rounding::same(2.0), fill_col);
+        // Dashed border segments
+        let dash = 5.0_f32;
+        let gap = 3.5_f32;
+        let stroke = egui::Stroke::new(1.1, border_col);
+        let mut x = rect.left();
+        while x < rect.right() {
+            let x2 = (x + dash).min(rect.right());
+            ui.painter()
+                .line_segment([egui::pos2(x, rect.top()), egui::pos2(x2, rect.top())], stroke);
+            ui.painter().line_segment(
+                [egui::pos2(x, rect.bottom()), egui::pos2(x2, rect.bottom())],
+                stroke,
+            );
+            x += dash + gap;
+        }
+        let mut y = rect.top();
+        while y < rect.bottom() {
+            let y2 = (y + dash).min(rect.bottom());
+            ui.painter()
+                .line_segment([egui::pos2(rect.left(), y), egui::pos2(rect.left(), y2)], stroke);
+            ui.painter().line_segment(
+                [egui::pos2(rect.right(), y), egui::pos2(rect.right(), y2)],
+                stroke,
+            );
+            y += dash + gap;
+        }
+        // Centered '+'
+        let plus_len = (size * 0.14).clamp(5.0, 9.0);
+        let plus_col = if hovered {
+            egui::Color32::from_rgb(0x93, 0xC5, 0xFD)
+        } else {
+            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 95)
+        };
+        let p_stroke = egui::Stroke::new(1.6, plus_col);
+        let c = rect.center();
+        ui.painter().line_segment(
+            [egui::pos2(c.x - plus_len, c.y), egui::pos2(c.x + plus_len, c.y)],
+            p_stroke,
+        );
+        ui.painter().line_segment(
+            [egui::pos2(c.x, c.y - plus_len), egui::pos2(c.x, c.y + plus_len)],
+            p_stroke,
+        );
+    } else {
+        // Locked slot (prereq not equipped)
+        ui.painter().rect(
+            rect,
+            egui::Rounding::same(2.0),
+            egui::Color32::from_rgb(0x0B, 0x0C, 0x10),
+            egui::Stroke::new(1.0, egui::Color32::from_rgb(0x23, 0x25, 0x2C)),
+        );
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "🔒",
+            egui::FontId::proportional((size * 0.28).clamp(11.0, 15.0)),
+            TEXT_MUTED.gamma_multiply(0.55),
+        );
+    }
+
+    resp
+}
