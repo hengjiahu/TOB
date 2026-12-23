@@ -58,6 +58,7 @@ pub enum GearModalAction {
     Unequip,
     RequestClipboardOcr,
     RequestScreenOcr,
+    OpenAiSettings,
     Close,
 }
 
@@ -353,6 +354,7 @@ pub fn build_legendary_entries(preset: &TlidbLegendaryGear) -> Vec<GearAffixEntr
 }
 
 /// 渲染 91TOB 風格兩階段裝備編輯器（底材選擇 ↔ 左編輯 / 右即時預覽）
+#[allow(clippy::too_many_arguments)]
 pub fn show_gear_editor_modal(
     ui: &mut egui::Ui,
     ctx: &egui::Context,
@@ -361,6 +363,8 @@ pub fn show_gear_editor_modal(
     icon_cache: &mut IconCache,
     is_currently_equipped: bool,
     vorax_conflict_slot: Option<GearSlot>,
+    ai_connected: bool,
+    ai_supports_vision: bool,
     inner_w: f32,
     inner_h: f32,
 ) -> GearModalAction {
@@ -383,6 +387,8 @@ pub fn show_gear_editor_modal(
                 state,
                 icon_cache,
                 is_currently_equipped,
+                ai_connected,
+                ai_supports_vision,
                 inner_w,
                 inner_h,
                 &mut action,
@@ -403,13 +409,23 @@ pub fn show_gear_editor_modal(
             );
         }
         GearEditorView::OcrText => {
-            show_ocr_view(ui, slot, state, is_currently_equipped, inner_h, &mut action);
+            show_ocr_view(
+                ui,
+                slot,
+                state,
+                is_currently_equipped,
+                ai_connected,
+                ai_supports_vision,
+                inner_h,
+                &mut action,
+            );
         }
     }
 
     action
 }
 
+#[allow(clippy::too_many_arguments)]
 fn show_base_picker_view(
     ui: &mut egui::Ui,
     ctx: &egui::Context,
@@ -417,6 +433,8 @@ fn show_base_picker_view(
     state: &mut GearEditorState,
     icon_cache: &mut IconCache,
     is_currently_equipped: bool,
+    ai_connected: bool,
+    ai_supports_vision: bool,
     inner_w: f32,
     inner_h: f32,
     action: &mut GearModalAction,
@@ -429,8 +447,23 @@ fn show_base_picker_view(
         if !slot.is_weapon() {
             ui.selectable_value(&mut state.picker_kind, PickerKindFilter::Vorax, "◆ 渴血肢體");
         }
-        if ui.button("📷 截圖 OCR / 文字").clicked() {
+        let ocr_ready = ai_connected && ai_supports_vision;
+        let ocr_tab_lbl = if ocr_ready {
+            "📷 截圖 OCR / 文字"
+        } else {
+            "🔒 截圖 OCR / 文字"
+        };
+        let resp = ui.button(ocr_tab_lbl);
+        if resp.clicked() {
             state.view = GearEditorView::OcrText;
+        }
+        if !ocr_ready {
+            let tip = if !ai_connected {
+                "截圖 OCR 需先至「⚙ 設定」連接 AI 模型才可使用（手動貼上文字詞綴仍可使用）"
+            } else {
+                "目前選用的 AI 模型僅支援文字，請切換支援圖片的模型才可使用截圖 OCR"
+            };
+            resp.on_hover_text(tip);
         }
         ui.separator();
         ui.label("🔍");
@@ -2243,22 +2276,50 @@ fn show_right_live_preview_card(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn show_ocr_view(
     ui: &mut egui::Ui,
     slot: GearSlot,
     state: &mut GearEditorState,
     is_currently_equipped: bool,
+    ai_connected: bool,
+    ai_supports_vision: bool,
     body_h: f32,
     action: &mut GearModalAction,
 ) {
-    ui.horizontal(|ui| {
+    let ocr_ready = ai_connected && ai_supports_vision;
+    let disabled_tip = if !ai_connected {
+        "尚未連接 AI 模型，請先至「⚙ 設定」填入 API Key 或啟動本機 Ollama 才可使用截圖 OCR。"
+    } else {
+        "目前選用的 AI 模型僅支援純文字，請至「⚙ 設定」切換支援圖片的模型（如 Gemini / GPT / Claude / Ollama VL）。"
+    };
+
+    ui.horizontal_wrapped(|ui| {
         if ui.button("⬅ 返回裝備列表").clicked() {
             state.view = GearEditorView::BasePicker;
         }
-        if ui.button("📋 剪貼簿截圖 OCR (Win+Shift+S)").clicked() {
+        let clip_btn = egui::Button::new(if ocr_ready {
+            "📋 剪貼簿截圖 OCR (Win+Shift+S)"
+        } else {
+            "🔒 剪貼簿截圖 OCR (需連接 AI)"
+        });
+        if ui
+            .add_enabled(ocr_ready, clip_btn)
+            .on_disabled_hover_text(disabled_tip)
+            .clicked()
+        {
             *action = GearModalAction::RequestClipboardOcr;
         }
-        if ui.button("🖥 主螢幕擷取 OCR").clicked() {
+        let screen_btn = egui::Button::new(if ocr_ready {
+            "🖥 主螢幕擷取 OCR"
+        } else {
+            "🔒 主螢幕擷取 OCR (需連接 AI)"
+        });
+        if ui
+            .add_enabled(ocr_ready, screen_btn)
+            .on_disabled_hover_text(disabled_tip)
+            .clicked()
+        {
             *action = GearModalAction::RequestScreenOcr;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2277,6 +2338,27 @@ fn show_ocr_view(
             }
         });
     });
+
+    if !ocr_ready {
+        ui.add_space(4.0);
+        egui::Frame::none()
+            .fill(egui::Color32::from_rgb(38, 26, 20))
+            .stroke(egui::Stroke::new(1.0_f32, crate::ui_widgets::BRONZE_BORDER))
+            .rounding(egui::Rounding::same(5.0))
+            .inner_margin(egui::Margin::same(6.0))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(
+                        EMBER_GOLD,
+                        egui::RichText::new(format!("🔒 {}", disabled_tip)).small(),
+                    );
+                    if ui.small_button("⚙ 前往設定連接 AI").clicked() {
+                        *action = GearModalAction::OpenAiSettings;
+                    }
+                });
+            });
+    }
     ui.separator();
     ui.horizontal(|ui| {
         ui.label("裝備名稱:");
