@@ -10,6 +10,7 @@ pub mod pacts;
 pub mod slate_ui;
 pub mod slates;
 pub mod tlidb_pacts;
+pub mod tlidb_gear;
 pub mod tlidb_skills;
 pub mod tlidb_slates;
 pub mod tlidb_traits;

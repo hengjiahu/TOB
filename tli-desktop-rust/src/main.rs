@@ -12,6 +12,7 @@ mod pacts;
 mod slate_ui;
 mod slates;
 mod tlidb_pacts;
+mod tlidb_gear;
 mod tlidb_skills;
 mod tlidb_slates;
 mod tlidb_traits;

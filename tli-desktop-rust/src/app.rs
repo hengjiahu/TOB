@@ -1,10 +1,11 @@
 use crate::assets::{
     default_gear_slot_icon_url, extract_template_numbers, format_affix_template_with_values,
     format_memory_base_stat, memory_base_options, memory_enhance_meta, skill_matches_tag,
-    traits_for_hero, IconCache, AFFIX_CATEGORIES, AFFIX_TEMPLATES, GEAR_PRESETS, HERO_PRESETS,
+    traits_for_hero, IconCache, AFFIX_CATEGORIES, AFFIX_TEMPLATES, HERO_PRESETS,
     MEMORY_FIXED_AFFIXES, MEMORY_RANDOM_AFFIXES, MEMORY_REVIVAL_AFFIXES, SKILL_FILTER_TAGS,
     VORAX_AFFIX_TEMPLATES, WEAPON_BASE_TYPES,
 };
+use crate::tlidb_gear::legendaries_for_slot;
 use crate::calculator::{
     calculate_marginal_gains, compare_builds, BucketSourceItem, BuildDiff, MarginalGainEntry,
 };
@@ -190,6 +191,8 @@ pub struct TliDesktopApp {
     support_search: String,
     support_cat_filter: usize, // 0=全部, 1=一般輔助, 2=觸媒, 3=華貴, 4=崇高
     support_only_matching_target: bool,
+    gear_search: String,
+    gear_sub_filter: String,
     gear_modal_tab: GearModalTab,
     craft_category: String,
     craft_template_idx: usize,
@@ -314,6 +317,8 @@ impl TliDesktopApp {
             support_search: String::new(),
             support_cat_filter: 0,
             support_only_matching_target: true,
+            gear_search: String::new(),
+            gear_sub_filter: "全部".to_string(),
             gear_modal_tab: GearModalTab::QuickPick,
             craft_category: "全部".to_string(),
             craft_template_idx: 0,
@@ -502,6 +507,8 @@ impl TliDesktopApp {
             self.status_message = "主手已裝備雙手武器，副手槽位已鎖定禁止輸入！".to_string();
             return;
         }
+        self.gear_search.clear();
+        self.gear_sub_filter = "全部".to_string();
         if let Some(item) = self.sandbox_bd.equipped.get(&slot) {
             self.edit_gear_name = item.name.clone();
             self.edit_gear_icon_url = if item.icon_url.is_empty() {
@@ -3717,20 +3724,65 @@ impl TliDesktopApp {
                         .max_height((max_modal_h - 150.0).max(260.0))
                         .show(ui, |ui| match self.gear_modal_tab {
                             GearModalTab::QuickPick => {
-                                ui.weak(if slot == GearSlot::WeaponMain {
-                                    "點擊任一傳奇裝備直接套用（標記【雙手】之武器裝備後將自動鎖定副手槽位）："
-                                } else {
-                                    "點擊任一傳奇裝備卡片直接套用至槽位："
+                                let all_leg = legendaries_for_slot(slot);
+                                // 91TOB-style Search + Sub-category Filter Bar
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label("🔍 搜尋傳奇:");
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut self.gear_search)
+                                            .hint_text("輸入裝備名稱、基底或詞綴關鍵字...")
+                                            .desired_width(220.0),
+                                    );
+                                    if !self.gear_search.is_empty() && ui.small_button("清除").clicked() {
+                                        self.gear_search.clear();
+                                    }
+                                    ui.separator();
+                                    let filters: &[&str] = match slot {
+                                        GearSlot::WeaponMain => &["全部", "單手武器", "雙手武器", "單手劍", "法杖", "爪", "匕首", "單手錘", "單手斧", "手槍", "雙手劍", "雙手斧", "弓", "弩", "火槍", "錫杖"],
+                                        GearSlot::WeaponOff => &["全部", "盾牌", "單手武器雙持"],
+                                        GearSlot::Helm | GearSlot::Chest | GearSlot::Gloves | GearSlot::Boots => &["全部", "力量", "敏捷", "智慧"],
+                                        _ => &["全部"],
+                                    };
+                                    if !filters.contains(&self.gear_sub_filter.as_str()) {
+                                        self.gear_sub_filter = "全部".to_string();
+                                    }
+                                    for f in filters {
+                                        ui.selectable_value(&mut self.gear_sub_filter, (*f).to_string(), *f);
+                                    }
                                 });
-                                ui.add_space(6.0);
-                                let presets: Vec<_> =
-                                    GEAR_PRESETS.iter().filter(|p| p.slot == slot).collect();
+                                ui.add_space(4.0);
+
+                                let gq = self.gear_search.trim().to_lowercase();
+                                let filtered: Vec<_> = all_leg
+                                    .into_iter()
+                                    .filter(|p| {
+                                        let sub_ok = match self.gear_sub_filter.as_str() {
+                                            "全部" => true,
+                                            "單手武器" | "單手武器雙持" => p.slot == GearSlot::WeaponMain && !p.is_two_handed,
+                                            "雙手武器" => p.is_two_handed,
+                                            "盾牌" => p.slot == GearSlot::WeaponOff,
+                                            other => p.base_type.contains(other),
+                                        };
+                                        let q_ok = gq.is_empty()
+                                            || p.name.to_lowercase().contains(&gq)
+                                            || p.base_type.to_lowercase().contains(&gq)
+                                            || p.raw_affixes.to_lowercase().contains(&gq);
+                                        sub_ok && q_ok
+                                    })
+                                    .collect();
+
+                                ui.weak(format!(
+                                    "編年史全量傳奇裝備（共 {} 件符合 · 懸停檢視完整詞綴 · 點擊立即裝備）：",
+                                    filtered.len()
+                                ));
+                                ui.add_space(4.0);
+
                                 egui::Grid::new("gear_quick_grid")
                                     .spacing([10.0, 10.0])
                                     .show(ui, |ui| {
-                                        for (i, preset) in presets.iter().enumerate() {
+                                        for (i, preset) in filtered.iter().enumerate() {
                                             let (rect, r) = ui.allocate_exact_size(
-                                                egui::vec2(265.0, 92.0),
+                                                egui::vec2(272.0, 94.0),
                                                 egui::Sense::click(),
                                             );
                                             let hovered = r.hovered();
@@ -3745,12 +3797,14 @@ impl TliDesktopApp {
                                             );
                                             let p_rect = egui::Rect::from_min_size(
                                                 egui::pos2(rect.left() + 8.0, rect.top() + 8.0),
-                                                egui::vec2(54.0, 74.0),
+                                                egui::vec2(52.0, 76.0),
                                             );
-                                            if let Some(tex) =
-                                                self.icon_cache.get_or_request(ctx, preset.icon_url)
-                                            {
-                                                paint_image_contain(ui, tex, p_rect, 4.0);
+                                            if ui.is_rect_visible(p_rect) {
+                                                if let Some(tex) =
+                                                    self.icon_cache.get_or_request(ctx, preset.icon_url)
+                                                {
+                                                    paint_image_contain(ui, tex, p_rect, 4.0);
+                                                }
                                             }
                                             let hand_prefix = if slot == GearSlot::WeaponMain {
                                                 if preset.is_two_handed { "[雙手] " } else { "[單手] " }
@@ -3758,27 +3812,36 @@ impl TliDesktopApp {
                                                 ""
                                             };
                                             ui.painter().text(
-                                                egui::pos2(p_rect.right() + 10.0, rect.top() + 18.0),
+                                                egui::pos2(p_rect.right() + 8.0, rect.top() + 17.0),
                                                 egui::Align2::LEFT_CENTER,
-                                                format!("{}{}", hand_prefix, preset.name),
-                                                egui::FontId::proportional(12.5),
+                                                format!("{}{} ({})", hand_prefix, preset.name, preset.base_type),
+                                                egui::FontId::proportional(11.8),
                                                 if preset.is_two_handed { EMBER_ORANGE } else { RARITY_LEGENDARY },
                                             );
-                                            for (li, aff) in preset.default_affixes.iter().take(3).enumerate() {
+                                            for (li, aff) in preset.raw_affixes.lines().take(3).enumerate() {
+                                                let short_aff: String = aff.chars().take(24).collect();
                                                 ui.painter().text(
                                                     egui::pos2(
-                                                        p_rect.right() + 10.0,
+                                                        p_rect.right() + 8.0,
                                                         rect.top() + 38.0 + (li as f32) * 15.0,
                                                     ),
                                                     egui::Align2::LEFT_CENTER,
-                                                    *aff,
-                                                    egui::FontId::proportional(10.5),
+                                                    short_aff,
+                                                    egui::FontId::proportional(10.0),
                                                     TEXT_LIGHT,
                                                 );
                                             }
-                                            if r.clicked() {
+                                            let tip = format!(
+                                                "【{} · {}】{}\n{}\n\n（點擊立即裝備至 [{}]）",
+                                                preset.base_type,
+                                                if preset.is_two_handed { "雙手" } else { "單手/防具" },
+                                                preset.name,
+                                                preset.raw_affixes,
+                                                slot.label_zh()
+                                            );
+                                            if r.on_hover_text(tip).clicked() {
                                                 let affixes = parse_affix_block(
-                                                    &preset.default_affixes.join("\n"),
+                                                    preset.calc_affixes,
                                                     0.95,
                                                     0.85,
                                                 );
@@ -3788,12 +3851,12 @@ impl TliDesktopApp {
                                                     slot,
                                                     icon_url: preset.icon_url.to_string(),
                                                     kind: GearKind::Legendary,
-                                                    is_two_handed: preset.is_two_handed,
+                                                    is_two_handed: slot == GearSlot::WeaponMain && preset.is_two_handed,
                                                     base_type: preset.base_type.to_string(),
                                                     affixes,
                                                 };
                                                 self.sandbox_bd.equipped.insert(slot, item);
-                                                if preset.is_two_handed {
+                                                if slot == GearSlot::WeaponMain && preset.is_two_handed {
                                                     self.sandbox_bd.equipped.remove(&GearSlot::WeaponOff);
                                                     self.status_message = format!(
                                                         "已裝備雙手傳奇 [{}]：{}（副手槽位已自動鎖定）",
