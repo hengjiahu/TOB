@@ -1090,3 +1090,68 @@ fn test_blank_initial_build_is_completely_empty_and_safe() {
     blank.sync_main_skill_from_active_slot0();
     assert!(blank.main_skill.name.is_empty());
 }
+
+#[test]
+fn test_skill_filter_tags_all_non_empty_and_multi_select() {
+    use tli_assistant::assets::{
+        skill_tags_match_all, PASSIVE_SKILL_FILTER_TAGS, SKILL_FILTER_TAGS,
+    };
+    use tli_assistant::tlidb_skills::{FULL_ACTIVE_SKILLS, FULL_PASSIVE_SKILLS};
+
+    // 1. 主動技能每個快篩標籤在編年史資料中皆至少命中 1 個技能
+    for &tag in SKILL_FILTER_TAGS.iter().filter(|&&t| t != "全部") {
+        let filters = vec![tag.to_string()];
+        let count = FULL_ACTIVE_SKILLS
+            .iter()
+            .filter(|s| skill_tags_match_all(s.tags, &filters))
+            .count();
+        assert!(
+            count > 0,
+            "主動技能快篩標籤「{}」在 FULL_ACTIVE_SKILLS 中無任何命中技能",
+            tag
+        );
+    }
+
+    // 2. 被動技能每個快篩標籤在編年史資料中皆至少命中 1 個技能
+    for &tag in PASSIVE_SKILL_FILTER_TAGS.iter().filter(|&&t| t != "全部") {
+        let filters = vec![tag.to_string()];
+        let count = FULL_PASSIVE_SKILLS
+            .iter()
+            .filter(|p| skill_tags_match_all(p.tags, &filters))
+            .count();
+        assert!(
+            count > 0,
+            "被動技能快篩標籤「{}」在 FULL_PASSIVE_SKILLS 中無任何命中技能",
+            tag
+        );
+    }
+
+    // 3. 驗證靈藥、法術+範圍、火焰+投射物等多標籤交集篩選
+    let elixir_filters = vec!["靈藥".to_string()];
+    let elixirs: Vec<_> = FULL_ACTIVE_SKILLS
+        .iter()
+        .filter(|s| skill_tags_match_all(s.tags, &elixir_filters))
+        .collect();
+    assert!(elixirs.len() >= 10, "應命中多個靈藥技能");
+    assert!(elixirs.iter().all(|s| s.tags.contains("靈藥")));
+
+    let spell_area_filters = vec!["法術".to_string(), "範圍".to_string()];
+    let spell_areas: Vec<_> = FULL_ACTIVE_SKILLS
+        .iter()
+        .filter(|s| skill_tags_match_all(s.tags, &spell_area_filters))
+        .collect();
+    assert!(!spell_areas.is_empty());
+    assert!(spell_areas
+        .iter()
+        .all(|s| s.tags.contains("法術") && s.tags.contains("範圍")));
+
+    let fire_proj_filters = vec!["火焰".to_string(), "投射物".to_string()];
+    let fire_projs: Vec<_> = FULL_ACTIVE_SKILLS
+        .iter()
+        .filter(|s| skill_tags_match_all(s.tags, &fire_proj_filters))
+        .collect();
+    assert!(!fire_projs.is_empty());
+    assert!(fire_projs
+        .iter()
+        .all(|s| s.tags.contains("火焰") && s.tags.contains("投射物")));
+}
