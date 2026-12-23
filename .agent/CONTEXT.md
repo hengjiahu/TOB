@@ -19,14 +19,13 @@
 - **Git 分支與自動化發布規範**：
   - 分支角色：`temp/*`（臨時實驗，禁合 `main`/`release`）、`feature/*` / `fix/*`（從 `main` 切出，完成後合回 `main` 並刪除）、`main`（可編譯主幹，不觸發發布）、`release`（對外發布分支，僅由 `main` 合併觸發 `.github/workflows/release.yml`）。
   - Commit 一律採 Conventional Commits（`feat:`、`fix:`、`chore:`、`docs:`、`refactor:`），由 `semantic-release` 自動算版、打 Tag、產 Changelog、編譯純 Rust (`egui`/`eframe`) Windows `.exe` 並上傳 GitHub Release。
-  - **Agent 禁令**：嚴禁直推或破壞性修改 `main`/`release`；開工前若在 `main`/`release`，須先提醒或切出 `feature/*` 或 `temp/*`。
+  - **Agent 禁令**：嚴禁直接在 `main`/`release` 開發或提交，嚴禁手動執行 `git tag`（版本號與 Tag 一律交由 `release` 的 GitHub Actions 自動處理），嚴禁直推或破壞性修改 `main`/`release`；開工前若在 `main`/`release`，須先切出 `feature/*` 或 `temp/*`。
 
 ---
 
 ## 交接筆記：神格石板（蛾火複製）與契約天命盤（2026-12-23）
 ### 1. 已確認但尚未寫進程式碼的遊戲規則／公式約定
 - **條件式石板詞條計算**：`tlidb_slates.rs` 中 878 筆條件／機制類詞條（如新神秩序值、混亂值等）目前 `calc_mod` 為空，尚未串接右側「條件頁」變數做動態 DPS 換算。
-- **語義化版本同步**：需依改動規模同步 `Cargo.toml` 版本號、建立 `vX.Y.Z` annotated tag，並確保視窗標題／狀態列版本與 Git Tag 一致。
 ### 2. 本次討論踩過的關鍵坑或避雷點
 - **星盤 51 節點重疊**：9 環節點與 5 格未定宿命擴充格必須分層（外拱環 `r=0.68..0.96` vs 內中弧 `r=0.67`），已由 `test_pact_constellation_geometry_zero_overlap_all_51_nodes` 鎖定防回歸。
 - **彈窗頂欄擠壓破版**：目標扇區與按鈕不可同排 `horizontal_wrapped`（會擠成直排字），須拆為「第 1 排等寬 Tab Bar ＋ 第 2 排等級與固定寬度按鈕」。
@@ -34,7 +33,6 @@
 - **環境與平行開發**：PowerShell 5.1 禁用 `&&`；Release `.exe` 產於 `scratch/.../target/release` 須覆寫到 `dist/tli-assistant.exe`；工作區有平行改動，提交務必逐檔 `git add`。
 ### 3. 還沒做完的待辦清單
 - 執行 `tli-assistant.exe --verify-ui` 擷取真實畫面，肉眼確認「契靈圖鑑 Tab 彈窗」、「外環星盤」與「蛾火複製詞條面板／角標」零跑版。
-- 更新 `Cargo.toml` 版本號並補打本地 Git Tag（最新 commit `642f297`，尚未 `git push`）。
 - （可選）將天命選擇器升級為視覺彈窗，以及串接條件式石板詞條（如秩序／混亂值）的動態 DPS 計算。
 
 
@@ -54,7 +52,7 @@
 ### 3. 還沒做完的待辦清單
 - **真實畫面視覺驗證**：依規範執行 `dist/tli-assistant.exe --verify-ui` 擷取並肉眼確認新版 91TOB 10 分區右側屬性面板無裁切／溢位。
 - **升級裝備編輯器對齊 91TOB**：補齊自製裝（基礎詞綴 0/2＋未侵蝕、夢語 0/1、高塔序列 0/1、前後綴 1–3）、傳奇裝（侵蝕基底＋滑桿微調）、渴血裝與右側即時預覽卡。
-- **清理編譯警告與推遠端**：清除 `assets.rs` / `ui_widgets.rs` / `tlidb_revival.rs` 等 31 條未使用／`f32` 型別警告，並在本機執行 `git push origin main --tags` 同步 `v1.1.0`–`v1.4.2`。
+- **清理編譯警告**：清除 `assets.rs` / `ui_widgets.rs` / `tlidb_revival.rs` 等 31 條未使用／`f32` 型別警告。
 
 ## 交接紀錄：91TOB 追憶外觀、全特性圖示與編年史全量詞庫（2026-12-23）
 - **已完成編年史全量對齊**：
@@ -77,7 +75,6 @@
 
 ### 3. 待辦清單
 - 尚未以真實 API Key（Gemini / OpenAI / Anthropic / DeepSeek / Ollama）進行端對端實機連線與截圖 OCR 驗證。
-- 提交 `ca21421` 位於 `v1.6.2` 標籤之後且未推送遠端，下次發版可補升 `Cargo.toml` 至 `1.6.3`、建立對應 Tag 並視需求 `git push`。
 
 ---
 ### 交接紀錄：91TOB 裝備編輯器、腰帶調香、傳奇隨機詞綴與視覺驗證（v1.5.0 → v1.7.0）
@@ -92,4 +89,4 @@
    - **UI 強制視覺驗證**：凡修改介面除跑 `cargo test` 外，須跑 `dist\tli-assistant.exe --verify-ui <dir>` 並逐張肉眼檢視真實 PNG 截圖（詳見 `GEMINI.md`）。
 3. **尚未完成／可選待辦**：
    - `tlidb_crafted.rs` 中腰帶以外的其他部位詞綴池仍殘留少量先前 `data += chunk` 產生的 `\uFFFD` 亂碼，後續可用 `Buffer.concat` 重抓清理。
-   - 視需求決定是否補上自製裝備「夢語」分區、補打早期 7 個無 Tag 的歷史 Commit、或執行 `git push --follow-tags`。
+   - 視需求決定是否補上自製裝備「夢語」分區。
