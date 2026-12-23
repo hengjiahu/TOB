@@ -1057,3 +1057,36 @@ fn test_tlidb_memory_fixed_and_random_affixes_real_catalog() {
         "連攜起手技額外 +5% 攻擊和施法速度；連攜終結技 +16% 爆擊傷害"
     );
 }
+
+#[test]
+fn test_blank_initial_build_is_completely_empty_and_safe() {
+    let mut blank = BuildContext::blank();
+    assert!(blank.hero.hero_name.is_empty());
+    assert!(blank.hero.trait_name.is_empty());
+    assert!(blank.hero.icon_url.is_empty());
+    assert!(blank.main_skill.name.is_empty());
+    assert!(blank.active_skills.iter().all(|s| s.name.is_empty()));
+    assert!(blank.passive_skills.iter().all(|s| s.name.is_empty()));
+    assert!(blank.equipped.is_empty());
+    assert!(blank.slates.is_empty());
+    assert!(blank.conditions.iter().all(|c| !c.enabled));
+
+    let res = calculate_build_dps(&blank, false);
+    assert!(res.estimated_dps.is_finite());
+    assert_eq!(res.estimated_dps, 0.0);
+
+    // 清空主動技能槽 0 後同步主技能應歸零
+    let mut non_empty = BuildContext::default();
+    non_empty.active_skills[0] = tli_assistant::models::SkillLinkSlot::empty(false);
+    non_empty.sync_main_skill_from_active_slot0();
+    assert!(non_empty.main_skill.name.is_empty());
+    assert_eq!(non_empty.main_skill.base_flat_min, 0.0);
+    assert_eq!(non_empty.main_skill.base_flat_max, 0.0);
+
+    // 基準與沙盒皆為空白時 diff 不應出現 NaN
+    let diff = compare_builds(&blank, &blank, false);
+    assert!(diff.sandbox_dps.is_finite());
+    assert!(diff.delta_pct.is_finite());
+    blank.sync_main_skill_from_active_slot0();
+    assert!(blank.main_skill.name.is_empty());
+}
