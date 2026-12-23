@@ -2,6 +2,7 @@ use crate::models::{BuildContext, DamageBucket, GearKind, GearSlot, ParsedAffix,
 use crate::ocr::parse_affix_block;
 use crate::pacts::evaluate_pact_board;
 use crate::slates::evaluate_slate_board;
+use crate::talents::evaluate_talent_board;
 use crate::tlidb_skills::FULL_ACTIVE_SKILLS;
 use crate::tlidb_traits::find_hero_trait_spec;
 use serde::{Deserialize, Serialize};
@@ -1023,6 +1024,18 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
             &mut agg,
             &affix,
             &format!("契約:{}", src_label),
+            &skill,
+            include_unverified,
+        );
+    }
+
+    // 4.5 天賦樹、核心天賦、異度稜鏡與逆像詞條
+    let talent_eval = evaluate_talent_board(&ctx.talent_board);
+    for (src_label, raw_text) in &talent_eval.entries {
+        collect_text_block(
+            &mut agg,
+            raw_text,
+            src_label,
             &skill,
             include_unverified,
         );

@@ -90,3 +90,8 @@
 3. **尚未完成／可選待辦**：
    - `tlidb_crafted.rs` 中腰帶以外的其他部位詞綴池仍殘留少量先前 `data += chunk` 產生的 `\uFFFD` 亂碼，後續可用 `Buffer.concat` 重抓清理。
    - 視需求決定是否補上自製裝備「夢語」分區。
+
+---
+### 交接紀錄：91TOB 風格天賦頁、異度稜鏡與逆像系統（2026-12-23）
+- **資料與模組**：新增 `tlidb_talents.rs`（結合 91TOB 7×5 座標與 TLIDB `/tw/` 100% 繁體中文：30 棵天賦盤、881 節點、132 核心天賦、24 種異度稜鏡與 211 條詞綴）、`talents.rs`（加點／退點前置校驗、115 點上限、異度稜鏡範圍加成／額外加點、逆像外圈對稱映射與無前置加點、DPS 匯總）與 `talent_ui.rs`（91TOB 4 列總覽＋7×5 畫布＋核心天賦／稜鏡逆像工作台彈窗），已串接至 `BuildContext`、`calculator.rs`、`NavPage::Talents` 與 `ui_regression_tests`。
+- **避雷點**：`ui_widgets::scaled_size` 專供字體（上限 36px），切勿用於面板寬度計算；多 worktree 平行建置時若共用 `.cargo/config.toml` 的 `target-dir` 可能互覆寫 `.exe`，必要時改用 `--target-dir` 隔離再複製至 `dist/tli-assistant.exe`。

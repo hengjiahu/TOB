@@ -12,6 +12,8 @@ mod pact_ui;
 mod pacts;
 mod slate_ui;
 mod slates;
+mod talent_ui;
+mod talents;
 mod tlidb_crafted;
 mod tlidb_gear;
 mod tlidb_legendary_randoms;
@@ -20,6 +22,7 @@ mod tlidb_pacts;
 mod tlidb_revival;
 mod tlidb_skills;
 mod tlidb_slates;
+mod tlidb_talents;
 mod tlidb_traits;
 mod ui_widgets;
 

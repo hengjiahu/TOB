@@ -25,6 +25,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
 use crate::pact_ui::{show_pact_board_editor, PactUiState};
 use crate::slate_ui::{SlateEditorUiState, SLATE_MODAL_FIXED_H, SLATE_MODAL_FIXED_W};
+use crate::talent_ui::{show_talent_page, TalentUiState};
 use crate::tlidb_skills::{
     ActiveSkillEntry, FULL_ACTIVE_SKILLS, FULL_PASSIVE_SKILLS, FULL_SUPPORT_SKILLS,
 };
@@ -44,6 +45,7 @@ use eframe::egui;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavPage {
     Armory,
+    Talents,
     Slates,
     PactAndFate,
     Settings,
@@ -53,6 +55,7 @@ impl NavPage {
     fn all() -> &'static [(NavPage, &'static str, &'static str)] {
         &[
             (NavPage::Armory, "🔥", "軍械庫"),
+            (NavPage::Talents, "🌟", "天賦"),
             (NavPage::Slates, "🪨", "神格石板"),
             (NavPage::PactAndFate, "🐾", "契靈天命"),
             (NavPage::Settings, "⚙", "設定"),
@@ -196,6 +199,8 @@ pub struct TliDesktopApp {
     slate_editor_ui: SlateEditorUiState,
     // Pactspirit constellation board state (91TOB / in-game 3-sector Destiny Board)
     pact_ui: PactUiState,
+    // 91TOB-style Talent Trees, Prisms & Inverse Image state
+    talent_ui: TalentUiState,
 
     // Pluggable LLM config & UI font scale
     llm_config: LlmConfig,
@@ -332,6 +337,7 @@ impl TliDesktopApp {
             gear_editor: GearEditorState::default(),
             slate_editor_ui: SlateEditorUiState::default(),
             pact_ui: PactUiState::default(),
+            talent_ui: TalentUiState::default(),
             llm_config,
             font_scale,
             status_message: if restored {
@@ -595,9 +601,76 @@ impl TliDesktopApp {
                     }
                     self.active_modal = ActiveModal::MemoryEditor(0);
                 }
+                13 => {
+                    vv.current_filename = "14_talents_tree.png".to_string();
+                    self.active_modal = ActiveModal::None;
+                    self.nav_page = NavPage::Talents;
+                    self.talent_ui.prism_modal_open = false;
+                    self.talent_ui.core_picker = None;
+                    self.talent_ui.active_slot = 0;
+                    // 預填巨力之神 12 點與核心天賦「淘汰」+ 勇者副職盤
+                    let tb = &mut self.sandbox_bd.talent_board;
+                    *tb = crate::talents::TalentBoard::default();
+                    tb.select_tree(0, "God_of_Might");
+                    tb.select_tree(1, "The_Brave");
+                    // 自動依序投入 12 點解鎖 12 點核心天賦
+                    for _ in 0..12 {
+                        let nodes = tb.resolved_nodes_for_slot(0);
+                        if let Some(n) = nodes.iter().find(|n| tb.can_allocate_node(0, n).is_ok()) {
+                            tb.allocate_node(0, n.x, n.y, false);
+                        }
+                    }
+                    if let Some(c12) = crate::tlidb_talents::core_talents_for("God_of_Might", 12).next() {
+                        tb.slots[0].core_12_id = Some(c12.data_id.to_string());
+                    }
+                }
+                14 => {
+                    vv.current_filename = "15_talents_inverse.png".to_string();
+                    self.nav_page = NavPage::Talents;
+                    self.talent_ui.prism_modal_open = false;
+                    self.talent_ui.core_picker = None;
+                    self.talent_ui.show_node_labels = true;
+                    self.talent_ui.active_slot = 1;
+                    let tb = &mut self.sandbox_bd.talent_board;
+                    let mut inv = crate::talents::InverseImageConfig::default_new(tb.alloc_id("inv"));
+                    inv.micro_effect_pct = 100;
+                    inv.medium_effect_pct = 50;
+                    inv.legendary_effect_pct = 25;
+                    let inv_id = inv.id.clone();
+                    tb.inverse_inventory.push(inv);
+                    if let Some(outer) = tb.slots[1]
+                        .tree_def()
+                        .and_then(|t| t.nodes.iter().find(|n| crate::talents::is_outer_ring(n.x, n.y)))
+                    {
+                        let _ = tb.place_inverse(1, inv_id, outer.x, outer.y);
+                        let nodes = tb.resolved_nodes_for_slot(1);
+                        if let Some(rn) = nodes.iter().find(|n| n.is_reflected) {
+                            tb.allocate_node(1, rn.x, rn.y, true);
+                        }
+                    }
+                }
+                15 => {
+                    vv.current_filename = "16_talents_prism_modal.png".to_string();
+                    self.nav_page = NavPage::Talents;
+                    self.talent_ui.show_node_labels = false;
+                    self.talent_ui.core_picker = None;
+                    self.talent_ui.active_slot = 1;
+                    self.talent_ui.prism_modal_open = true;
+                    self.talent_ui.prism_tab = crate::talent_ui::PrismWorkbenchTab::Creator;
+                    self.talent_ui.create_kind = crate::talent_ui::PrismCreateKind::EtherealPrism;
+                }
+                16 => {
+                    vv.current_filename = "17_talents_core_modal.png".to_string();
+                    self.nav_page = NavPage::Talents;
+                    self.talent_ui.prism_modal_open = false;
+                    self.talent_ui.active_slot = 0;
+                    self.talent_ui.core_picker = Some((0, 12));
+                }
                 _ => {
                     self.set_font_scale(ctx, 1.0);
                     self.pact_ui.pact_modal_open = false;
+                    self.talent_ui.prism_modal_open = false;
+                    self.talent_ui.core_picker = None;
                     self.active_modal = ActiveModal::None;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     return;
@@ -1449,6 +1522,7 @@ impl TliDesktopApp {
             .frame(egui::Frame::none().fill(BG_CANVAS).inner_margin(egui::Margin::same(12.0)))
             .show(ctx, |ui| match self.nav_page {
                 NavPage::Armory => self.ui_armory_quadrant_layout(ui, &diff),
+                NavPage::Talents => self.ui_talents_page(ui),
                 NavPage::Slates => self.ui_slates_page(ui),
                 NavPage::PactAndFate => self.ui_pact_fate_page(ui),
                 NavPage::Settings => self.ui_settings_page(ui),
@@ -5102,6 +5176,18 @@ impl TliDesktopApp {
                     inner_h,
                 );
             });
+    }
+
+    /// 獨立分頁：91TOB 風格天賦系統（六神＋24 進階職業＋核心天賦＋異度稜鏡＋逆像）
+    fn ui_talents_page(&mut self, ui: &mut egui::Ui) {
+        if show_talent_page(
+            ui,
+            &mut self.sandbox_bd.talent_board,
+            &mut self.talent_ui,
+            &mut self.icon_cache,
+        ) {
+            self.status_message = "已更新天賦配置（點擊「計算面板傷害」或按 F5 更新 DPS）".into();
+        }
     }
 
     /// 獨立分頁 2：契靈 & 天命（滿版三扇區星盤，與遊戲內契約介面一致）

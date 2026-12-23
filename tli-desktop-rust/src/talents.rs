@@ -1,0 +1,973 @@
+use crate::tlidb_talents::{
+    find_core_talent, find_prism_area_affix, find_prism_base_affix, find_prism_gauge_affix,
+    find_prism_item, find_talent_tree, TalentNodeDef, TalentNodeKind, TalentTreeDef,
+    TLIDB_PRISM_AREA_AFFIXES, TLIDB_PRISM_BASE_AFFIXES, TLIDB_PRISM_GAUGE_AFFIXES,
+    TLIDB_PRISM_ITEMS,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const MAX_TOTAL_TALENT_POINTS: u32 = 115;
+pub const GRID_COLS: u8 = 7;
+pub const GRID_ROWS: u8 = 5;
+
+pub fn coord_key(x: u8, y: u8) -> String {
+    format!("{},{}", x, y)
+}
+
+pub fn parse_coord_key(k: &str) -> Option<(u8, u8)> {
+    let mut parts = k.split(',');
+    let x = parts.next()?.parse::<u8>().ok()?;
+    let y = parts.next()?.parse::<u8>().ok()?;
+    Some((x, y))
+}
+
+/// 7×5 網格中心點對稱座標（逆像映射公式）
+pub fn reflect_pos(x: u8, y: u8) -> (u8, u8) {
+    (GRID_COLS.saturating_sub(1).saturating_sub(x), GRID_ROWS.saturating_sub(1).saturating_sub(y))
+}
+
+/// 逆像僅可安裝於外圈節點（y == 0 || y == 4 || x <= 1 || x >= 5）
+pub fn is_outer_ring(x: u8, y: u8) -> bool {
+    y == 0 || y == 4 || x <= 1 || x >= 5
+}
+
+/// 以 (cx, cy) 為中心的 3×3 範圍（夾限於 0..7 × 0..5）
+pub fn area_3x3(cx: u8, cy: u8) -> Vec<(u8, u8)> {
+    let mut out = Vec::with_capacity(9);
+    for dx in -1i16..=1 {
+        for dy in -1i16..=1 {
+            let nx = cx as i16 + dx;
+            let ny = cy as i16 + dy;
+            if (0..GRID_COLS as i16).contains(&nx) && (0..GRID_ROWS as i16).contains(&ny) {
+                out.push((nx as u8, ny as u8));
+            }
+        }
+    }
+    out
+}
+
+/// 異度稜鏡影響範圍格子集合
+pub fn prism_area_cells(px: u8, py: u8, area_affix_id: &str) -> Vec<(u8, u8)> {
+    let Some(area) = find_prism_area_affix(area_affix_id) else {
+        return vec![(px, py)];
+    };
+    let start_x = px as i16 - area.anchor_col as i16;
+    let start_y = py as i16 - area.anchor_row as i16;
+    let mut out = Vec::with_capacity((area.w as usize) * (area.h as usize));
+    for dx in 0..area.w as i16 {
+        for dy in 0..area.h as i16 {
+            let nx = start_x + dx;
+            let ny = start_y + dy;
+            if (0..GRID_COLS as i16).contains(&nx) && (0..GRID_ROWS as i16).contains(&ny) {
+                out.push((nx as u8, ny as u8));
+            }
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrismRarity {
+    Rare,
+    Legendary,
+}
+
+impl Default for PrismRarity {
+    fn default() -> Self {
+        PrismRarity::Rare
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrismConfig {
+    pub id: String,
+    pub item_slug: String,
+    #[serde(default)]
+    pub rarity: PrismRarity,
+    #[serde(default)]
+    pub base_affix_id: String,
+    #[serde(default)]
+    pub area_affix_id: String,
+    #[serde(default)]
+    pub rare_gauge_affix_id: String,
+    #[serde(default)]
+    pub legendary_gauge_affix_id: Option<String>,
+}
+
+impl PrismConfig {
+    pub fn default_new(id: String) -> Self {
+        let item_slug = TLIDB_PRISM_ITEMS
+            .first()
+            .map(|p| p.slug.to_string())
+            .unwrap_or_default();
+        let base_affix_id = TLIDB_PRISM_BASE_AFFIXES
+            .iter()
+            .find(|a| a.kind == "additional_effect")
+            .map(|a| a.modifier_id.to_string())
+            .unwrap_or_default();
+        let area_affix_id = TLIDB_PRISM_AREA_AFFIXES
+            .first()
+            .map(|a| a.modifier_id.to_string())
+            .unwrap_or_default();
+        let rare_gauge_affix_id = TLIDB_PRISM_GAUGE_AFFIXES
+            .iter()
+            .find(|a| !a.is_legendary)
+            .map(|a| a.modifier_id.to_string())
+            .unwrap_or_default();
+        Self {
+            id,
+            item_slug,
+            rarity: PrismRarity::Rare,
+            base_affix_id,
+            area_affix_id,
+            rare_gauge_affix_id,
+            legendary_gauge_affix_id: None,
+        }
+    }
+
+    pub fn display_name(&self) -> String {
+        find_prism_item(&self.item_slug)
+            .map(|p| p.name.to_string())
+            .unwrap_or_else(|| "異度稜鏡".to_string())
+    }
+
+    pub fn icon_url(&self) -> &'static str {
+        if let Some(item) = find_prism_item(&self.item_slug) {
+            match self.rarity {
+                PrismRarity::Rare => item.rare_icon_url,
+                PrismRarity::Legendary => item.icon_url,
+            }
+        } else {
+            crate::tlidb_talents::PRISM_CATEGORY_ICON_URL
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InverseImageConfig {
+    pub id: String,
+    /// 小型天賦效果 (-100 ~ +200%)
+    pub micro_effect_pct: i32,
+    /// 中型天賦效果 (-100 ~ +100%)
+    pub medium_effect_pct: i32,
+    /// 傳奇中型天賦效果 (-100 ~ +50%)
+    pub legendary_effect_pct: i32,
+}
+
+impl InverseImageConfig {
+    pub fn default_new(id: String) -> Self {
+        Self {
+            id,
+            micro_effect_pct: -100,
+            medium_effect_pct: -100,
+            legendary_effect_pct: -100,
+        }
+    }
+
+    pub fn effect_pct_for(&self, kind: TalentNodeKind) -> i32 {
+        match kind {
+            TalentNodeKind::Micro => self.micro_effect_pct,
+            TalentNodeKind::Medium => self.medium_effect_pct,
+            TalentNodeKind::Legendary => self.legendary_effect_pct,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlacedPrism {
+    pub slot_idx: usize,
+    pub prism_id: String,
+    pub x: u8,
+    pub y: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlacedInverseImage {
+    pub slot_idx: usize,
+    pub inverse_id: String,
+    pub x: u8,
+    pub y: u8,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TalentSlotState {
+    #[serde(default)]
+    pub tree_slug: Option<String>,
+    #[serde(default)]
+    pub allocated: BTreeMap<String, u8>,
+    #[serde(default)]
+    pub allocated_reflected: BTreeMap<String, u8>,
+    #[serde(default)]
+    pub core_12_id: Option<String>,
+    #[serde(default)]
+    pub core_24_id: Option<String>,
+}
+
+impl TalentSlotState {
+    pub fn points_spent(&self) -> u32 {
+        let a: u32 = self.allocated.values().map(|&v| v as u32).sum();
+        let b: u32 = self.allocated_reflected.values().map(|&v| v as u32).sum();
+        a + b
+    }
+
+    pub fn tree_def(&self) -> Option<&'static TalentTreeDef> {
+        self.tree_slug.as_deref().and_then(find_talent_tree)
+    }
+
+    pub fn clear_points(&mut self) {
+        self.allocated.clear();
+        self.allocated_reflected.clear();
+        self.core_12_id = None;
+        self.core_24_id = None;
+    }
+
+    pub fn reset_tree(&mut self) {
+        self.tree_slug = None;
+        self.clear_points();
+    }
+}
+
+/// 畫布上呈現的單一節點（可能是原始節點或逆像映射後的鏡像節點）
+#[derive(Debug, Clone)]
+pub struct ResolvedTalentNode {
+    pub def: &'static TalentNodeDef,
+    pub x: u8,
+    pub y: u8,
+    pub prereq: Option<(u8, u8)>,
+    pub is_reflected: bool,
+    pub reflected_effect_pct: Option<i32>,
+    pub effective_max_points: u8,
+    pub prism_bonus_affix: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TalentBoard {
+    #[serde(default)]
+    pub slots: [TalentSlotState; 4],
+    #[serde(default)]
+    pub prism_inventory: Vec<PrismConfig>,
+    #[serde(default)]
+    pub inverse_inventory: Vec<InverseImageConfig>,
+    #[serde(default)]
+    pub placed_prism: Option<PlacedPrism>,
+    #[serde(default)]
+    pub placed_inverse: Option<PlacedInverseImage>,
+    #[serde(default)]
+    pub next_item_seq: u32,
+}
+
+impl Default for TalentBoard {
+    fn default() -> Self {
+        Self {
+            slots: [
+                TalentSlotState::default(),
+                TalentSlotState::default(),
+                TalentSlotState::default(),
+                TalentSlotState::default(),
+            ],
+            prism_inventory: Vec::new(),
+            inverse_inventory: Vec::new(),
+            placed_prism: None,
+            placed_inverse: None,
+            next_item_seq: 1,
+        }
+    }
+}
+
+impl TalentBoard {
+    pub fn total_points_spent(&self) -> u32 {
+        self.slots.iter().map(|s| s.points_spent()).sum()
+    }
+
+    pub fn slot_label(slot_idx: usize) -> &'static str {
+        match slot_idx {
+            0 => "主神天賦 (GOD)",
+            1 => "進階天賦 I",
+            2 => "進階天賦 II",
+            _ => "進階天賦 III",
+        }
+    }
+
+    pub fn alloc_id(&mut self, prefix: &str) -> String {
+        let id = format!("{}-{}", prefix, self.next_item_seq);
+        self.next_item_seq = self.next_item_seq.saturating_add(1);
+        id
+    }
+
+    pub fn find_prism(&self, id: &str) -> Option<&PrismConfig> {
+        self.prism_inventory.iter().find(|p| p.id == id)
+    }
+
+    pub fn find_inverse(&self, id: &str) -> Option<&InverseImageConfig> {
+        self.inverse_inventory.iter().find(|i| i.id == id)
+    }
+
+    pub fn placed_prism_in_slot(&self, slot_idx: usize) -> Option<(&PlacedPrism, &PrismConfig)> {
+        let placed = self.placed_prism.as_ref()?;
+        if placed.slot_idx != slot_idx {
+            return None;
+        }
+        let cfg = self.find_prism(&placed.prism_id)?;
+        Some((placed, cfg))
+    }
+
+    pub fn placed_inverse_in_slot(
+        &self,
+        slot_idx: usize,
+    ) -> Option<(&PlacedInverseImage, &InverseImageConfig)> {
+        let placed = self.placed_inverse.as_ref()?;
+        if placed.slot_idx != slot_idx {
+            return None;
+        }
+        let cfg = self.find_inverse(&placed.inverse_id)?;
+        Some((placed, cfg))
+    }
+
+    /// 計算指定槽位經由「異度稜鏡」與「逆像」調整後的實際節點列表
+    pub fn resolved_nodes_for_slot(&self, slot_idx: usize) -> Vec<ResolvedTalentNode> {
+        let Some(tree) = self.slots.get(slot_idx).and_then(|s| s.tree_def()) else {
+            return Vec::new();
+        };
+
+        // 檢查逆像
+        let inverse_ctx = self.placed_inverse_in_slot(slot_idx).map(|(p, cfg)| {
+            let src: BTreeSet<(u8, u8)> = area_3x3(p.x, p.y).into_iter().collect();
+            let dst: BTreeSet<(u8, u8)> = area_3x3(reflect_pos(p.x, p.y).0, reflect_pos(p.x, p.y).1)
+                .into_iter()
+                .collect();
+            ((p.x, p.y), cfg, src, dst)
+        });
+
+        // 檢查異度稜鏡
+        let prism_ctx = self.placed_prism_in_slot(slot_idx).map(|(p, cfg)| {
+            let cells: BTreeSet<(u8, u8)> = prism_area_cells(p.x, p.y, &cfg.area_affix_id)
+                .into_iter()
+                .collect();
+            let (rare_target, rare_bonus) = parse_prism_bonus_affix(&cfg.rare_gauge_affix_id);
+            let (leg_extra_target, leg_extra_pts) = cfg
+                .legendary_gauge_affix_id
+                .as_deref()
+                .map(parse_prism_extra_points_affix)
+                .unwrap_or((None, 0));
+            ((p.x, p.y), cells, rare_target, rare_bonus, leg_extra_target, leg_extra_pts)
+        });
+
+        let mut out = Vec::with_capacity(tree.nodes.len() + 9);
+
+        for node in tree.nodes {
+            // 若在逆像目標區，原節點被覆蓋移除
+            if let Some((_, _, _, ref dst)) = inverse_ctx {
+                if dst.contains(&(node.x, node.y)) {
+                    continue;
+                }
+            }
+
+            // 前置節點若被逆像目標區或安裝位覆蓋，則免除前置
+            let prereq = node.prereq.and_then(|pr| {
+                if let Some((inv_pos, _, _, ref dst)) = inverse_ctx {
+                    if dst.contains(&pr) || pr == inv_pos {
+                        return None;
+                    }
+                }
+                if let Some((prism_pos, _, _, _, _, _)) = prism_ctx {
+                    if pr == prism_pos {
+                        return None;
+                    }
+                }
+                Some(pr)
+            });
+
+            let mut effective_max_points = node.max_points;
+            let mut prism_bonus_affix = None;
+
+            if let Some((prism_pos, ref cells, rare_target, ref rare_bonus, leg_target, leg_pts)) =
+                prism_ctx
+            {
+                let in_area = cells.contains(&(node.x, node.y)) && (node.x, node.y) != prism_pos;
+                if in_area {
+                    if rare_target == Some(node.kind) {
+                        prism_bonus_affix = rare_bonus.clone();
+                    }
+                    if leg_target == Some(node.kind) && leg_pts > 0 {
+                        effective_max_points = effective_max_points.saturating_add(leg_pts);
+                    }
+                }
+            }
+
+            out.push(ResolvedTalentNode {
+                def: node,
+                x: node.x,
+                y: node.y,
+                prereq,
+                is_reflected: false,
+                reflected_effect_pct: None,
+                effective_max_points,
+                prism_bonus_affix,
+            });
+        }
+
+        // 附加逆像鏡像區節點（無前置需求）
+        if let Some((_, inv_cfg, ref src, _)) = inverse_ctx {
+            for node in tree.nodes {
+                if src.contains(&(node.x, node.y)) {
+                    let (rx, ry) = reflect_pos(node.x, node.y);
+                    out.push(ResolvedTalentNode {
+                        def: node,
+                        x: rx,
+                        y: ry,
+                        prereq: None,
+                        is_reflected: true,
+                        reflected_effect_pct: Some(inv_cfg.effect_pct_for(node.kind)),
+                        effective_max_points: node.max_points,
+                        prism_bonus_affix: None,
+                    });
+                }
+            }
+        }
+
+        out
+    }
+
+    pub fn node_points(&self, slot_idx: usize, x: u8, y: u8, is_reflected: bool) -> u8 {
+        let Some(slot) = self.slots.get(slot_idx) else {
+            return 0;
+        };
+        let key = coord_key(x, y);
+        if is_reflected {
+            slot.allocated_reflected.get(&key).copied().unwrap_or(0)
+        } else {
+            slot.allocated.get(&key).copied().unwrap_or(0)
+        }
+    }
+
+    pub fn is_node_occupied_by_prism_or_inverse(&self, slot_idx: usize, x: u8, y: u8) -> bool {
+        if let Some(ref p) = self.placed_prism {
+            if p.slot_idx == slot_idx && p.x == x && p.y == y {
+                return true;
+            }
+        }
+        if let Some(ref inv) = self.placed_inverse {
+            if inv.slot_idx == slot_idx && inv.x == x && inv.y == y {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn can_allocate_node(
+        &self,
+        slot_idx: usize,
+        node: &ResolvedTalentNode,
+    ) -> Result<(), &'static str> {
+        if self.total_points_spent() >= MAX_TOTAL_TALENT_POINTS {
+            return Err("已達總天賦點數上限（115 點）");
+        }
+        if !node.is_reflected && self.is_node_occupied_by_prism_or_inverse(slot_idx, node.x, node.y)
+        {
+            return Err("此節點已安裝稜鏡或逆像，無法加點");
+        }
+        let cur = self.node_points(slot_idx, node.x, node.y, node.is_reflected);
+        if cur >= node.effective_max_points {
+            return Err("此節點已達加點上限");
+        }
+        if node.is_reflected {
+            // 鏡像區節點無前置需求
+            return Ok(());
+        }
+        // 欄位門檻：第 x 欄需投入 x * 3 點
+        let required_pts = (node.x as u32) * 3;
+        let spent = self.slots[slot_idx].points_spent();
+        if spent < required_pts {
+            return Err("尚未滿足此欄位前置天賦點數");
+        }
+        // 前置節點需至少 1 點
+        if let Some((px, py)) = node.prereq {
+            if self.node_points(slot_idx, px, py, false) == 0 {
+                return Err("需先投入前置連線天賦");
+            }
+        }
+        Ok(())
+    }
+
+    pub fn allocate_node(&mut self, slot_idx: usize, x: u8, y: u8, is_reflected: bool) -> bool {
+        let nodes = self.resolved_nodes_for_slot(slot_idx);
+        let Some(node) = nodes
+            .iter()
+            .find(|n| n.x == x && n.y == y && n.is_reflected == is_reflected)
+        else {
+            return false;
+        };
+        if self.can_allocate_node(slot_idx, node).is_err() {
+            return false;
+        }
+        let key = coord_key(x, y);
+        let map = if is_reflected {
+            &mut self.slots[slot_idx].allocated_reflected
+        } else {
+            &mut self.slots[slot_idx].allocated
+        };
+        let entry = map.entry(key).or_insert(0);
+        *entry = entry.saturating_add(1);
+        true
+    }
+
+    pub fn deallocate_node(&mut self, slot_idx: usize, x: u8, y: u8, is_reflected: bool) -> bool {
+        let cur = self.node_points(slot_idx, x, y, is_reflected);
+        if cur == 0 {
+            return false;
+        }
+        let nodes = self.resolved_nodes_for_slot(slot_idx);
+        // 模擬移除 1 點後檢查是否破壞其他真實節點依賴
+        if !is_reflected && cur == 1 {
+            for other in &nodes {
+                if !other.is_reflected && other.prereq == Some((x, y)) {
+                    if self.node_points(slot_idx, other.x, other.y, false) > 0 {
+                        return false;
+                    }
+                }
+            }
+        }
+        // 模擬移除 1 點後檢查是否破壞其他真實節點依賴：
+        // 對每個仍有投入點數的真實節點 other (col > 0)，欄位 < other.x 的總點數必須仍 >= other.x * 3
+        for other in &nodes {
+            if !other.is_reflected && other.x > 0 {
+                let pts = self.node_points(slot_idx, other.x, other.y, false);
+                let effective_pts = if other.x == x && other.y == y && !is_reflected {
+                    pts.saturating_sub(1)
+                } else {
+                    pts
+                };
+                if effective_pts > 0 {
+                    let mut pts_before_col: u32 = 0;
+                    for (k, &v) in &self.slots[slot_idx].allocated {
+                        if let Some((kx, ky)) = parse_coord_key(k) {
+                            let adj = if !is_reflected && kx == x && ky == y {
+                                v.saturating_sub(1)
+                            } else {
+                                v
+                            };
+                            if kx < other.x {
+                                pts_before_col += adj as u32;
+                            }
+                        }
+                    }
+                    // 逆像鏡像點數不計入欄位門檻限制，但總盤面若靠前置欄位解鎖須滿足
+                    if pts_before_col < (other.x as u32) * 3 {
+                        return false;
+                    }
+                }
+            }
+        }
+
+        let key = coord_key(x, y);
+        let map = if is_reflected {
+            &mut self.slots[slot_idx].allocated_reflected
+        } else {
+            &mut self.slots[slot_idx].allocated
+        };
+        if let Some(v) = map.get_mut(&key) {
+            if *v <= 1 {
+                map.remove(&key);
+            } else {
+                *v -= 1;
+            }
+        }
+        // 若總點數跌破 12 / 24，清除已不符條件的核心天賦
+        let spent_after = self.slots[slot_idx].points_spent();
+        if spent_after < 12 {
+            self.slots[slot_idx].core_12_id = None;
+        }
+        if spent_after < 24 {
+            self.slots[slot_idx].core_24_id = None;
+        }
+        true
+    }
+
+    pub fn select_tree(&mut self, slot_idx: usize, slug: &str) {
+        if slot_idx >= 4 {
+            return;
+        }
+        // 切換天賦盤時卸載該槽位上的稜鏡或逆像
+        if self.placed_prism.as_ref().is_some_and(|p| p.slot_idx == slot_idx) {
+            self.placed_prism = None;
+        }
+        if self.placed_inverse.as_ref().is_some_and(|p| p.slot_idx == slot_idx) {
+            self.placed_inverse = None;
+        }
+        self.slots[slot_idx].reset_tree();
+        self.slots[slot_idx].tree_slug = Some(slug.to_string());
+    }
+
+    pub fn can_place_prism(&self, slot_idx: usize, x: u8, y: u8) -> Result<(), &'static str> {
+        if slot_idx == 0 {
+            return Err("首個主神天賦板無法安裝稜鏡");
+        }
+        if self
+            .placed_inverse
+            .as_ref()
+            .is_some_and(|inv| inv.slot_idx == slot_idx)
+        {
+            return Err("同一天賦板無法同時安裝稜鏡與逆像");
+        }
+        let Some(tree) = self.slots[slot_idx].tree_def() else {
+            return Err("請先選擇天賦板");
+        };
+        if !tree.nodes.iter().any(|n| n.x == x && n.y == y) {
+            return Err("必須安裝於真實天賦節點位置");
+        }
+        if self.node_points(slot_idx, x, y, false) > 0 {
+            return Err("僅未加點的節點可安裝稜鏡");
+        }
+        Ok(())
+    }
+
+    pub fn place_prism(&mut self, slot_idx: usize, prism_id: String, x: u8, y: u8) -> Result<(), &'static str> {
+        self.can_place_prism(slot_idx, x, y)?;
+        self.placed_prism = Some(PlacedPrism {
+            slot_idx,
+            prism_id,
+            x,
+            y,
+        });
+        Ok(())
+    }
+
+    pub fn remove_prism(&mut self) {
+        self.placed_prism = None;
+    }
+
+    pub fn can_place_inverse(&self, slot_idx: usize, x: u8, y: u8) -> Result<(), &'static str> {
+        if slot_idx == 0 {
+            return Err("首個主神天賦板無法安裝逆像");
+        }
+        if self
+            .placed_prism
+            .as_ref()
+            .is_some_and(|p| p.slot_idx == slot_idx)
+        {
+            return Err("同一天賦板無法同時安裝稜鏡與逆像");
+        }
+        if !is_outer_ring(x, y) {
+            return Err("逆像僅可安裝於外圈節點");
+        }
+        let Some(tree) = self.slots[slot_idx].tree_def() else {
+            return Err("請先選擇天賦板");
+        };
+        if !tree.nodes.iter().any(|n| n.x == x && n.y == y) {
+            return Err("必須安裝於真實天賦節點位置");
+        }
+        if self.node_points(slot_idx, x, y, false) > 0 {
+            return Err("僅未加點的節點可安裝逆像");
+        }
+        Ok(())
+    }
+
+    pub fn place_inverse(
+        &mut self,
+        slot_idx: usize,
+        inverse_id: String,
+        x: u8,
+        y: u8,
+    ) -> Result<(), &'static str> {
+        self.can_place_inverse(slot_idx, x, y)?;
+        // 移除被鏡像目標區覆蓋的原節點點數
+        let (rx, ry) = reflect_pos(x, y);
+        let dst: BTreeSet<(u8, u8)> = area_3x3(rx, ry).into_iter().collect();
+        self.slots[slot_idx].allocated.retain(|k, _| {
+            parse_coord_key(k).is_none_or(|pos| !dst.contains(&pos))
+        });
+        self.slots[slot_idx].allocated_reflected.clear();
+        self.placed_inverse = Some(PlacedInverseImage {
+            slot_idx,
+            inverse_id,
+            x,
+            y,
+        });
+        Ok(())
+    }
+
+    pub fn remove_inverse(&mut self) {
+        if let Some(inv) = self.placed_inverse.take() {
+            if let Some(slot) = self.slots.get_mut(inv.slot_idx) {
+                slot.allocated_reflected.clear();
+            }
+        }
+    }
+}
+
+/// 解析稀有範圍詞綴「範圍內的所有小型/中型天賦還獲得：XXX」
+fn parse_prism_bonus_affix(modifier_id: &str) -> (Option<TalentNodeKind>, Option<String>) {
+    let Some(affix) = find_prism_gauge_affix(modifier_id) else {
+        return (None, None);
+    };
+    let text = affix.text;
+    let target = if text.contains("小型天賦") {
+        Some(TalentNodeKind::Micro)
+    } else if text.contains("傳奇中型天賦") {
+        Some(TalentNodeKind::Legendary)
+    } else if text.contains("中型天賦") {
+        Some(TalentNodeKind::Medium)
+    } else {
+        None
+    };
+    let bonus = text
+        .split('：')
+        .nth(1)
+        .or_else(|| text.split(':').nth(1))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    (target, bonus)
+}
+
+/// 解析傳奇範圍詞綴「範圍內的所有小型/中型天賦可額外加點 N 次」
+fn parse_prism_extra_points_affix(modifier_id: &str) -> (Option<TalentNodeKind>, u8) {
+    let Some(affix) = find_prism_gauge_affix(modifier_id) else {
+        return (None, 0);
+    };
+    let text = affix.text;
+    if !text.contains("額外加點") {
+        return (None, 0);
+    }
+    let target = if text.contains("小型天賦") {
+        Some(TalentNodeKind::Micro)
+    } else if text.contains("中型天賦") {
+        Some(TalentNodeKind::Medium)
+    } else {
+        None
+    };
+    let pts = if text.contains('2') {
+        2
+    } else if text.contains('1') {
+        1
+    } else {
+        0
+    };
+    (target, pts)
+}
+
+/// 將詞條文字中的所有數值依倍率 `factor` 縮放（用於多點投入或逆像百分比倍率）
+pub fn scale_affix_numbers(text: &str, factor: f64) -> String {
+    if (factor - 1.0).abs() < 1e-6 {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len() + 16);
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let is_signed_num = (c == '+' || c == '-')
+            && i + 1 < chars.len()
+            && chars[i + 1].is_ascii_digit();
+        let is_plain_num = c.is_ascii_digit();
+        if is_signed_num || is_plain_num {
+            let start = i;
+            let sign = if c == '+' {
+                i += 1;
+                Some('+')
+            } else if c == '-' {
+                i += 1;
+                Some('-')
+            } else {
+                None
+            };
+            while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.') {
+                i += 1;
+            }
+            let num_slice: String = chars[start..i].iter().collect();
+            if let Ok(val) = num_slice.parse::<f64>() {
+                let scaled = val * factor;
+                if sign == Some('+') && scaled >= 0.0 {
+                    out.push('+');
+                }
+                if (scaled - scaled.round()).abs() < 0.05 {
+                    out.push_str(&format!("{:.0}", scaled.round()));
+                } else {
+                    out.push_str(&format!("{:.1}", scaled));
+                }
+            } else {
+                out.push_str(&num_slice);
+            }
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TalentBoardEval {
+    /// (來源標籤, 詞條文字) 供 calculator.rs 統一解析彙總
+    pub entries: Vec<(String, String)>,
+    pub total_points: u32,
+}
+
+pub fn evaluate_talent_board(board: &TalentBoard) -> TalentBoardEval {
+    let mut eval = TalentBoardEval {
+        entries: Vec::new(),
+        total_points: board.total_points_spent(),
+    };
+
+    for slot_idx in 0..4 {
+        let slot = &board.slots[slot_idx];
+        let Some(tree) = slot.tree_def() else {
+            continue;
+        };
+        let nodes = board.resolved_nodes_for_slot(slot_idx);
+
+        // 1. 節點詞條（含稜鏡範圍附加詞綴 & 逆像倍率）
+        for node in &nodes {
+            let pts = board.node_points(slot_idx, node.x, node.y, node.is_reflected);
+            if pts == 0 {
+                continue;
+            }
+            let mult = if let Some(pct) = node.reflected_effect_pct {
+                ((100.0 + pct as f64) / 100.0).max(0.0)
+            } else {
+                1.0
+            };
+            let total_factor = (pts as f64) * mult;
+            if total_factor > 1e-6 {
+                let scaled = scale_affix_numbers(node.def.affix, total_factor);
+                let src = if node.is_reflected {
+                    format!("天賦:{}(逆像)", tree.name)
+                } else {
+                    format!("天賦:{}", tree.name)
+                };
+                eval.entries.push((src, scaled));
+            }
+            if let Some(ref bonus) = node.prism_bonus_affix {
+                let scaled_bonus = scale_affix_numbers(bonus, pts as f64);
+                eval.entries.push((
+                    format!("稜鏡範圍:{}", tree.name),
+                    scaled_bonus,
+                ));
+            }
+        }
+
+        // 2. 核心天賦（12 點 & 24 點）
+        if let Some(ref c12) = slot.core_12_id {
+            if let Some(core) = find_core_talent(c12) {
+                eval.entries.push((
+                    format!("核心天賦:{}", core.name),
+                    core.effect.to_string(),
+                ));
+            }
+        }
+        if let Some(ref c24) = slot.core_24_id {
+            if let Some(core) = find_core_talent(c24) {
+                eval.entries.push((
+                    format!("核心天賦:{}", core.name),
+                    core.effect.to_string(),
+                ));
+            }
+        }
+
+        // 3. 已安裝於此槽位的異度稜鏡基礎詞條
+        if let Some((_, prism_cfg)) = board.placed_prism_in_slot(slot_idx) {
+            if let Some(base) = find_prism_base_affix(&prism_cfg.base_affix_id) {
+                eval.entries.push((
+                    format!("異度稜鏡:{}", prism_cfg.display_name()),
+                    base.text.to_string(),
+                ));
+            }
+        }
+    }
+
+    eval
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_talent_allocation_and_prerequisites() {
+        let mut board = TalentBoard::default();
+        board.select_tree(0, "God_of_Might");
+        let nodes = board.resolved_nodes_for_slot(0);
+        // Column 0 node (x=0) can be allocated immediately
+        let col0 = nodes.iter().find(|n| n.x == 0).expect("col 0 node");
+        assert!(board.allocate_node(0, col0.x, col0.y, false));
+        assert_eq!(board.total_points_spent(), 1);
+        // Column 1 node (x=1) requires 3 points first
+        let col1 = nodes.iter().find(|n| n.x == 1).expect("col 1 node");
+        assert!(!board.allocate_node(0, col1.x, col1.y, false));
+        // Add 2 more points to col0 -> total 3 points -> col1 unlocks
+        assert!(board.allocate_node(0, col0.x, col0.y, false));
+        assert!(board.allocate_node(0, col0.x, col0.y, false));
+        assert_eq!(board.slots[0].points_spent(), 3);
+        // Find a col1 node whose prereq is None or satisfied
+        let col1_ready = nodes
+            .iter()
+            .find(|n| n.x == 1 && (n.prereq.is_none() || n.prereq == Some((col0.x, col0.y))))
+            .expect("unlocked col1");
+        assert!(board.allocate_node(0, col1_ready.x, col1_ready.y, false));
+        assert_eq!(board.total_points_spent(), 4);
+        // Cannot deallocate col0 below 3 while col1 has points
+        assert!(!board.deallocate_node(0, col0.x, col0.y, false));
+        // Deallocate col1 first, then col0 works
+        assert!(board.deallocate_node(0, col1_ready.x, col1_ready.y, false));
+        assert!(board.deallocate_node(0, col0.x, col0.y, false));
+        assert_eq!(board.total_points_spent(), 2);
+    }
+
+    #[test]
+    fn test_prism_placement_and_bonus_evaluation() {
+        let mut board = TalentBoard::default();
+        board.select_tree(0, "God_of_Might");
+        board.select_tree(1, "The_Brave");
+
+        let prism = PrismConfig::default_new(board.alloc_id("prism"));
+        let prism_id = prism.id.clone();
+        board.prism_inventory.push(prism);
+
+        // Slot 0 (God tree) cannot place prism
+        let n0 = board.slots[0].tree_def().unwrap().nodes[0];
+        assert!(board.place_prism(0, prism_id.clone(), n0.x, n0.y).is_err());
+
+        // Slot 1 (Class tree) can place prism on unallocated node
+        let n1 = board.slots[1].tree_def().unwrap().nodes[0];
+        assert!(board.place_prism(1, prism_id, n1.x, n1.y).is_ok());
+        // Cannot allocate on the prism node itself
+        assert!(!board.allocate_node(1, n1.x, n1.y, false));
+
+        let eval = evaluate_talent_board(&board);
+        assert!(!eval.entries.is_empty(), "prism base affix should evaluate");
+    }
+
+    #[test]
+    fn test_inverse_image_reflection_no_prereq() {
+        let mut board = TalentBoard::default();
+        board.select_tree(1, "The_Brave");
+        let mut inv = InverseImageConfig::default_new(board.alloc_id("inv"));
+        inv.micro_effect_pct = 50; // +50% => 1.5x
+        let inv_id = inv.id.clone();
+        board.inverse_inventory.push(inv);
+
+        // Find an outer-ring node in The_Brave
+        let outer = board.slots[1]
+            .tree_def()
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|n| is_outer_ring(n.x, n.y))
+            .expect("outer node");
+        assert!(board.place_inverse(1, inv_id, outer.x, outer.y).is_ok());
+
+        let nodes = board.resolved_nodes_for_slot(1);
+        let reflected = nodes.iter().find(|n| n.is_reflected).expect("reflected node");
+        // Even with 0 points spent in tree, reflected node can be allocated with no prereq!
+        assert!(board.allocate_node(1, reflected.x, reflected.y, true));
+        assert_eq!(board.total_points_spent(), 1);
+    }
+
+    #[test]
+    fn test_scale_affix_numbers() {
+        assert_eq!(scale_affix_numbers("+9% 傷害", 3.0), "+27% 傷害");
+        assert_eq!(scale_affix_numbers("+6% 攻擊速度\n-4 攻擊技能消耗", 2.0), "+12% 攻擊速度\n-8 攻擊技能消耗");
+        assert_eq!(scale_affix_numbers("+9% 傷害", 1.5), "+13.5% 傷害");
+    }
+}
