@@ -933,4 +933,37 @@ fn test_tlidb_crafted_vorax_and_legendary_corrosion_editor() {
     assert!(item.corroded);
     assert!(!item.structured_affixes.is_empty());
     assert!(!item.affixes.is_empty());
+
+    // 5. Belt bases must be real belts (NOT blending herbs like 鼠尾草), plus Vorax & 97 Blending affixes
+    let belt_bases = craft_bases_for_slot(GearSlot::Belt, false);
+    assert_eq!(belt_bases.len(), 12, "Belt should have 12 real TLIDB crafted bases");
+    assert!(
+        belt_bases.iter().all(|b| !b.name.contains("鼠尾草") && b.req_level >= 1),
+        "Belt crafted bases must not contain blending herb materials"
+    );
+    let belt_vorax = vorax_bases_for_slot(GearSlot::Belt);
+    assert_eq!(belt_vorax.len(), 2, "Belt should have 2 Vorax Limb bases");
+    let belt_legs = tli_assistant::tlidb_gear::legendaries_for_slot(GearSlot::Belt);
+    assert!(belt_legs.len() >= 30, "Belt should have 30+ legendaries");
+
+    let blendings = tli_assistant::tlidb_crafted::TLIDB_BELT_BLENDING;
+    assert_eq!(blendings.len(), 97, "TLIDB_BELT_BLENDING should contain all 97 recipes");
+    assert!(blendings.iter().any(|b| b.tier == "中型天賦"));
+    assert!(blendings.iter().any(|b| b.tier == "核心天賦"));
+    assert!(blendings.iter().any(|b| b.tier == "異香天賦"));
+
+    // Attach a Belt Blending affix and verify it compiles into item.affixes
+    let mut belt_editor = GearEditorState::default();
+    belt_editor.load_craft_base(GearSlot::Belt, belt_bases[0]);
+    belt_editor.entries.push(GearAffixEntry::from_template(
+        GearAffixSection::BeltBlending,
+        blendings[0].tier,
+        format!("調香 · {}", blendings[0].recipe),
+        blendings[0].text,
+        "",
+        false,
+        None,
+    ));
+    let belt_item = belt_editor.build_equipment_item(GearSlot::Belt);
+    assert!(belt_item.structured_affixes.iter().any(|e| e.section == GearAffixSection::BeltBlending));
 }

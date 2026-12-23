@@ -210,6 +210,7 @@ pub enum GearAffixSection {
     Base,          // 基礎詞綴
     CorrodedBase,  // 侵蝕基底詞綴
     TowerSequence, // 高塔序列（中階序列 / 高階序列）
+    BeltBlending,  // 腰帶調香（中型天賦 / 核心天賦 / 異香天賦）
     Prefix,        // 前綴（自製 / 渴血）
     Suffix,        // 後綴（自製 / 渴血）
     Legendary,     // 傳奇固有詞綴
@@ -222,6 +223,7 @@ impl GearAffixSection {
             GearAffixSection::Base => "基礎",
             GearAffixSection::CorrodedBase => "侵蝕基底",
             GearAffixSection::TowerSequence => "高塔序列",
+            GearAffixSection::BeltBlending => "腰帶調香",
             GearAffixSection::Prefix => "前綴",
             GearAffixSection::Suffix => "後綴",
             GearAffixSection::Legendary => "傳奇",

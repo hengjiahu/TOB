@@ -7,7 +7,7 @@ use crate::ocr::parse_affix_block;
 use crate::tlidb_crafted::{
     corroded_base_affixes_for_base_type, craft_bases_for_slot, craft_pool_for_base_type,
     tower_sequences_for_base_type, vorax_bases_for_slot, vorax_eligible_legendary_slots,
-    CraftAffixFamily, TlidbCraftBase,
+    CraftAffixFamily, TlidbCraftBase, TLIDB_BELT_BLENDING,
 };
 use crate::tlidb_gear::{legendaries_for_slot, TlidbLegendaryGear, TLIDB_LEGENDARY_GEAR};
 use crate::ui_widgets::{
@@ -19,6 +19,7 @@ use eframe::egui;
 
 const CORRODED_RED: egui::Color32 = egui::Color32::from_rgb(248, 76, 98);
 const VORAX_CRIMSON: egui::Color32 = egui::Color32::from_rgb(228, 48, 76);
+const BLENDING_LILAC: egui::Color32 = egui::Color32::from_rgb(206, 147, 248);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GearEditorView {
@@ -42,6 +43,7 @@ pub enum AffixPickerTarget {
     Base,
     CorrodedBase,
     TowerSequence,
+    BeltBlending,
     Prefix { edit_idx: Option<usize> },
     Suffix { edit_idx: Option<usize> },
     VoraxOrgan { edit_idx: Option<usize> },
@@ -515,229 +517,251 @@ fn show_base_picker_view(
         state.picker_sub_filter = "全部".to_string();
     }
 
-    let left_w = 132.0_f32;
-    let right_w = (inner_w - left_w - 16.0).max(300.0);
+    let left_w = 136.0_f32;
+    let right_w = (inner_w - left_w - 14.0).max(300.0);
     let split_h = (inner_h - 56.0).max(200.0);
 
     ui.horizontal_top(|ui| {
-        // LEFT: Category Tree
-        egui::Frame::none()
-            .fill(BG_INNER_CARD)
-            .stroke(egui::Stroke::new(1.0_f32, STEEL_DARK))
-            .rounding(egui::Rounding::same(6.0))
-            .inner_margin(egui::Margin::same(6.0))
-            .show(ui, |ui| {
-                ui.set_width(left_w - 14.0);
+        ui.spacing_mut().item_spacing.x = 6.0;
+
+        // LEFT: Category Tree — MUST use allocate_ui_with_layout(top_down) so Frame never inherits left_to_right!
+        ui.allocate_ui_with_layout(
+            egui::vec2(left_w, split_h),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_min_width(left_w);
+                ui.set_max_width(left_w);
                 ui.set_max_height(split_h);
-                egui::ScrollArea::vertical()
-                    .id_salt("gear_cat_tree_scroll")
-                    .max_height(split_h - 12.0)
+                egui::Frame::none()
+                    .fill(BG_INNER_CARD)
+                    .stroke(egui::Stroke::new(1.0_f32, STEEL_DARK))
+                    .rounding(egui::Rounding::same(6.0))
+                    .inner_margin(egui::Margin::same(6.0))
                     .show(ui, |ui| {
-                        for (cat, is_group_hdr) in categories {
-                            let selected = state.picker_sub_filter == *cat;
-                            let lbl = if *is_group_hdr {
-                                egui::RichText::new(format!("▸ {}", cat))
-                                    .strong()
-                                    .color(if selected { EMBER_GOLD } else { ARCANE_CYAN })
-                                    .size(11.5)
-                            } else {
-                                egui::RichText::new(*cat)
-                                    .color(if selected { EMBER_GOLD } else { TEXT_LIGHT })
-                                    .size(11.5)
+                        ui.vertical(|ui| {
+                            ui.set_width((left_w - 14.0).max(80.0));
+                            egui::ScrollArea::vertical()
+                                .id_salt("gear_cat_tree_scroll")
+                                .max_height((split_h - 14.0).max(120.0))
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    for (cat, is_group_hdr) in categories {
+                                        let selected = state.picker_sub_filter == *cat;
+                                        let lbl = if *is_group_hdr {
+                                            egui::RichText::new(format!("▸ {}", cat))
+                                                .strong()
+                                                .color(if selected { EMBER_GOLD } else { ARCANE_CYAN })
+                                                .size(11.5)
+                                        } else {
+                                            egui::RichText::new(*cat)
+                                                .color(if selected { EMBER_GOLD } else { TEXT_LIGHT })
+                                                .size(11.5)
+                                        };
+                                        if ui.selectable_label(selected, lbl).clicked() {
+                                            state.picker_sub_filter = (*cat).to_string();
+                                        }
+                                    }
+                                });
+                        });
+                    });
+            },
+        );
+
+        // RIGHT: Mixed or Filtered Equipment Cards (Crafted Bases + Vorax + Legendaries)
+        ui.allocate_ui_with_layout(
+            egui::vec2(right_w, split_h),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_min_width(right_w);
+                ui.set_max_width(right_w);
+                ui.set_max_height(split_h);
+                let q = state.picker_search.trim().to_lowercase();
+                let sub = state.picker_sub_filter.clone();
+
+                let total_craft_cnt = craft_bases_for_slot(slot, false).len();
+                let total_leg_cnt = legendaries_for_slot(slot).len();
+                let total_vorax_cnt = if slot.is_weapon() { 0 } else { vorax_bases_for_slot(slot).len() };
+
+                let show_vorax = !slot.is_weapon()
+                    && matches!(state.picker_kind, PickerKindFilter::All | PickerKindFilter::Vorax)
+                    && (sub == "全部" || sub == "渴血肢體");
+                let show_crafted = matches!(state.picker_kind, PickerKindFilter::All | PickerKindFilter::Crafted)
+                    && sub != "渴血肢體";
+                let show_leg = matches!(state.picker_kind, PickerKindFilter::All | PickerKindFilter::Legendary)
+                    && sub != "渴血肢體";
+
+                let vorax_list: Vec<&TlidbCraftBase> = if show_vorax {
+                    vorax_bases_for_slot(slot)
+                        .into_iter()
+                        .filter(|b| {
+                            q.is_empty()
+                                || b.name.to_lowercase().contains(&q)
+                                || b.base_type.to_lowercase().contains(&q)
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+
+                let craft_list: Vec<&TlidbCraftBase> = if show_crafted {
+                    craft_bases_for_slot(slot, false)
+                        .into_iter()
+                        .filter(|b| {
+                            let sub_ok = match sub.as_str() {
+                                "全部" | "一般底材" => true,
+                                "單手武器" | "單手武器雙持" => b.slot == GearSlot::WeaponMain && !b.is_two_handed,
+                                "雙手武器" => b.is_two_handed,
+                                "盾牌" => b.slot == GearSlot::WeaponOff,
+                                other => b.base_type.contains(other),
                             };
-                            if ui.selectable_label(selected, lbl).clicked() {
-                                state.picker_sub_filter = (*cat).to_string();
+                            let q_ok = q.is_empty()
+                                || b.name.to_lowercase().contains(&q)
+                                || b.base_type.to_lowercase().contains(&q)
+                                || b.base_stats.to_lowercase().contains(&q);
+                            sub_ok && q_ok
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+
+                let leg_list: Vec<&TlidbLegendaryGear> = if show_leg {
+                    legendaries_for_slot(slot)
+                        .into_iter()
+                        .filter(|p| {
+                            let sub_ok = match sub.as_str() {
+                                "全部" | "一般底材" => true,
+                                "單手武器" | "單手武器雙持" => p.slot == GearSlot::WeaponMain && !p.is_two_handed,
+                                "雙手武器" => p.is_two_handed,
+                                "盾牌" => p.slot == GearSlot::WeaponOff,
+                                other => p.base_type.contains(other),
+                            };
+                            let q_ok = q.is_empty()
+                                || p.name.to_lowercase().contains(&q)
+                                || p.base_type.to_lowercase().contains(&q)
+                                || p.raw_affixes.to_lowercase().contains(&q);
+                            sub_ok && q_ok
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+
+                ui.weak(format!(
+                    "本部位收錄：傳奇 {} 件 · 自製底材 {} 件{}｜目前篩選顯示 {} 件",
+                    total_leg_cnt,
+                    total_craft_cnt,
+                    if !slot.is_weapon() {
+                        format!(" · 渴血肢體 {} 件", total_vorax_cnt)
+                    } else {
+                        String::new()
+                    },
+                    vorax_list.len() + craft_list.len() + leg_list.len()
+                ));
+                ui.add_space(4.0);
+
+                let cols = if right_w >= 760.0 { 3 } else { 2 };
+                let card_w = ((right_w - 22.0 - ((cols - 1) as f32) * 8.0) / (cols as f32))
+                    .floor()
+                    .max(150.0);
+
+                egui::ScrollArea::vertical()
+                    .id_salt("gear_base_picker_grid_scroll")
+                    .max_height((split_h - 32.0).max(160.0))
+                    .show(ui, |ui| {
+                        // 1. Vorax Limbs
+                        if !vorax_list.is_empty() {
+                            ui.colored_label(
+                                VORAX_CRIMSON,
+                                egui::RichText::new("◆ 渴血裝備底材（全身限 1 件 · 支援縫合詞綴與傳奇核心）")
+                                    .strong()
+                                    .size(12.0),
+                            );
+                            ui.add_space(3.0);
+                            let mut picked_vorax: Option<&TlidbCraftBase> = None;
+                            egui::Grid::new("picker_vorax_grid")
+                                .spacing([8.0, 8.0])
+                                .show(ui, |ui| {
+                                    for (i, b) in vorax_list.iter().enumerate() {
+                                        if paint_craft_base_card(ui, ctx, icon_cache, b, card_w, VORAX_CRIMSON) {
+                                            picked_vorax = Some(*b);
+                                        }
+                                        if (i + 1) % cols == 0 {
+                                            ui.end_row();
+                                        }
+                                    }
+                                });
+                            if let Some(b) = picked_vorax {
+                                state.load_craft_base(slot, b);
+                                return;
+                            }
+                            ui.add_space(8.0);
+                        }
+
+                        // 2. Crafted Bases
+                        if !craft_list.is_empty() {
+                            ui.colored_label(
+                                RARITY_PRECIOUS,
+                                egui::RichText::new(format!(
+                                    "🛠 自製裝備底材（共 {} 件 · 已依需求等級由高至低排序）",
+                                    craft_list.len()
+                                ))
+                                .strong()
+                                .size(12.0),
+                            );
+                            ui.add_space(3.0);
+                            let mut picked_craft: Option<&TlidbCraftBase> = None;
+                            egui::Grid::new("picker_craft_grid")
+                                .spacing([8.0, 8.0])
+                                .show(ui, |ui| {
+                                    for (i, b) in craft_list.iter().enumerate() {
+                                        if paint_craft_base_card(ui, ctx, icon_cache, b, card_w, RARITY_PRECIOUS) {
+                                            picked_craft = Some(*b);
+                                        }
+                                        if (i + 1) % cols == 0 {
+                                            ui.end_row();
+                                        }
+                                    }
+                                });
+                            if let Some(b) = picked_craft {
+                                state.load_craft_base(slot, b);
+                                return;
+                            }
+                            ui.add_space(8.0);
+                        }
+
+                        // 3. Legendaries
+                        if !leg_list.is_empty() {
+                            ui.colored_label(
+                                RARITY_LEGENDARY,
+                                egui::RichText::new(format!(
+                                    "📦 傳奇裝備（共 {} 件 · 選擇後可微調詞條數值與切換侵蝕升階）",
+                                    leg_list.len()
+                                ))
+                                .strong()
+                                .size(12.0),
+                            );
+                            ui.add_space(3.0);
+                            let mut picked_leg: Option<&TlidbLegendaryGear> = None;
+                            egui::Grid::new("picker_leg_grid")
+                                .spacing([8.0, 8.0])
+                                .show(ui, |ui| {
+                                    for (i, p) in leg_list.iter().enumerate() {
+                                        if paint_legendary_card(ui, ctx, icon_cache, slot, p, card_w) {
+                                            picked_leg = Some(*p);
+                                        }
+                                        if (i + 1) % cols == 0 {
+                                            ui.end_row();
+                                        }
+                                    }
+                                });
+                            if let Some(p) = picked_leg {
+                                state.load_legendary(slot, p);
                             }
                         }
                     });
-            });
-
-        ui.add_space(6.0);
-
-        // RIGHT: Mixed or Filtered Equipment Cards (Crafted Bases + Vorax + Legendaries)
-        ui.vertical(|ui| {
-            ui.set_width(right_w);
-            let q = state.picker_search.trim().to_lowercase();
-            let sub = state.picker_sub_filter.clone();
-
-            let show_vorax = !slot.is_weapon()
-                && matches!(state.picker_kind, PickerKindFilter::All | PickerKindFilter::Vorax)
-                && (sub == "全部" || sub == "渴血肢體");
-            let show_crafted = matches!(state.picker_kind, PickerKindFilter::All | PickerKindFilter::Crafted)
-                && sub != "渴血肢體";
-            let show_leg = matches!(state.picker_kind, PickerKindFilter::All | PickerKindFilter::Legendary)
-                && sub != "渴血肢體";
-
-            let vorax_list: Vec<&TlidbCraftBase> = if show_vorax {
-                vorax_bases_for_slot(slot)
-                    .into_iter()
-                    .filter(|b| {
-                        q.is_empty()
-                            || b.name.to_lowercase().contains(&q)
-                            || b.base_type.to_lowercase().contains(&q)
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
-
-            let craft_list: Vec<&TlidbCraftBase> = if show_crafted {
-                craft_bases_for_slot(slot, false)
-                    .into_iter()
-                    .filter(|b| {
-                        let sub_ok = match sub.as_str() {
-                            "全部" | "一般底材" => true,
-                            "單手武器" | "單手武器雙持" => b.slot == GearSlot::WeaponMain && !b.is_two_handed,
-                            "雙手武器" => b.is_two_handed,
-                            "盾牌" => b.slot == GearSlot::WeaponOff,
-                            other => b.base_type.contains(other),
-                        };
-                        let q_ok = q.is_empty()
-                            || b.name.to_lowercase().contains(&q)
-                            || b.base_type.to_lowercase().contains(&q)
-                            || b.base_stats.to_lowercase().contains(&q);
-                        sub_ok && q_ok
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
-
-            let leg_list: Vec<&TlidbLegendaryGear> = if show_leg {
-                legendaries_for_slot(slot)
-                    .into_iter()
-                    .filter(|p| {
-                        let sub_ok = match sub.as_str() {
-                            "全部" | "一般底材" => true,
-                            "單手武器" | "單手武器雙持" => p.slot == GearSlot::WeaponMain && !p.is_two_handed,
-                            "雙手武器" => p.is_two_handed,
-                            "盾牌" => p.slot == GearSlot::WeaponOff,
-                            other => p.base_type.contains(other),
-                        };
-                        let q_ok = q.is_empty()
-                            || p.name.to_lowercase().contains(&q)
-                            || p.base_type.to_lowercase().contains(&q)
-                            || p.raw_affixes.to_lowercase().contains(&q);
-                        sub_ok && q_ok
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
-
-            ui.weak(format!(
-                "編年史全量素材：自製底材 {} 件 · 傳奇 {} 件{}（點擊任意裝備進入詞條微調與侵蝕編輯）",
-                craft_list.len(),
-                leg_list.len(),
-                if !slot.is_weapon() {
-                    format!(" · 渴血肢體 {} 件", vorax_list.len())
-                } else {
-                    String::new()
-                }
-            ));
-            ui.add_space(4.0);
-
-            let cols = if right_w >= 760.0 { 3 } else { 2 };
-            let card_w = ((right_w - 20.0 - ((cols - 1) as f32) * 8.0) / (cols as f32))
-                .floor()
-                .max(160.0);
-
-            egui::ScrollArea::vertical()
-                .id_salt("gear_base_picker_grid_scroll")
-                .max_height((split_h - 32.0).max(160.0))
-                .show(ui, |ui| {
-                    // 1. Vorax Limbs
-                    if !vorax_list.is_empty() {
-                        ui.colored_label(
-                            VORAX_CRIMSON,
-                            egui::RichText::new("◆ 渴血裝備底材（全身限 1 件 · 支援縫合詞綴與傳奇核心）")
-                                .strong()
-                                .size(12.0),
-                        );
-                        ui.add_space(3.0);
-                        let mut picked_vorax: Option<&TlidbCraftBase> = None;
-                        egui::Grid::new("picker_vorax_grid")
-                            .spacing([8.0, 8.0])
-                            .show(ui, |ui| {
-                                for (i, b) in vorax_list.iter().enumerate() {
-                                    if paint_craft_base_card(ui, ctx, icon_cache, b, card_w, VORAX_CRIMSON) {
-                                        picked_vorax = Some(*b);
-                                    }
-                                    if (i + 1) % cols == 0 {
-                                        ui.end_row();
-                                    }
-                                }
-                            });
-                        if let Some(b) = picked_vorax {
-                            state.load_craft_base(slot, b);
-                            return;
-                        }
-                        ui.add_space(8.0);
-                    }
-
-                    // 2. Crafted Bases
-                    if !craft_list.is_empty() {
-                        ui.colored_label(
-                            RARITY_PRECIOUS,
-                            egui::RichText::new(format!(
-                                "🛠 自製裝備底材（共 {} 件 · 已依需求等級由高至低排序）",
-                                craft_list.len()
-                            ))
-                            .strong()
-                            .size(12.0),
-                        );
-                        ui.add_space(3.0);
-                        let mut picked_craft: Option<&TlidbCraftBase> = None;
-                        egui::Grid::new("picker_craft_grid")
-                            .spacing([8.0, 8.0])
-                            .show(ui, |ui| {
-                                for (i, b) in craft_list.iter().enumerate() {
-                                    if paint_craft_base_card(ui, ctx, icon_cache, b, card_w, RARITY_PRECIOUS) {
-                                        picked_craft = Some(*b);
-                                    }
-                                    if (i + 1) % cols == 0 {
-                                        ui.end_row();
-                                    }
-                                }
-                            });
-                        if let Some(b) = picked_craft {
-                            state.load_craft_base(slot, b);
-                            return;
-                        }
-                        ui.add_space(8.0);
-                    }
-
-                    // 3. Legendaries
-                    if !leg_list.is_empty() {
-                        ui.colored_label(
-                            RARITY_LEGENDARY,
-                            egui::RichText::new(format!(
-                                "📦 傳奇裝備（共 {} 件 · 選擇後可微調詞條數值與切換侵蝕升階）",
-                                leg_list.len()
-                            ))
-                            .strong()
-                            .size(12.0),
-                        );
-                        ui.add_space(3.0);
-                        let mut picked_leg: Option<&TlidbLegendaryGear> = None;
-                        egui::Grid::new("picker_leg_grid")
-                            .spacing([8.0, 8.0])
-                            .show(ui, |ui| {
-                                for (i, p) in leg_list.iter().enumerate() {
-                                    if paint_legendary_card(ui, ctx, icon_cache, slot, p, card_w) {
-                                        picked_leg = Some(*p);
-                                    }
-                                    if (i + 1) % cols == 0 {
-                                        ui.end_row();
-                                    }
-                                }
-                            });
-                        if let Some(p) = picked_leg {
-                            state.load_legendary(slot, p);
-                        }
-                    }
-                });
-        });
+            },
+        );
     });
 }
 
@@ -976,105 +1000,128 @@ fn show_item_editor_view(
     let panel_h = (inner_h - 54.0).max(200.0);
 
     ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+
         // ==================== LEFT COLUMN: AFFIX EDITOR ====================
-        ui.vertical(|ui| {
-            ui.set_width(left_w);
-            ui.set_max_width(left_w);
+        ui.allocate_ui_with_layout(
+            egui::vec2(left_w, panel_h),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_min_width(left_w);
+                ui.set_max_width(left_w);
+                ui.set_max_height(panel_h);
 
-            // Vorax whole-body 1-piece conflict banner
-            if let Some(other) = vorax_conflict_slot {
-                if state.kind == GearKind::Vorax {
-                    egui::Frame::none()
-                        .fill(egui::Color32::from_rgb(44, 18, 24))
-                        .stroke(egui::Stroke::new(1.2, VORAX_CRIMSON))
-                        .rounding(egui::Rounding::same(6.0))
-                        .inner_margin(egui::Margin::same(8.0))
-                        .show(ui, |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.colored_label(
-                                    EMBER_GOLD,
-                                    format!("⚠ 全身已於 [{}] 穿戴渴血裝備（上限 1 件）", other.label_zh()),
-                                );
-                                if ui
-                                    .button(format!("🔄 卸下 [{}] 並改裝於此", other.label_zh()))
-                                    .clicked()
-                                {
-                                    *action = GearModalAction::SaveItem {
-                                        item: state.build_equipment_item(slot),
-                                        remove_vorax_slot: Some(other),
-                                    };
-                                }
+                // Vorax whole-body 1-piece conflict banner
+                if let Some(other) = vorax_conflict_slot {
+                    if state.kind == GearKind::Vorax {
+                        egui::Frame::none()
+                            .fill(egui::Color32::from_rgb(44, 18, 24))
+                            .stroke(egui::Stroke::new(1.2, VORAX_CRIMSON))
+                            .rounding(egui::Rounding::same(6.0))
+                            .inner_margin(egui::Margin::same(8.0))
+                            .show(ui, |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.colored_label(
+                                        EMBER_GOLD,
+                                        format!("⚠ 全身已於 [{}] 穿戴渴血裝備（上限 1 件）", other.label_zh()),
+                                    );
+                                    if ui
+                                        .button(format!("🔄 卸下 [{}] 並改裝於此", other.label_zh()))
+                                        .clicked()
+                                    {
+                                        *action = GearModalAction::SaveItem {
+                                            item: state.build_equipment_item(slot),
+                                            remove_vorax_slot: Some(other),
+                                        };
+                                    }
+                                });
                             });
-                        });
-                    ui.add_space(6.0);
-                }
-            }
-
-            // Inline Searchable Affix Picker Overlay (when user clicks "+ 添加..." or "更換")
-            if let Some(target) = state.affix_picker {
-                show_inline_affix_picker(ui, slot, state, target, panel_h);
-                return;
-            }
-
-            egui::ScrollArea::vertical()
-                .id_salt("gear_left_editor_scroll")
-                .max_height(panel_h)
-                .show(ui, |ui| {
-                    // 1. Corroded Base Affix Section (available for Legendary, Crafted, and Vorax!)
-                    show_corroded_base_section(ui, state);
-                    ui.add_space(6.0);
-
-                    match state.kind {
-                        GearKind::Legendary => {
-                            show_legendary_affix_editor(ui, state);
-                        }
-                        GearKind::Crafted => {
-                            show_crafted_affix_editor(ui, state, false);
-                        }
-                        GearKind::Vorax => {
-                            show_crafted_affix_editor(ui, state, true);
-                            ui.add_space(6.0);
-                            show_vorax_organ_section(ui, state);
-                        }
+                        ui.add_space(6.0);
                     }
-                });
-        });
+                }
 
-        ui.add_space(8.0);
+                // Inline Searchable Affix Picker Overlay (when user clicks "+ 添加..." or "更換")
+                if let Some(target) = state.affix_picker {
+                    show_inline_affix_picker(ui, slot, state, target, panel_h);
+                    return;
+                }
+
+                egui::ScrollArea::vertical()
+                    .id_salt("gear_left_editor_scroll")
+                    .max_height(panel_h)
+                    .show(ui, |ui| {
+                        // 1. Corroded Base Affix Section (available for Legendary, Crafted, and Vorax!)
+                        show_corroded_base_section(ui, state);
+                        ui.add_space(6.0);
+
+                        // 1.2 Belt Blending Section (腰帶調香 — available for Belt slot!)
+                        if slot == GearSlot::Belt {
+                            show_belt_blending_section(ui, state);
+                            ui.add_space(6.0);
+                        }
+
+                        match state.kind {
+                            GearKind::Legendary => {
+                                show_legendary_affix_editor(ui, state);
+                            }
+                            GearKind::Crafted => {
+                                show_crafted_affix_editor(ui, state, false);
+                            }
+                            GearKind::Vorax => {
+                                show_crafted_affix_editor(ui, state, true);
+                                ui.add_space(6.0);
+                                show_vorax_organ_section(ui, state);
+                            }
+                        }
+                    });
+            },
+        );
 
         // ==================== RIGHT COLUMN: 91TOB LIVE ITEM CARD ====================
-        egui::Frame::none()
-            .fill(BG_PANEL_DARK)
-            .stroke(egui::Stroke::new(
-                1.6,
-                if state.corroded {
-                    CORRODED_RED
-                } else {
-                    match state.kind {
-                        GearKind::Vorax => VORAX_CRIMSON,
-                        GearKind::Legendary => RARITY_LEGENDARY,
-                        GearKind::Crafted => RARITY_PRECIOUS,
-                    }
-                },
-            ))
-            .rounding(egui::Rounding::same(8.0))
-            .inner_margin(egui::Margin::same(10.0))
-            .show(ui, |ui| {
-                ui.set_width(right_w - 22.0);
-                ui.set_max_width(right_w - 22.0);
-                ui.set_max_height(panel_h - 14.0);
-                show_right_live_preview_card(
-                    ui,
-                    ctx,
-                    slot,
-                    state,
-                    icon_cache,
-                    is_currently_equipped,
-                    vorax_blocked,
-                    panel_h - 14.0,
-                    action,
-                );
-            });
+        // MUST use allocate_ui_with_layout(top_down) so Frame never inherits horizontal layout!
+        ui.allocate_ui_with_layout(
+            egui::vec2(right_w, panel_h),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_min_width(right_w);
+                ui.set_max_width(right_w);
+                ui.set_max_height(panel_h);
+                egui::Frame::none()
+                    .fill(BG_PANEL_DARK)
+                    .stroke(egui::Stroke::new(
+                        1.6,
+                        if state.corroded {
+                            CORRODED_RED
+                        } else {
+                            match state.kind {
+                                GearKind::Vorax => VORAX_CRIMSON,
+                                GearKind::Legendary => RARITY_LEGENDARY,
+                                GearKind::Crafted => RARITY_PRECIOUS,
+                            }
+                        },
+                    ))
+                    .rounding(egui::Rounding::same(8.0))
+                    .inner_margin(egui::Margin::same(10.0))
+                    .show(ui, |ui| {
+                        ui.vertical(|ui| {
+                            let inner_card_w = (right_w - 22.0).max(200.0);
+                            ui.set_min_width(inner_card_w);
+                            ui.set_max_width(inner_card_w);
+                            show_right_live_preview_card(
+                                ui,
+                                ctx,
+                                slot,
+                                state,
+                                icon_cache,
+                                is_currently_equipped,
+                                vorax_blocked,
+                                (panel_h - 22.0).max(180.0),
+                                action,
+                            );
+                        });
+                    });
+            },
+        );
     });
 }
 
@@ -1125,6 +1172,51 @@ fn show_corroded_base_section(ui: &mut egui::Ui, state: &mut GearEditorState) {
                 }
                 if let Some(rm) = to_remove {
                     state.entries.remove(rm);
+                }
+            }
+        });
+}
+
+fn show_belt_blending_section(ui: &mut egui::Ui, state: &mut GearEditorState) {
+    let blend_indices: Vec<usize> = state
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.section == GearAffixSection::BeltBlending)
+        .map(|(i, _)| i)
+        .collect();
+
+    egui::Frame::none()
+        .fill(egui::Color32::from_rgb(24, 20, 34))
+        .stroke(egui::Stroke::new(1.0_f32, BLENDING_LILAC.gamma_multiply(0.6)))
+        .rounding(egui::Rounding::same(6.0))
+        .inner_margin(egui::Margin::same(8.0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.colored_label(
+                    BLENDING_LILAC,
+                    egui::RichText::new(format!("🌸 腰帶調香詞綴（{}/1）", blend_indices.len())).strong(),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if blend_indices.is_empty() && ui.small_button("+ 選擇調香詞綴").clicked() {
+                        state.affix_search.clear();
+                        state.affix_lib_filter = "全部".to_string();
+                        state.affix_picker = Some(AffixPickerTarget::BeltBlending);
+                    }
+                });
+            });
+            if blend_indices.is_empty() {
+                ui.weak("腰帶專屬「調香秘儀」詞條（收錄編年史 97 條中型天賦／核心天賦／異香天賦）。");
+            } else {
+                let mut rm = None;
+                for idx in blend_indices {
+                    if show_affix_entry_row(ui, &mut state.entries[idx], idx, false, true) {
+                        rm = Some(idx);
+                    }
+                }
+                if let Some(i) = rm {
+                    state.entries.remove(i);
                 }
             }
         });
@@ -1638,6 +1730,7 @@ fn show_inline_affix_picker(
         AffixPickerTarget::Base => "選擇基礎詞綴（編年史底材專屬池）",
         AffixPickerTarget::CorrodedBase => "選擇侵蝕基礎詞綴（編年史侵蝕基底池）",
         AffixPickerTarget::TowerSequence => "選擇高塔序列（中階序列 / 高階序列 · 編年史底材專屬池）",
+        AffixPickerTarget::BeltBlending => "選擇腰帶調香詞綴（中型天賦 / 核心天賦 / 異香天賦 · 編年史全量 97 條）",
         AffixPickerTarget::Prefix { .. } => "選擇前綴詞綴（初階 / 進階 / 至臻 · 支援關鍵字即時搜尋）",
         AffixPickerTarget::Suffix { .. } => "選擇後綴詞綴（初階 / 進階 / 至臻 · 支援關鍵字即時搜尋）",
         AffixPickerTarget::VoraxOrgan { .. } => "選擇渴血縫合傳奇核心詞綴（對應部位傳奇池）",
@@ -1680,6 +1773,11 @@ fn show_inline_affix_picker(
                 } else if target == AffixPickerTarget::TowerSequence {
                     ui.separator();
                     for lf in ["全部", "中階序列", "高階序列"] {
+                        ui.selectable_value(&mut state.affix_lib_filter, lf.to_string(), lf);
+                    }
+                } else if target == AffixPickerTarget::BeltBlending {
+                    ui.separator();
+                    for lf in ["全部", "中型天賦", "核心天賦", "異香天賦"] {
                         ui.selectable_value(&mut state.affix_lib_filter, lf.to_string(), lf);
                     }
                 }
@@ -1794,6 +1892,50 @@ fn show_inline_affix_picker(
                                     seq.tier,
                                     format!("{} {}", seq.tier, seq.chip),
                                     seq.text,
+                                    "",
+                                    false,
+                                    None,
+                                ));
+                                state.affix_picker = None;
+                            }
+                        }
+                    }
+                    AffixPickerTarget::BeltBlending => {
+                        let filtered: Vec<_> = TLIDB_BELT_BLENDING
+                            .iter()
+                            .filter(|b| {
+                                let tier_ok = state.affix_lib_filter == "全部"
+                                    || b.tier == state.affix_lib_filter;
+                                let q_ok = q.is_empty()
+                                    || b.text.to_lowercase().contains(&q)
+                                    || b.tier.to_lowercase().contains(&q)
+                                    || b.recipe.to_lowercase().contains(&q);
+                                tier_ok && q_ok
+                            })
+                            .collect();
+                        ui.weak(format!("符合條件共 {} 條腰帶調香詞綴：", filtered.len()));
+                        ui.add_space(3.0);
+                        for b in filtered {
+                            let col = match b.tier {
+                                "異香天賦" => EMBER_GOLD,
+                                "核心天賦" => BLENDING_LILAC,
+                                _ => ARCANE_CYAN,
+                            };
+                            let label = format!("[{}] {}", b.tier, b.text);
+                            let btn = egui::Button::new(egui::RichText::new(label).size(11.3).color(col))
+                                .fill(BG_PANEL_DARK)
+                                .stroke(egui::Stroke::new(0.8_f32, col.gamma_multiply(0.45)))
+                                .min_size(egui::vec2(ui.available_width() - 8.0, 26.0));
+                            if ui
+                                .add(btn)
+                                .on_hover_text(format!("調香分類：{}\n配方：{}", b.tier, b.recipe))
+                                .clicked()
+                            {
+                                state.entries.push(GearAffixEntry::from_template(
+                                    GearAffixSection::BeltBlending,
+                                    b.tier,
+                                    format!("調香 · {}", b.recipe),
+                                    b.text,
                                     "",
                                     false,
                                     None,
@@ -2019,6 +2161,15 @@ fn show_right_live_preview_card(
                             },
                             GREEN_UP,
                         )
+                    } else if entry.section == GearAffixSection::BeltBlending {
+                        (
+                            if entry.tier.is_empty() {
+                                "腰帶調香".to_string()
+                            } else {
+                                format!("調香·{}", entry.tier)
+                            },
+                            BLENDING_LILAC,
+                        )
                     } else if entry.section == GearAffixSection::VoraxOrgan {
                         ("傳奇核心".to_string(), RARITY_LEGENDARY)
                     } else if !entry.tier.is_empty() {
@@ -2061,6 +2212,7 @@ fn show_right_live_preview_card(
 
     // Sticky Footer Action Buttons
     ui.horizontal(|ui| {
+        let save_w = (ui.available_width() - if is_currently_equipped { 82.0 } else { 4.0 }).max(100.0);
         let save_btn = egui::Button::new(
             egui::RichText::new("✔ 確認裝備")
                 .color(egui::Color32::WHITE)
@@ -2068,7 +2220,7 @@ fn show_right_live_preview_card(
                 .size(13.0),
         )
         .fill(if vorax_blocked { STEEL_DARK } else { EMBER_ORANGE })
-        .min_size(egui::vec2(ui.available_width() - if is_currently_equipped { 84.0 } else { 4.0 }, 34.0));
+        .min_size(egui::vec2(save_w, 34.0));
         if ui
             .add_enabled(!vorax_blocked, save_btn)
             .on_disabled_hover_text("全身限穿戴 1 件渴血裝備，請使用左側替換按鈕")

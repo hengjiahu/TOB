@@ -177,7 +177,8 @@ fn test_ui_regression_slates_page_full_bleed_utilization_and_in_dropdown_search(
 
 #[test]
 fn test_ui_regression_equipment_modal_and_status_bar_no_overflow() {
-    use tli_assistant::models::GearSlot;
+    use tli_assistant::models::{GearAffixEntry, GearAffixSection, GearSlot};
+    use tli_assistant::tlidb_crafted::{craft_bases_for_slot, TLIDB_BELT_BLENDING};
     use tli_assistant::tlidb_gear::TLIDB_LEGENDARY_GEAR;
 
     let ctx = egui::Context::default();
@@ -187,30 +188,135 @@ fn test_ui_regression_equipment_modal_and_status_bar_no_overflow() {
     let viewports = [(1180.0_f32, 720.0_f32), (1480.0, 880.0), (1920.0, 1080.0)];
     let font_scales = [1.0_f32, 1.25, 1.40];
 
+    fn collect_text_shapes<'a>(
+        shapes: &'a [egui::epaint::ClippedShape],
+        out: &mut Vec<(String, egui::Rect)>,
+    ) {
+        for cs in shapes {
+            match &cs.shape {
+                egui::Shape::Text(ts) => {
+                    out.push((ts.galley.text().to_string(), ts.visual_bounding_rect()));
+                }
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        if let egui::Shape::Text(ts) = s {
+                            out.push((ts.galley.text().to_string(), ts.visual_bounding_rect()));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     for &(w, h) in &viewports {
         for &scale in &font_scales {
             app.set_font_scale(&ctx, scale);
 
-            // 1. Stage 1: BasePicker view on WeaponMain
+            // 1. Stage 1: BasePicker view on WeaponMain (22 weapon categories must stack VERTICALLY, not horizontally!)
             app.open_equipment_modal_for_test(GearSlot::WeaponMain);
             app.gear_editor_mut().view = tli_assistant::gear_ui::GearEditorView::BasePicker;
             let _ = run_headless_frame(&ctx, &mut app, w, h);
-            let (used, _) = run_headless_frame(&ctx, &mut app, w, h);
+            let (used, out1) = run_headless_frame(&ctx, &mut app, w, h);
             assert!(
                 used.right() <= w + 4.0 && used.bottom() <= h + 4.0,
                 "Equipment BasePicker overflow at {}x{} scale={}: used={:?}",
                 w, h, scale, used
             );
+            let mut texts1 = Vec::new();
+            collect_text_shapes(&out1.shapes, &mut texts1);
+            // Verify "雙手劍" and "爪" are stacked vertically in left column (same X within 30px, NOT pushed horizontally!)
+            if let (Some((_, r_claw)), Some((_, r_2hs))) = (
+                texts1.iter().find(|(t, _)| t == "爪"),
+                texts1.iter().find(|(t, _)| t == "雙手劍"),
+            ) {
+                assert!(
+                    (r_2hs.left() - r_claw.left()).abs() < 30.0,
+                    "Weapon category tree leaked horizontally at {}x{} scale={}: 爪={:?}, 雙手劍={:?}",
+                    w, h, scale, r_claw, r_2hs
+                );
+                assert!(
+                    r_2hs.top() > r_claw.top(),
+                    "雙手劍 should be below 爪 vertically: 爪={:?}, 雙手劍={:?}",
+                    r_claw, r_2hs
+                );
+            }
 
-            // 2. Stage 2: ItemEditor view with Legendary + Corroded affixes
-            let leg = &TLIDB_LEGENDARY_GEAR[0];
-            app.gear_editor_mut().load_legendary(GearSlot::WeaponMain, leg);
+            // 2. Stage 1: BasePicker view on Belt (must show real belts, no 鼠尾草, vertical left tree)
+            app.open_equipment_modal_for_test(GearSlot::Belt);
+            app.gear_editor_mut().view = tli_assistant::gear_ui::GearEditorView::BasePicker;
             let _ = run_headless_frame(&ctx, &mut app, w, h);
-            let (used2, _) = run_headless_frame(&ctx, &mut app, w, h);
+            let (used_belt, out_belt) = run_headless_frame(&ctx, &mut app, w, h);
+            assert!(
+                used_belt.right() <= w + 4.0 && used_belt.bottom() <= h + 4.0,
+                "Belt BasePicker overflow at {}x{} scale={}: used={:?}",
+                w, h, scale, used_belt
+            );
+            let mut texts_belt = Vec::new();
+            collect_text_shapes(&out_belt.shapes, &mut texts_belt);
+            assert!(
+                !texts_belt.iter().any(|(t, _)| t.contains("鼠尾草")),
+                "Belt BasePicker must not display blending herb 鼠尾草!"
+            );
+
+            // 3. Stage 2: ItemEditor view on Belt with Blending + Prefix + Suffix
+            // Verify Right Preview Card stacks VERTICALLY (no 1-char vertical squished columns!)
+            let belt_base = craft_bases_for_slot(GearSlot::Belt, false)[0];
+            app.gear_editor_mut().load_craft_base(GearSlot::Belt, belt_base);
+            app.gear_editor_mut().entries.push(GearAffixEntry::from_template(
+                GearAffixSection::BeltBlending,
+                TLIDB_BELT_BLENDING[0].tier,
+                "調香",
+                TLIDB_BELT_BLENDING[0].text,
+                "",
+                false,
+                None,
+            ));
+            app.gear_editor_mut().entries.push(GearAffixEntry::from_template(
+                GearAffixSection::Prefix,
+                "T0",
+                "進階詞綴",
+                "+65% 加劇效果",
+                "",
+                false,
+                None,
+            ));
+            let _ = run_headless_frame(&ctx, &mut app, w, h);
+            let (used2, out2) = run_headless_frame(&ctx, &mut app, w, h);
             assert!(
                 used2.right() <= w + 4.0 && used2.bottom() <= h + 4.0,
                 "Equipment ItemEditor overflow at {}x{} scale={}: used={:?}",
                 w, h, scale, used2
+            );
+            let mut texts2 = Vec::new();
+            collect_text_shapes(&out2.shapes, &mut texts2);
+            if let Some((_, r_save)) = texts2.iter().find(|(t, _)| t.contains("確認裝備")) {
+                assert!(
+                    r_save.height() < 50.0 && r_save.width() > 40.0,
+                    "確認裝備 button text squished vertically (horizontal layout leak!) at {}x{} scale={}: rect={:?}",
+                    w, h, scale, r_save
+                );
+            }
+            for (t, r) in &texts2 {
+                if t.contains("即時解析：") {
+                    assert!(
+                        r.height() < 80.0,
+                        "Right preview summary squished into vertical column at {}x{} scale={}: rect={:?}",
+                        w, h, scale, r
+                    );
+                }
+            }
+
+            // 4. Stage 2: Legendary WeaponMain ItemEditor
+            app.open_equipment_modal_for_test(GearSlot::WeaponMain);
+            let leg = &TLIDB_LEGENDARY_GEAR[0];
+            app.gear_editor_mut().load_legendary(GearSlot::WeaponMain, leg);
+            let _ = run_headless_frame(&ctx, &mut app, w, h);
+            let (used3, _) = run_headless_frame(&ctx, &mut app, w, h);
+            assert!(
+                used3.right() <= w + 4.0 && used3.bottom() <= h + 4.0,
+                "Legendary ItemEditor overflow at {}x{} scale={}: used={:?}",
+                w, h, scale, used3
             );
         }
     }
