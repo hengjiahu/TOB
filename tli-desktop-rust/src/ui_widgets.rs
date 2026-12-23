@@ -25,6 +25,37 @@ pub const RED_DOWN: egui::Color32 = egui::Color32::from_rgb(245, 92, 92);
 pub const TEXT_LIGHT: egui::Color32 = egui::Color32::from_rgb(232, 238, 248);
 pub const TEXT_MUTED: egui::Color32 = egui::Color32::from_rgb(138, 154, 178);
 
+const FONT_SCALE_DATA_KEY: &str = "tli_global_font_scale";
+
+/// 寫入全域字體縮放倍率至 egui::Context，供所有主頁與彈窗元件統一讀取
+pub fn set_ctx_font_scale(ctx: &egui::Context, scale: f32) {
+    let s = scale.clamp(0.85, 1.40);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(FONT_SCALE_DATA_KEY), s));
+}
+
+/// 讀取全域字體縮放倍率
+pub fn ctx_font_scale(ctx: &egui::Context) -> f32 {
+    ctx.data(|d| {
+        d.get_temp::<f32>(egui::Id::new(FONT_SCALE_DATA_KEY))
+            .unwrap_or(1.0)
+    })
+}
+
+/// 讀取當前 UI 所屬 Context 的全域字體縮放倍率
+pub fn ui_font_scale(ui: &egui::Ui) -> f32 {
+    ctx_font_scale(ui.ctx())
+}
+
+/// 依全域字體倍率計算實際字號（供 RichText::size 統一使用）
+pub fn scaled_size(ui: &egui::Ui, base: f32) -> f32 {
+    (base * ui_font_scale(ui)).clamp(8.0, 36.0)
+}
+
+/// 依全域字體倍率建立等比例字型（供 painter.text / layout_no_wrap 統一使用）
+pub fn scaled_font(ui: &egui::Ui, base: f32) -> egui::FontId {
+    egui::FontId::proportional(scaled_size(ui, base))
+}
+
 fn chamfered_polygon(rect: egui::Rect, cut: f32) -> Vec<egui::Pos2> {
     vec![
         egui::pos2(rect.left() + cut, rect.top()),
@@ -242,9 +273,10 @@ pub fn titled_bronze_panel(
 
                 // Measure bold gold-white title text
                 let title_col = lerp_color(EMBER_GOLD, TEXT_LIGHT, 0.48);
+                let title_font = scaled_font(ui, 13.5);
                 let galley = ui.painter().layout_no_wrap(
                     title.to_string(),
-                    egui::FontId::proportional(13.5),
+                    title_font.clone(),
                     title_col,
                 );
                 let half_tw = galley.size().x * 0.5;
@@ -298,7 +330,7 @@ pub fn titled_bronze_panel(
                     egui::pos2(cx + 0.8, cy + 0.8),
                     egui::Align2::CENTER_CENTER,
                     title,
-                    egui::FontId::proportional(13.5),
+                    title_font,
                     egui::Color32::from_black_alpha(150),
                 );
                 ui.painter().galley(text_pos, galley, title_col);
@@ -571,8 +603,12 @@ pub fn paint_segmented_res_bar(
     color: egui::Color32,
 ) {
     ui.horizontal(|ui| {
-        ui.colored_label(color, egui::RichText::new(icon).size(13.0));
-        ui.label(egui::RichText::new(label).size(12.5).color(TEXT_LIGHT));
+        ui.colored_label(color, egui::RichText::new(icon).size(scaled_size(ui, 13.0)));
+        ui.label(
+            egui::RichText::new(label)
+                .size(scaled_size(ui, 12.5))
+                .color(TEXT_LIGHT),
+        );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let status = if value_pct >= cap_pct {
                 format!("{:.0}% (MAX)", value_pct)
@@ -581,7 +617,7 @@ pub fn paint_segmented_res_bar(
             };
             ui.colored_label(
                 if value_pct >= cap_pct { color } else { TEXT_LIGHT },
-                egui::RichText::new(status).size(12.0).strong(),
+                egui::RichText::new(status).size(scaled_size(ui, 12.0)).strong(),
             );
         });
     });
@@ -886,7 +922,7 @@ pub fn paint_support_hex_slot(
                     hex_center,
                     egui::Align2::CENTER_CENTER,
                     &more_label,
-                    egui::FontId::proportional(11.0),
+                    scaled_font(ui, 11.0),
                     TEXT_LIGHT,
                 );
             }
@@ -895,7 +931,7 @@ pub fn paint_support_hex_slot(
                 hex_center,
                 egui::Align2::CENTER_CENTER,
                 &more_label,
-                egui::FontId::proportional(11.0),
+                scaled_font(ui, 11.0),
                 TEXT_LIGHT,
             );
         }
@@ -940,14 +976,14 @@ pub fn paint_support_hex_slot(
             egui::pos2(rect.center().x, name_y),
             egui::Align2::CENTER_CENTER,
             &g.name,
-            egui::FontId::proportional(10.5),
+            egui::FontId::proportional((10.5 * ui_font_scale(ui)).clamp(9.0, 14.0)),
             if hovered { TEXT_LIGHT } else { TEXT_LIGHT.gamma_multiply(0.92) },
         );
         ui.painter().text(
-            egui::pos2(rect.center().x, name_y + 12.0),
+            egui::pos2(rect.center().x, name_y + (12.0 * ui_font_scale(ui)).clamp(11.0, 16.0)),
             egui::Align2::CENTER_CENTER,
             &more_label,
-            egui::FontId::proportional(10.0),
+            egui::FontId::proportional((10.0 * ui_font_scale(ui)).clamp(8.5, 13.5)),
             gem_col,
         );
     } else {
@@ -970,7 +1006,7 @@ pub fn paint_support_hex_slot(
             egui::pos2(rect.center().x, hex_center.y + radius + 11.0),
             egui::Align2::CENTER_CENTER,
             empty_label,
-            egui::FontId::proportional(9.8),
+            egui::FontId::proportional((9.8 * ui_font_scale(ui)).clamp(8.5, 13.0)),
             if hovered { TEXT_LIGHT } else { empty_col },
         );
     }

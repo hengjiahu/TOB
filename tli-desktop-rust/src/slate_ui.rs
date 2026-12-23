@@ -5,9 +5,9 @@ use crate::slates::{
     TalentTier, BOARD_SIZE,
 };
 use crate::ui_widgets::{
-    ARCANE_CYAN, BG_INNER_CARD, BG_PANEL_DARK, BRONZE_BORDER, EMBER_GOLD, EMBER_ORANGE, GREEN_UP,
-    RARITY_LEGENDARY, RARITY_PRECIOUS, RARITY_RARE, RED_DOWN, STEEL_BORDER, STEEL_DARK, TEXT_LIGHT,
-    TEXT_MUTED,
+    scaled_font, ARCANE_CYAN, BG_INNER_CARD, BG_PANEL_DARK, BRONZE_BORDER, EMBER_GOLD,
+    EMBER_ORANGE, GREEN_UP, RARITY_LEGENDARY, RARITY_PRECIOUS, RARITY_RARE, RED_DOWN, STEEL_BORDER,
+    STEEL_DARK, TEXT_LIGHT, TEXT_MUTED,
 };
 use eframe::egui;
 
@@ -346,6 +346,7 @@ impl SlateEditorUiState {
                 ui.set_max_width(total_w);
 
                 // ==================== TOP HEADER BAR ====================
+                // Row 1: 標題 + 主要操作（保存/關閉），避免大字體時 5 顆按鈕同排擠壓
                 ui.horizontal(|ui| {
                     ui.colored_label(
                         EMBER_GOLD,
@@ -372,45 +373,47 @@ impl SlateEditorUiState {
                             );
                             request_close = true;
                         }
-                        if ui.button("⬇ 匯出石板").clicked() {
-                            if let Some(path) = rfd::FileDialog::new()
-                                .set_file_name("tli_slates.json")
-                                .save_file()
-                            {
-                                if let Ok(json) = serde_json::to_string_pretty(board) {
-                                    let _ = std::fs::write(&path, json);
-                                    *status_message = format!("已匯出石板配置至 {}", path.display());
-                                }
-                            }
-                        }
-                        if ui.button("⬆ 匯入石板").clicked() {
-                            if let Some(path) = rfd::FileDialog::new()
-                                .add_filter("JSON", &["json"])
-                                .pick_file()
-                            {
-                                if let Ok(content) = std::fs::read_to_string(&path) {
-                                    if let Ok(loaded) = serde_json::from_str::<SlateBoard>(&content)
-                                    {
-                                        *board = loaded;
-                                        self.selected_uid = None;
-                                        self.clear_slot_searches();
-                                        *status_message =
-                                            format!("已匯入石板配置：{}", path.display());
-                                    } else {
-                                        self.toast_message =
-                                            Some("匯入失敗：JSON 格式不符合神格石板結構".to_string());
-                                    }
-                                }
-                            }
-                        }
-                        if ui
-                            .button("❓ 擺盤技巧")
-                            .on_hover_text("點擊切換擺盤提示")
-                            .clicked()
-                        {
-                            self.show_tips_popover = !self.show_tips_popover;
-                        }
                     });
+                });
+                // Row 2: 匯入 / 匯出 / 擺盤技巧工具列（自動換行）
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("⬆ 匯入石板").clicked() {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("JSON", &["json"])
+                            .pick_file()
+                        {
+                            if let Ok(content) = std::fs::read_to_string(&path) {
+                                if let Ok(loaded) = serde_json::from_str::<SlateBoard>(&content) {
+                                    *board = loaded;
+                                    self.selected_uid = None;
+                                    self.clear_slot_searches();
+                                    *status_message =
+                                        format!("已匯入石板配置：{}", path.display());
+                                } else {
+                                    self.toast_message =
+                                        Some("匯入失敗：JSON 格式不符合神格石板結構".to_string());
+                                }
+                            }
+                        }
+                    }
+                    if ui.button("⬇ 匯出石板").clicked() {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .set_file_name("tli_slates.json")
+                            .save_file()
+                        {
+                            if let Ok(json) = serde_json::to_string_pretty(board) {
+                                let _ = std::fs::write(&path, json);
+                                *status_message = format!("已匯出石板配置至 {}", path.display());
+                            }
+                        }
+                    }
+                    if ui
+                        .button("❓ 擺盤技巧")
+                        .on_hover_text("點擊切換擺盤提示")
+                        .clicked()
+                    {
+                        self.show_tips_popover = !self.show_tips_popover;
+                    }
                 });
 
                 if self.show_tips_popover {
@@ -548,7 +551,7 @@ impl SlateEditorUiState {
                                                             ),
                                                             egui::Align2::CENTER_CENTER,
                                                             kind.short_label_zh(),
-                                                            egui::FontId::proportional(10.0),
+                                                            scaled_font(ui, 10.0),
                                                             if disabled {
                                                                 TEXT_MUTED
                                                             } else {
@@ -571,7 +574,7 @@ impl SlateEditorUiState {
                                                                 ),
                                                                 egui::Align2::RIGHT_CENTER,
                                                                 badge_text,
-                                                                egui::FontId::proportional(9.5),
+                                                                scaled_font(ui, 9.5),
                                                                 if disabled {
                                                                     RED_DOWN
                                                                 } else {
@@ -857,7 +860,7 @@ impl SlateEditorUiState {
                             pill.center(),
                             egui::Align2::CENTER_CENTER,
                             badge,
-                            egui::FontId::proportional(10.0),
+                            scaled_font(ui, 10.0),
                             egui::Color32::from_rgba_unmultiplied(
                                 245,
                                 242,
@@ -889,7 +892,7 @@ impl SlateEditorUiState {
                                     dir_pill.center(),
                                     egui::Align2::CENTER_CENTER,
                                     s.copy_dir.arrow_zh(),
-                                    egui::FontId::proportional(11.0),
+                                    scaled_font(ui, 11.0),
                                     EMBER_GOLD,
                                 );
                             }
@@ -917,7 +920,7 @@ impl SlateEditorUiState {
                                 cnt_pill.center(),
                                 egui::Align2::CENTER_CENTER,
                                 cnt_txt,
-                                egui::FontId::proportional(9.5),
+                                scaled_font(ui, 9.5),
                                 cnt_col,
                             );
                         }

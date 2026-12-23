@@ -8,9 +8,9 @@ use crate::tlidb_pacts::{
     UNDETERMINED_FATE_ICON_URL,
 };
 use crate::ui_widgets::{
-    ARCANE_BLUE, ARCANE_CYAN, BG_INNER_CARD, BG_PANEL_DARK, BRONZE_BORDER, EMBER_GOLD,
-    EMBER_ORANGE, GREEN_UP, RARITY_LEGENDARY, RARITY_PRECIOUS, RARITY_RARE, RED_DOWN, STEEL_BORDER,
-    STEEL_DARK, TEXT_LIGHT, TEXT_MUTED,
+    scaled_font, scaled_size, ui_font_scale, ARCANE_BLUE, ARCANE_CYAN, BG_INNER_CARD,
+    BG_PANEL_DARK, BRONZE_BORDER, EMBER_GOLD, EMBER_ORANGE, GREEN_UP, RARITY_LEGENDARY,
+    RARITY_PRECIOUS, RARITY_RARE, RED_DOWN, STEEL_BORDER, STEEL_DARK, TEXT_LIGHT, TEXT_MUTED,
 };
 use eframe::egui;
 
@@ -418,14 +418,14 @@ fn paint_constellation_board(
                         badge_pos,
                         egui::Align2::CENTER_CENTER,
                         format!("{}", sec.level.clamp(1, 6)),
-                        egui::FontId::proportional(10.0),
+                        scaled_font(ui, 10.0),
                         EMBER_GOLD,
                     );
                     painter.text(
                         egui::pos2(p_avatar.x, p_avatar.y + sz_avatar + 8.0),
                         egui::Align2::CENTER_CENTER,
                         pact.name,
-                        egui::FontId::proportional(10.0),
+                        scaled_font(ui, 10.0),
                         TEXT_LIGHT,
                     );
                 } else {
@@ -433,7 +433,7 @@ fn paint_constellation_board(
                         egui::pos2(p_avatar.x, p_avatar.y + sz_avatar + 8.0),
                         egui::Align2::CENTER_CENTER,
                         format!("契靈 {}", s_idx + 1),
-                        egui::FontId::proportional(9.5),
+                        scaled_font(ui, 9.5),
                         TEXT_MUTED,
                     );
                 }
@@ -718,14 +718,14 @@ fn paint_constellation_board(
                 egui::pos2(rect.left() + 14.0, rect.top() + 16.0),
                 egui::Align2::LEFT_TOP,
                 "🐾 契約天命盤",
-                egui::FontId::proportional(15.0),
+                scaled_font(ui, 15.0),
                 EMBER_GOLD,
             );
             painter.text(
                 egui::pos2(rect.left() + 14.0, rect.top() + 36.0),
                 egui::Align2::LEFT_TOP,
                 "點擊中央契靈開啟圖鑑彈窗 · 點擊節點覆蓋命運",
-                egui::FontId::proportional(10.5),
+                scaled_font(ui, 10.5),
                 TEXT_MUTED,
             );
 
@@ -746,7 +746,7 @@ fn paint_constellation_board(
                 egui::pos2(hud_rect.right() - 8.0, hud_rect.top() + 8.0),
                 egui::Align2::RIGHT_TOP,
                 "安裝限制",
-                egui::FontId::proportional(11.0),
+                scaled_font(ui, 11.0),
                 TEXT_MUTED,
             );
             let lim = &eval.limits;
@@ -768,42 +768,42 @@ fn paint_constellation_board(
                 egui::pos2(hud_rect.left() + 10.0, hud_rect.top() + 26.0),
                 egui::Align2::LEFT_TOP,
                 "小型命運",
-                egui::FontId::proportional(11.5),
+                scaled_font(ui, 11.5),
                 TEXT_MUTED,
             );
             painter.text(
                 egui::pos2(hud_rect.right() - 10.0, hud_rect.top() + 26.0),
                 egui::Align2::RIGHT_TOP,
                 format!("{}/{}", lim.used_micro, lim.max_micro),
-                egui::FontId::proportional(12.5),
+                scaled_font(ui, 12.5),
                 micro_col,
             );
             painter.text(
                 egui::pos2(hud_rect.left() + 10.0, hud_rect.top() + 45.0),
                 egui::Align2::LEFT_TOP,
                 "中型命運",
-                egui::FontId::proportional(11.5),
+                scaled_font(ui, 11.5),
                 TEXT_MUTED,
             );
             painter.text(
                 egui::pos2(hud_rect.right() - 10.0, hud_rect.top() + 45.0),
                 egui::Align2::RIGHT_TOP,
                 format!("{}/{}", lim.used_medium, lim.max_medium),
-                egui::FontId::proportional(12.5),
+                scaled_font(ui, 12.5),
                 med_col,
             );
             painter.text(
                 egui::pos2(hud_rect.left() + 10.0, hud_rect.top() + 64.0),
                 egui::Align2::LEFT_TOP,
                 "未定擴充",
-                egui::FontId::proportional(11.5),
+                scaled_font(ui, 11.5),
                 TEXT_MUTED,
             );
             painter.text(
                 egui::pos2(hud_rect.right() - 10.0, hud_rect.top() + 64.0),
                 egui::Align2::RIGHT_TOP,
                 format!("{}/{}", lim.total_expanded_slots, lim.max_expanded_slots),
-                egui::FontId::proportional(12.5),
+                scaled_font(ui, 12.5),
                 RARITY_PRECIOUS,
             );
 
@@ -819,7 +819,7 @@ fn paint_constellation_board(
                     .add_sized(
                         [96.0, 24.0],
                         egui::Button::new(
-                            egui::RichText::new("📋 總覽").color(TEXT_LIGHT).size(11.5),
+                            egui::RichText::new("📋 總覽").color(TEXT_LIGHT).size(scaled_size(ui, 11.5)),
                         )
                         .fill(if state.right_tab == PactRightTab::Overview {
                             EMBER_ORANGE
@@ -835,7 +835,7 @@ fn paint_constellation_board(
                     .add_sized(
                         [96.0, 24.0],
                         egui::Button::new(
-                            egui::RichText::new("↺ 重置命運").color(TEXT_LIGHT).size(11.5),
+                            egui::RichText::new("↺ 重置命運").color(TEXT_LIGHT).size(scaled_size(ui, 11.5)),
                         )
                         .fill(BG_INNER_CARD),
                     )
@@ -894,12 +894,13 @@ fn render_pact_picker_modal(
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
             let s_idx = state.pact_modal_sector.min(2);
+            let fs = ui_font_scale(ui);
             let inner_w = (win_w - 24.0).max(580.0);
 
             // ── Row 1: 獨立 3 欄等寬「目標扇區」分頁 Tab Bar（絕不跟按鈕混排！）──
             let tab_gap = 8.0_f32;
             let tab_w = ((inner_w - tab_gap * 2.0) / 3.0).max(160.0);
-            let tab_h = 44.0_f32;
+            let tab_h = (44.0 * fs).clamp(42.0, 62.0);
             let sector_titles = ["① 左上扇區", "② 右上扇區", "③ 正下扇區"];
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = tab_gap;
@@ -947,17 +948,17 @@ fn render_pact_picker_modal(
                         .map(|p| format!("{} · Lv.{}", p.name, board.sectors[i].level.clamp(1, 6)))
                         .unwrap_or_else(|| "（尚未裝備契靈）".to_string());
                     ui.painter().text(
-                        egui::pos2(trect.center().x, trect.top() + 13.0),
+                        egui::pos2(trect.center().x, trect.top() + tab_h * 0.30),
                         egui::Align2::CENTER_CENTER,
                         *title,
-                        egui::FontId::proportional(11.5),
+                        scaled_font(ui, 11.5),
                         if is_active { EMBER_GOLD } else { TEXT_MUTED },
                     );
                     ui.painter().text(
-                        egui::pos2(trect.center().x, trect.top() + 30.0),
+                        egui::pos2(trect.center().x, trect.top() + tab_h * 0.70),
                         egui::Align2::CENTER_CENTER,
                         sub_text,
-                        egui::FontId::proportional(12.0),
+                        scaled_font(ui, 12.0),
                         if is_active { TEXT_LIGHT } else { TEXT_MUTED },
                     );
 
@@ -980,7 +981,7 @@ fn render_pact_picker_modal(
                 .show(ui, |ui| {
                     ui.set_width((inner_w - 20.0).max(540.0));
                     ui.horizontal(|ui| {
-                        // Left side: Level selector + equipped summary
+                        // Left side: Level selector
                         ui.colored_label(ARCANE_CYAN, egui::RichText::new("等級:").strong());
                         for lv in 1u8..=6 {
                             if ui
@@ -994,24 +995,14 @@ fn render_pact_picker_modal(
                                 changed = true;
                             }
                         }
-                        ui.separator();
-                        let info_text = if let Some(p) = board.sectors[s_idx].pact_def() {
-                            format!("{} ({}·{})", p.name, p.rarity, p.category)
-                        } else {
-                            "未裝備契靈".to_string()
-                        };
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(info_text).color(EMBER_GOLD).strong(),
-                            )
-                            .truncate(),
-                        );
 
-                        // Right side: fixed-width non-wrapping action buttons
+                        // Right side: scaled non-wrapping action buttons (絕不與長摘要搶空間)
+                        let btn_w = (96.0 * fs).ceil();
+                        let btn_h = (24.0 * fs).ceil();
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui
                                 .add_sized(
-                                    [92.0, 24.0],
+                                    [btn_w, btn_h],
                                     egui::Button::new(
                                         egui::RichText::new("✔ 完成關閉").color(TEXT_LIGHT),
                                     )
@@ -1024,7 +1015,7 @@ fn render_pact_picker_modal(
                             if board.sectors[s_idx].pact_slug.is_some()
                                 && ui
                                     .add_sized(
-                                        [92.0, 24.0],
+                                        [btn_w, btn_h],
                                         egui::Button::new(
                                             egui::RichText::new("✖ 卸下契靈").color(RED_DOWN),
                                         ),
@@ -1036,6 +1027,16 @@ fn render_pact_picker_modal(
                             }
                         });
                     });
+                    // Sub-line: current equipped summary (獨立一行避免大字體時擠壓按鈕)
+                    let info_text = if let Some(p) = board.sectors[s_idx].pact_def() {
+                        format!("當前裝備：{}（{} · {}）", p.name, p.rarity, p.category)
+                    } else {
+                        "當前裝備：尚未裝備契靈".to_string()
+                    };
+                    ui.colored_label(
+                        EMBER_GOLD,
+                        egui::RichText::new(info_text).size(scaled_size(ui, 12.0)).strong(),
+                    );
                 });
 
             ui.add_space(6.0);
@@ -1124,7 +1125,7 @@ fn render_pact_picker_modal(
             let grid_h = (ui.available_height() - 4.0).max(200.0);
             let cols = ((win_w - 40.0) / 172.0).floor().clamp(3.0, 5.0) as usize;
             let card_w = ((win_w - 48.0 - (cols as f32 - 1.0) * 8.0) / cols as f32).max(148.0);
-            let card_h = 132.0_f32;
+            let card_h = (132.0 * fs).clamp(128.0, 178.0);
             let cur_slug = board.sectors[s_idx].pact_slug.clone();
 
             egui::ScrollArea::vertical()
@@ -1193,7 +1194,7 @@ fn render_pact_picker_modal(
                                         img_center,
                                         egui::Align2::CENTER_CENTER,
                                         p.name.chars().take(2).collect::<String>(),
-                                        egui::FontId::proportional(12.0),
+                                        scaled_font(ui, 12.0),
                                         TEXT_LIGHT,
                                     );
                                 }
@@ -1209,7 +1210,7 @@ fn render_pact_picker_modal(
                                         egui::pos2(rect.right() - 6.0, rect.top() + 6.0),
                                         egui::Align2::RIGHT_TOP,
                                         "✔ 已裝備",
-                                        egui::FontId::proportional(10.0),
+                                        scaled_font(ui, 10.0),
                                         EMBER_GOLD,
                                     );
                                 }
@@ -1218,31 +1219,41 @@ fn render_pact_picker_modal(
                                     egui::pos2(rect.left() + 6.0, rect.top() + 6.0),
                                     egui::Align2::LEFT_TOP,
                                     p.category,
-                                    egui::FontId::proportional(10.0),
+                                    scaled_font(ui, 10.0),
                                     rarity_col,
                                 );
 
-                                // Name & Overview
-                                ui.painter().text(
-                                    egui::pos2(rect.center().x, rect.top() + 76.0),
+                                // Name & Overview (裁切於卡片範圍內並依字體倍率動態決定字數上限，絕不溢出邊框)
+                                let card_painter = ui.painter().with_clip_rect(rect.shrink(4.0));
+                                card_painter.text(
+                                    egui::pos2(rect.center().x, rect.top() + 72.0 + (fs - 1.0) * 14.0),
                                     egui::Align2::CENTER_CENTER,
                                     p.name,
-                                    egui::FontId::proportional(12.5),
+                                    scaled_font(ui, 12.5),
                                     if is_equipped { EMBER_GOLD } else { TEXT_LIGHT },
                                 );
-                                let short_ov: String = p.overview.chars().take(15).collect();
-                                ui.painter().text(
-                                    egui::pos2(rect.center().x, rect.top() + 97.0),
+                                let ov_font_px = scaled_size(ui, 10.0);
+                                let max_ov_chars = ((card_w - 16.0) / ov_font_px).floor().clamp(6.0, 15.0) as usize;
+                                let ov_count = p.overview.chars().count();
+                                let short_ov: String = if ov_count > max_ov_chars {
+                                    let mut s: String = p.overview.chars().take(max_ov_chars.saturating_sub(1)).collect();
+                                    s.push('…');
+                                    s
+                                } else {
+                                    p.overview.to_string()
+                                };
+                                card_painter.text(
+                                    egui::pos2(rect.center().x, rect.top() + 94.0 + (fs - 1.0) * 28.0),
                                     egui::Align2::CENTER_CENTER,
                                     short_ov,
-                                    egui::FontId::proportional(10.0),
+                                    scaled_font(ui, 10.0),
                                     TEXT_MUTED,
                                 );
-                                ui.painter().text(
-                                    egui::pos2(rect.center().x, rect.bottom() - 13.0),
+                                card_painter.text(
+                                    egui::pos2(rect.center().x, rect.bottom() - (13.0 * fs).clamp(12.0, 18.0)),
                                     egui::Align2::CENTER_CENTER,
                                     format!("核心：{}", p.core_name),
-                                    egui::FontId::proportional(10.0),
+                                    scaled_font(ui, 10.0),
                                     RARITY_RARE,
                                 );
 

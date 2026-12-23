@@ -12,9 +12,9 @@ use crate::tlidb_crafted::{
 use crate::tlidb_gear::{legendaries_for_slot, TlidbLegendaryGear, TLIDB_LEGENDARY_GEAR};
 use crate::tlidb_legendary_randoms::{legendary_random_pool, LegendaryRandomPool};
 use crate::ui_widgets::{
-    paint_image_contain, ARCANE_BLUE, ARCANE_CYAN, BG_INNER_CARD, BG_PANEL_DARK, BRONZE_DARK,
-    EMBER_GOLD, EMBER_ORANGE, GREEN_UP, RARITY_LEGENDARY, RARITY_PRECIOUS, RARITY_RARE,
-    STEEL_BORDER, STEEL_DARK, TEXT_LIGHT, TEXT_MUTED,
+    paint_image_contain, scaled_size, ui_font_scale, ARCANE_BLUE, ARCANE_CYAN, BG_INNER_CARD,
+    BG_PANEL_DARK, BRONZE_DARK, EMBER_GOLD, EMBER_ORANGE, GREEN_UP, RARITY_LEGENDARY,
+    RARITY_PRECIOUS, RARITY_RARE, STEEL_BORDER, STEEL_DARK, TEXT_LIGHT, TEXT_MUTED,
 };
 use eframe::egui;
 
@@ -463,14 +463,35 @@ fn show_base_picker_view(
     inner_h: f32,
     action: &mut GearModalAction,
 ) {
-    // Top bar: kind tabs + search + OCR + Unequip/Close
-    ui.horizontal_wrapped(|ui| {
+    // Top bar Row 1: kind tabs + Unequip/Close (拆為兩列避免大字體時右側按鈕被擠成一條)
+    ui.horizontal(|ui| {
         ui.selectable_value(&mut state.picker_kind, PickerKindFilter::All, "全部裝備");
         ui.selectable_value(&mut state.picker_kind, PickerKindFilter::Legendary, "📦 傳奇裝備");
         ui.selectable_value(&mut state.picker_kind, PickerKindFilter::Crafted, "🛠 自製底材");
         if !slot.is_weapon() {
             ui.selectable_value(&mut state.picker_kind, PickerKindFilter::Vorax, "◆ 渴血肢體");
         }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button("✖ 關閉").clicked() {
+                *action = GearModalAction::Close;
+            }
+            if is_currently_equipped && ui.button("🗑 卸下").clicked() {
+                *action = GearModalAction::Unequip;
+            }
+        });
+    });
+    // Top bar Row 2: search + OCR shortcut
+    ui.horizontal_wrapped(|ui| {
+        ui.label("🔍 搜尋:");
+        ui.add(
+            egui::TextEdit::singleline(&mut state.picker_search)
+                .hint_text("搜尋裝備名稱、底材或詞綴...")
+                .desired_width((240.0 * ui_font_scale(ui)).clamp(200.0, 320.0)),
+        );
+        if !state.picker_search.is_empty() && ui.small_button("清除").clicked() {
+            state.picker_search.clear();
+        }
+        ui.separator();
         let ocr_ready = ai_connected && ai_supports_vision;
         let ocr_tab_lbl = if ocr_ready {
             "📷 截圖 OCR / 文字"
@@ -489,24 +510,6 @@ fn show_base_picker_view(
             };
             resp.on_hover_text(tip);
         }
-        ui.separator();
-        ui.label("🔍");
-        ui.add(
-            egui::TextEdit::singleline(&mut state.picker_search)
-                .hint_text("搜尋裝備名稱、底材或詞綴...")
-                .desired_width(210.0),
-        );
-        if !state.picker_search.is_empty() && ui.small_button("清除").clicked() {
-            state.picker_search.clear();
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("✖ 關閉").clicked() {
-                *action = GearModalAction::Close;
-            }
-            if is_currently_equipped && ui.button("🗑 卸下").clicked() {
-                *action = GearModalAction::Unequip;
-            }
-        });
     });
     ui.separator();
 
@@ -576,7 +579,7 @@ fn show_base_picker_view(
 
     let left_w = 136.0_f32;
     let right_w = (inner_w - left_w - 14.0).max(300.0);
-    let split_h = (inner_h - 56.0).max(200.0);
+    let split_h = ui.available_height().min(inner_h - 56.0).max(200.0);
 
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
@@ -608,11 +611,11 @@ fn show_base_picker_view(
                                             egui::RichText::new(format!("▸ {}", cat))
                                                 .strong()
                                                 .color(if selected { EMBER_GOLD } else { ARCANE_CYAN })
-                                                .size(11.5)
+                                                .size(scaled_size(ui, 11.5))
                                         } else {
                                             egui::RichText::new(*cat)
                                                 .color(if selected { EMBER_GOLD } else { TEXT_LIGHT })
-                                                .size(11.5)
+                                                .size(scaled_size(ui, 11.5))
                                         };
                                         if ui.selectable_label(selected, lbl).clicked() {
                                             state.picker_sub_filter = (*cat).to_string();
@@ -732,7 +735,7 @@ fn show_base_picker_view(
                                 VORAX_CRIMSON,
                                 egui::RichText::new("◆ 渴血裝備底材（全身限 1 件 · 支援縫合詞綴與傳奇核心）")
                                     .strong()
-                                    .size(12.0),
+                                    .size(scaled_size(ui, 12.0)),
                             );
                             ui.add_space(3.0);
                             let mut picked_vorax: Option<&TlidbCraftBase> = None;
@@ -764,7 +767,7 @@ fn show_base_picker_view(
                                     craft_list.len()
                                 ))
                                 .strong()
-                                .size(12.0),
+                                .size(scaled_size(ui, 12.0)),
                             );
                             ui.add_space(3.0);
                             let mut picked_craft: Option<&TlidbCraftBase> = None;
@@ -796,7 +799,7 @@ fn show_base_picker_view(
                                     leg_list.len()
                                 ))
                                 .strong()
-                                .size(12.0),
+                                .size(scaled_size(ui, 12.0)),
                             );
                             ui.add_space(3.0);
                             let mut picked_leg: Option<&TlidbLegendaryGear> = None;
@@ -977,10 +980,13 @@ fn show_item_editor_view(
     let vorax_blocked = state.kind == GearKind::Vorax && vorax_conflict_slot.is_some();
 
     // Top Navigation Strip (< 返回裝備列表 | 基底資訊 | 已侵蝕開關)
-    ui.horizontal_wrapped(|ui| {
+    // Top bar Row 1: 返回 + 裝備類型 + 右側操作按鈕（拆兩列避免按鈕被擠壓）
+    let mut go_back = false;
+    ui.horizontal(|ui| {
         if ui.button("⬅ 返回裝備列表").clicked() {
             state.affix_picker = None;
             state.view = GearEditorView::BasePicker;
+            go_back = true;
             return;
         }
         ui.separator();
@@ -1002,18 +1008,34 @@ fn show_item_editor_view(
             ))
             .strong(),
         );
-        if state.is_two_handed {
-            ui.colored_label(EMBER_ORANGE, "⚠ 雙手武器（將鎖定副手）");
-        }
-        ui.separator();
-        // Master Corrosion Toggle
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button("✖ 關閉").clicked() {
+                *action = GearModalAction::Close;
+            }
+            if ui.button("📷 OCR/文字").clicked() {
+                state.ocr_text = state
+                    .entries
+                    .iter()
+                    .map(|e| e.rendered_text())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                state.ocr_preview = parse_affix_block(&state.ocr_text, 0.95, 0.85);
+                state.view = GearEditorView::OcrText;
+            }
+        });
+    });
+    if go_back {
+        return;
+    }
+    // Top bar Row 2: 侵蝕開關與雙手提示
+    ui.horizontal_wrapped(|ui| {
         let corr_btn = egui::Button::new(
             egui::RichText::new(if state.corroded {
                 "🔥 已侵蝕 (Corroded)"
             } else {
                 "○ 未侵蝕"
             })
-            .size(11.5)
+            .size(scaled_size(ui, 11.5))
             .color(if state.corroded {
                 egui::Color32::WHITE
             } else {
@@ -1032,29 +1054,17 @@ fn show_item_editor_view(
         if ui.add(corr_btn).clicked() {
             state.corroded = !state.corroded;
         }
-
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("✖ 關閉").clicked() {
-                *action = GearModalAction::Close;
-            }
-            if ui.button("📷 OCR/文字").clicked() {
-                state.ocr_text = state
-                    .entries
-                    .iter()
-                    .map(|e| e.rendered_text())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                state.ocr_preview = parse_affix_block(&state.ocr_text, 0.95, 0.85);
-                state.view = GearEditorView::OcrText;
-            }
-        });
+        if state.is_two_handed {
+            ui.separator();
+            ui.colored_label(EMBER_ORANGE, "⚠ 雙手武器（將鎖定副手）");
+        }
     });
     ui.separator();
 
     // Two-Column 91TOB Layout: Left (~61%) Affix Editor | Right (~37%) Live Preview Card
     let right_w = (inner_w * 0.37).clamp(260.0, 340.0);
     let left_w = (inner_w - right_w - 14.0).max(280.0);
-    let panel_h = (inner_h - 54.0).max(200.0);
+    let panel_h = ui.available_height().min(inner_h - 54.0).max(200.0);
 
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
@@ -1295,38 +1305,36 @@ fn show_legendary_affix_editor(ui: &mut egui::Ui, state: &mut GearEditorState) {
         .inner_margin(egui::Margin::same(8.0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            ui.colored_label(
+                RARITY_LEGENDARY,
+                egui::RichText::new(format!("📦 傳奇詞條微調與侵蝕升階（{} 條）", leg_indices.len()))
+                    .strong(),
+            );
             ui.horizontal_wrapped(|ui| {
-                ui.colored_label(
-                    RARITY_LEGENDARY,
-                    egui::RichText::new(format!("📦 傳奇詞條微調與侵蝕升階（{} 條）", leg_indices.len()))
-                        .strong(),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("✨ 全部滿 Roll").clicked() {
-                        for &idx in &leg_indices {
+                if ui.small_button("✨ 全部滿 Roll").clicked() {
+                    for &idx in &leg_indices {
+                        state.entries[idx].sync_values_to_active_template();
+                    }
+                }
+                if ui.small_button("🔥 全部侵蝕強化").clicked() {
+                    let mut any = false;
+                    for &idx in &leg_indices {
+                        if state.entries[idx].can_corrode_upgrade() {
+                            state.entries[idx].is_corroded = true;
                             state.entries[idx].sync_values_to_active_template();
+                            any = true;
                         }
                     }
-                    if ui.small_button("🔥 全部侵蝕強化").clicked() {
-                        let mut any = false;
-                        for &idx in &leg_indices {
-                            if state.entries[idx].can_corrode_upgrade() {
-                                state.entries[idx].is_corroded = true;
-                                state.entries[idx].sync_values_to_active_template();
-                                any = true;
-                            }
-                        }
-                        if any {
-                            state.corroded = true;
-                        }
+                    if any {
+                        state.corroded = true;
                     }
-                    if ui.small_button("↺ 還原未侵蝕").clicked() {
-                        for &idx in &leg_indices {
-                            state.entries[idx].is_corroded = false;
-                            state.entries[idx].sync_values_to_active_template();
-                        }
+                }
+                if ui.small_button("↺ 還原未侵蝕").clicked() {
+                    for &idx in &leg_indices {
+                        state.entries[idx].is_corroded = false;
+                        state.entries[idx].sync_values_to_active_template();
                     }
-                });
+                }
             });
             ui.weak("可逐條拖曳滑桿微調數值，或開啟單條「侵蝕強化」切換為編年史已侵蝕紅字版本。");
             ui.add_space(4.0);
@@ -1397,7 +1405,7 @@ fn show_legendary_random_entry_row(
                     EMBER_GOLD,
                     egui::RichText::new(format!("🎲 {}", pool.placeholder))
                         .strong()
-                        .size(10.5),
+                        .size(scaled_size(ui, 10.5)),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if pool.options.len() > 10 {
@@ -1417,7 +1425,7 @@ fn show_legendary_random_entry_row(
                             } else {
                                 "未侵蝕"
                             })
-                            .size(10.5)
+                            .size(scaled_size(ui, 10.5))
                             .color(if entry.is_corroded {
                                 egui::Color32::WHITE
                             } else {
@@ -1658,7 +1666,7 @@ fn show_prefix_or_suffix_section(
                                 } else {
                                     ARCANE_BLUE
                                 };
-                                ui.colored_label(lcol, egui::RichText::new(format!("[{}]", entry.lib)).size(10.5));
+                                ui.colored_label(lcol, egui::RichText::new(format!("[{}]", entry.lib)).size(scaled_size(ui, 10.5)));
                             }
 
                             // Tier ComboBox (T0+ / T0 / T1 / T2 / T3) if linked to a TLIDB family
@@ -1703,7 +1711,7 @@ fn show_prefix_or_suffix_section(
                                         } else {
                                             "未侵蝕"
                                         })
-                                        .size(10.5)
+                                        .size(scaled_size(ui, 10.5))
                                         .color(if entry.is_corroded {
                                             egui::Color32::WHITE
                                         } else {
@@ -1836,7 +1844,7 @@ fn show_affix_entry_row(
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 if is_red {
-                    ui.colored_label(CORRODED_RED, egui::RichText::new("[已侵蝕]").strong().size(10.5));
+                    ui.colored_label(CORRODED_RED, egui::RichText::new("[已侵蝕]").strong().size(scaled_size(ui, 10.5)));
                 }
                 ui.colored_label(
                     if is_red { CORRODED_RED } else { TEXT_LIGHT },
@@ -1853,7 +1861,7 @@ fn show_affix_entry_row(
                             } else {
                                 "未侵蝕"
                             })
-                            .size(10.5)
+                            .size(scaled_size(ui, 10.5))
                             .color(if entry.is_corroded {
                                 egui::Color32::WHITE
                             } else {
@@ -1898,7 +1906,7 @@ fn show_entry_value_sliders(ui: &mut egui::Ui, entry: &mut GearAffixEntry) {
                 } else {
                     "數值:".to_string()
                 })
-                .size(10.5)
+                .size(scaled_size(ui, 10.5))
                 .color(TEXT_MUTED),
             );
             let slider = egui::Slider::new(&mut entry.values[ri], lo..=hi)
@@ -1993,7 +2001,7 @@ fn show_inline_affix_picker(
                             ui.weak("此底材無符合關鍵字的基礎詞綴。");
                         }
                         for txt in filtered {
-                            let btn = egui::Button::new(egui::RichText::new(txt).size(11.5).color(TEXT_LIGHT))
+                            let btn = egui::Button::new(egui::RichText::new(txt).size(scaled_size(ui, 11.5)).color(TEXT_LIGHT))
                                 .fill(BG_PANEL_DARK)
                                 .min_size(egui::vec2(ui.available_width() - 8.0, 26.0));
                             if ui.add(btn).clicked() {
@@ -2032,7 +2040,7 @@ fn show_inline_affix_picker(
                         for txt in filtered {
                             let btn = egui::Button::new(
                                 egui::RichText::new(format!("🔥 {}", txt))
-                                    .size(11.5)
+                                    .size(scaled_size(ui, 11.5))
                                     .color(CORRODED_RED),
                             )
                             .fill(egui::Color32::from_rgb(32, 16, 22))
@@ -2073,7 +2081,7 @@ fn show_inline_affix_picker(
                             let is_high = seq.tier == "高階序列";
                             let col = if is_high { EMBER_GOLD } else { GREEN_UP };
                             let label = format!("[{} {}] {}", seq.tier, seq.chip, seq.text);
-                            let btn = egui::Button::new(egui::RichText::new(label).size(11.3).color(col))
+                            let btn = egui::Button::new(egui::RichText::new(label).size(scaled_size(ui, 11.3)).color(col))
                                 .fill(BG_PANEL_DARK)
                                 .stroke(egui::Stroke::new(0.8_f32, col.gamma_multiply(0.45)))
                                 .min_size(egui::vec2(ui.available_width() - 8.0, 26.0));
@@ -2113,7 +2121,7 @@ fn show_inline_affix_picker(
                                 _ => ARCANE_CYAN,
                             };
                             let label = format!("[{}] {}", b.tier, b.text);
-                            let btn = egui::Button::new(egui::RichText::new(label).size(11.3).color(col))
+                            let btn = egui::Button::new(egui::RichText::new(label).size(scaled_size(ui, 11.3)).color(col))
                                 .fill(BG_PANEL_DARK)
                                 .stroke(egui::Stroke::new(0.8_f32, col.gamma_multiply(0.45)))
                                 .min_size(egui::vec2(ui.available_width() - 8.0, 26.0));
@@ -2165,7 +2173,7 @@ fn show_inline_affix_picker(
                                     opt.normal.to_string()
                                 };
                                 let btn = egui::Button::new(
-                                    egui::RichText::new(opt.normal).size(11.3).color(RARITY_LEGENDARY),
+                                    egui::RichText::new(opt.normal).size(scaled_size(ui, 11.3)).color(RARITY_LEGENDARY),
                                 )
                                 .fill(BG_PANEL_DARK)
                                 .stroke(egui::Stroke::new(0.8_f32, RARITY_LEGENDARY.gamma_multiply(0.45)))
@@ -2206,7 +2214,7 @@ fn show_inline_affix_picker(
                             let best = fam.best_text();
                             let tag = if fam.has_t0_plus() { " · 可侵蝕T0+" } else { "" };
                             let label = format!("[{}{}] {}", fam.lib, tag, best);
-                            let btn = egui::Button::new(egui::RichText::new(label).size(11.2).color(TEXT_LIGHT))
+                            let btn = egui::Button::new(egui::RichText::new(label).size(scaled_size(ui, 11.2)).color(TEXT_LIGHT))
                                 .fill(BG_PANEL_DARK)
                                 .min_size(egui::vec2(ui.available_width() - 8.0, 26.0));
                             if ui.add(btn).clicked() {
@@ -2262,7 +2270,7 @@ fn show_inline_affix_picker(
                                 let corr = corr_lines.get(li).copied().unwrap_or("");
                                 let label = format!("[{}] {}", leg.name, line);
                                 let btn = egui::Button::new(
-                                    egui::RichText::new(label).size(11.2).color(RARITY_LEGENDARY),
+                                    egui::RichText::new(label).size(scaled_size(ui, 11.2)).color(RARITY_LEGENDARY),
                                 )
                                 .fill(BG_PANEL_DARK)
                                 .min_size(egui::vec2(ui.available_width() - 8.0, 26.0));
@@ -2351,12 +2359,12 @@ fn show_right_live_preview_card(
                         },
                         state.req_level
                     ))
-                    .size(11.0),
+                    .size(scaled_size(ui, 11.0)),
                 );
                 if state.corroded {
                     ui.colored_label(
                         CORRODED_RED,
-                        egui::RichText::new("[已侵蝕]").strong().size(11.0),
+                        egui::RichText::new("[已侵蝕]").strong().size(scaled_size(ui, 11.0)),
                     );
                 }
             });
@@ -2424,10 +2432,10 @@ fn show_right_live_preview_card(
                     };
 
                     ui.horizontal_wrapped(|ui| {
-                        ui.colored_label(bcol, egui::RichText::new(format!("[{}]", badge)).strong().size(10.5));
+                        ui.colored_label(bcol, egui::RichText::new(format!("[{}]", badge)).strong().size(scaled_size(ui, 10.5)));
                         ui.colored_label(
                             if is_red { CORRODED_RED } else { TEXT_LIGHT },
-                            egui::RichText::new(entry.rendered_text()).size(11.2),
+                            egui::RichText::new(entry.rendered_text()).size(scaled_size(ui, 11.2)),
                         );
                     });
                 }
@@ -2456,7 +2464,7 @@ fn show_right_live_preview_card(
             egui::RichText::new("✔ 確認裝備")
                 .color(egui::Color32::WHITE)
                 .strong()
-                .size(13.0),
+                .size(scaled_size(ui, 13.0)),
         )
         .fill(if vorax_blocked { STEEL_DARK } else { EMBER_ORANGE })
         .min_size(egui::vec2(save_w, 34.0));
@@ -2500,10 +2508,29 @@ fn show_ocr_view(
         "目前選用的 AI 模型僅支援純文字，請至「⚙ 設定」切換支援圖片的模型（如 Gemini / GPT / Claude / Ollama VL）。"
     };
 
-    ui.horizontal_wrapped(|ui| {
+    // Row 1: 返回 + 裝上/卸下（避免 OCR 按鈕過長擠壓右側裝上按鈕）
+    ui.horizontal(|ui| {
         if ui.button("⬅ 返回裝備列表").clicked() {
             state.view = GearEditorView::BasePicker;
         }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let save_btn = egui::Button::new(
+                egui::RichText::new("✔ 裝上此槽位").color(egui::Color32::WHITE).strong(),
+            )
+            .fill(EMBER_ORANGE);
+            if ui.add(save_btn).clicked() {
+                *action = GearModalAction::SaveItem {
+                    item: state.build_equipment_item(slot),
+                    remove_vorax_slot: None,
+                };
+            }
+            if is_currently_equipped && ui.button("🗑 卸下").clicked() {
+                *action = GearModalAction::Unequip;
+            }
+        });
+    });
+    // Row 2: OCR 擷取按鈕（自動換行）
+    ui.horizontal_wrapped(|ui| {
         let clip_btn = egui::Button::new(if ocr_ready {
             "📋 剪貼簿截圖 OCR (Win+Shift+S)"
         } else {
@@ -2528,21 +2555,6 @@ fn show_ocr_view(
         {
             *action = GearModalAction::RequestScreenOcr;
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let save_btn = egui::Button::new(
-                egui::RichText::new("✔ 裝上此槽位").color(egui::Color32::WHITE).strong(),
-            )
-            .fill(EMBER_ORANGE);
-            if ui.add(save_btn).clicked() {
-                *action = GearModalAction::SaveItem {
-                    item: state.build_equipment_item(slot),
-                    remove_vorax_slot: None,
-                };
-            }
-            if is_currently_equipped && ui.button("🗑 卸下").clicked() {
-                *action = GearModalAction::Unequip;
-            }
-        });
     });
 
     if !ocr_ready {

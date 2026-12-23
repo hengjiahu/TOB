@@ -33,9 +33,10 @@ use crate::ui_widgets::{
     beveled_panel, memory_quality_colors, paint_91tob_memory_slot, paint_91tob_trait_icon,
     paint_beveled_frame, paint_constellation_web, paint_gradient_bar, paint_image_contain,
     paint_image_cover, paint_skill_hex_slot, paint_support_hex_slot, revival_tier_color,
-    titled_bronze_panel, ARCANE_BLUE, ARCANE_CYAN, BG_CANVAS, BG_INNER_CARD, BG_PANEL_DARK,
-    BG_RAIL, BRONZE_BORDER, BRONZE_DARK, EMBER_GOLD, EMBER_ORANGE, GREEN_UP, RARITY_LEGENDARY,
-    RARITY_PRECIOUS, RARITY_RARE, RED_DOWN, STEEL_BORDER, STEEL_DARK, TEXT_LIGHT, TEXT_MUTED,
+    scaled_font, scaled_size, set_ctx_font_scale, titled_bronze_panel, ui_font_scale, ARCANE_BLUE,
+    ARCANE_CYAN, BG_CANVAS, BG_INNER_CARD, BG_PANEL_DARK, BG_RAIL, BRONZE_BORDER, BRONZE_DARK,
+    EMBER_GOLD, EMBER_ORANGE, GREEN_UP, RARITY_LEGENDARY, RARITY_PRECIOUS, RARITY_RARE, RED_DOWN,
+    STEEL_BORDER, STEEL_DARK, TEXT_LIGHT, TEXT_MUTED,
 };
 use eframe::egui;
 
@@ -192,6 +193,8 @@ pub struct TliDesktopApp {
     // Modal search & filter state
     hero_search: String,
     memory_revival_search: String,
+    memory_fixed_search: String,
+    memory_random_search: String,
     skill_search: String,
     skill_tag_filter: String,
     support_search: String,
@@ -329,6 +332,8 @@ impl TliDesktopApp {
             ocr_rx,
             hero_search: String::new(),
             memory_revival_search: String::new(),
+            memory_fixed_search: String::new(),
+            memory_random_search: String::new(),
             skill_search: String::new(),
             skill_tag_filter: "全部".to_string(),
             support_search: String::new(),
@@ -527,7 +532,67 @@ impl TliDesktopApp {
                         self.gear_editor.corroded = true;
                     }
                 }
+                8 => {
+                    vv.current_filename = "09_skill_picker_140.png".to_string();
+                    self.set_font_scale(ctx, 1.40);
+                    self.nav_page = NavPage::Armory;
+                    self.pact_ui.pact_modal_open = false;
+                    self.active_modal = ActiveModal::SkillPicker(SkillSlotRef::Active(0));
+                }
+                9 => {
+                    vv.current_filename = "10_support_picker_140.png".to_string();
+                    self.set_font_scale(ctx, 1.40);
+                    self.nav_page = NavPage::Armory;
+                    self.active_modal = ActiveModal::SupportPicker {
+                        skill: SkillSlotRef::Active(0),
+                        support_idx: 0,
+                    };
+                }
+                10 => {
+                    vv.current_filename = "11_gear_editor_140.png".to_string();
+                    self.set_font_scale(ctx, 1.40);
+                    self.nav_page = NavPage::Armory;
+                    self.active_modal = ActiveModal::Equipment(GearSlot::Belt);
+                    if let Some(base) = crate::tlidb_crafted::craft_bases_for_slot(GearSlot::Belt, false).first() {
+                        self.gear_editor.load_craft_base(GearSlot::Belt, base);
+                    }
+                    self.gear_editor.entries.push(crate::models::GearAffixEntry::from_template(
+                        crate::models::GearAffixSection::Prefix,
+                        "T0",
+                        "進階詞綴",
+                        "+(60–70)% 最大生命",
+                        "",
+                        false,
+                        None,
+                    ));
+                }
+                11 => {
+                    vv.current_filename = "12_pact_modal_140.png".to_string();
+                    self.set_font_scale(ctx, 1.40);
+                    self.active_modal = ActiveModal::None;
+                    self.nav_page = NavPage::PactAndFate;
+                    self.pact_ui.pact_modal_open = true;
+                }
+                12 => {
+                    vv.current_filename = "13_memory_editor.png".to_string();
+                    self.set_font_scale(ctx, 1.0);
+                    self.pact_ui.pact_modal_open = false;
+                    self.nav_page = NavPage::Armory;
+                    self.memory_revival_search.clear();
+                    self.memory_fixed_search.clear();
+                    self.memory_random_search.clear();
+                    if let Some(m) = self.sandbox_bd.hero.memories.get_mut(0) {
+                        // 預填真實編年史固有詞（T1 +2 英雄特性等級、T1 +(38–42)% 暴擊傷害）
+                        // 與真實隨機詞（T0 +(58–68)% 攻擊傷害、T0 連攜起手/終結技）供視覺驗收
+                        m.fixed_affixes = [(1, 2.0), (10, 42.0)];
+                        m.random_affixes = [(81, 68.0), (137, 12.0)];
+                    }
+                    self.active_modal = ActiveModal::MemoryEditor(0);
+                }
                 _ => {
+                    self.set_font_scale(ctx, 1.0);
+                    self.pact_ui.pact_modal_open = false;
+                    self.active_modal = ActiveModal::None;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     return;
                 }
@@ -994,7 +1059,7 @@ impl TliDesktopApp {
                                     ui.colored_label(
                                         EMBER_GOLD,
                                         egui::RichText::new(&self.sandbox_bd.hero.hero_name)
-                                            .size(14.0)
+                                            .size(scaled_size(ui, 14.0))
                                             .strong(),
                                     );
                                     if ui
@@ -1012,7 +1077,7 @@ impl TliDesktopApp {
                                         let active = self.sandbox_bd.hero.trait_name == tr.trait_name;
                                         let btn = egui::Button::new(
                                             egui::RichText::new(tr.trait_name)
-                                                .size(11.5)
+                                                .size(scaled_size(ui, 11.5))
                                                 .color(if active { egui::Color32::WHITE } else { TEXT_MUTED })
                                                 .strong(),
                                         )
@@ -1046,10 +1111,10 @@ impl TliDesktopApp {
                             ui.colored_label(
                                 EMBER_ORANGE,
                                 egui::RichText::new(format_dps_human(diff.sandbox_dps))
-                                    .size(25.0)
+                                    .size(scaled_size(ui, 25.0))
                                     .strong(),
                             );
-                            ui.colored_label(TEXT_LIGHT, egui::RichText::new("DPS").size(15.0).strong());
+                            ui.colored_label(TEXT_LIGHT, egui::RichText::new("DPS").size(scaled_size(ui, 15.0)).strong());
 
                             let (pill_bg, pill_fg) = if diff.delta_pct > 0.05 {
                                 (egui::Color32::from_rgb(18, 66, 42), GREEN_UP)
@@ -1067,7 +1132,7 @@ impl TliDesktopApp {
                                     ui.colored_label(
                                         pill_fg,
                                         egui::RichText::new(format!("{:+.1}%", diff.delta_pct))
-                                            .size(12.5)
+                                            .size(scaled_size(ui, 12.5))
                                             .strong(),
                                     );
                                 });
@@ -1079,7 +1144,7 @@ impl TliDesktopApp {
                                 } else {
                                     "⚡ 計算傷害"
                                 })
-                                .size(12.5)
+                                .size(scaled_size(ui, 12.5))
                                 .color(TEXT_LIGHT)
                                 .strong(),
                             )
@@ -1136,7 +1201,7 @@ impl TliDesktopApp {
                                 };
                                 let ocr_btn = egui::Button::new(
                                     egui::RichText::new(ocr_lbl)
-                                        .size(13.0)
+                                        .size(scaled_size(ui, 13.0))
                                         .color(if ocr_enabled { TEXT_LIGHT } else { TEXT_MUTED })
                                         .strong(),
                                 )
@@ -1238,7 +1303,7 @@ impl TliDesktopApp {
                                 egui::RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
                                     .color(EMBER_GOLD)
                                     .strong()
-                                    .size(11.5),
+                                    .size(scaled_size(ui, 11.5)),
                             )
                             .wrap_mode(egui::TextWrapMode::Extend),
                         )
@@ -1307,14 +1372,14 @@ impl TliDesktopApp {
                             egui::pos2(rect.center().x, rect.center().y - 9.0),
                             egui::Align2::CENTER_CENTER,
                             *icon,
-                            egui::FontId::proportional(19.0),
+                            scaled_font(ui, 19.0),
                             fg,
                         );
                         ui.painter().text(
                             egui::pos2(rect.center().x, rect.center().y + 14.0),
                             egui::Align2::CENTER_CENTER,
                             *label,
-                            egui::FontId::proportional(11.0),
+                            scaled_font(ui, 11.0),
                             fg,
                         );
                         if resp.clicked() {
@@ -1471,7 +1536,7 @@ impl TliDesktopApp {
                                     hdr_rect.center(),
                                     egui::Align2::CENTER_CENTER,
                                     "Lv.1",
-                                    egui::FontId::proportional(11.0),
+                                    scaled_font(ui, 11.0),
                                     TEXT_LIGHT,
                                 );
                                 ui.add_space(6.0);
@@ -1509,7 +1574,7 @@ impl TliDesktopApp {
                                 ui.add_space(2.0);
                                 ui.colored_label(
                                     if moon_active { EMBER_GOLD } else { TEXT_MUTED },
-                                    egui::RichText::new(lv1_name).size(9.5),
+                                    egui::RichText::new(lv1_name).size(scaled_size(ui, 9.5)),
                                 );
 
                                 // Spacer to align bottom memory slot with Lv.45/60/75 columns
@@ -1565,7 +1630,7 @@ impl TliDesktopApp {
                                     };
                                     ui.colored_label(
                                         if ex_equipped { EMBER_GOLD } else { ARCANE_CYAN },
-                                        egui::RichText::new(sub_lbl).size(9.0),
+                                        egui::RichText::new(sub_lbl).size(scaled_size(ui, 9.0)),
                                     );
                                 } else {
                                     // Clean empty space (matching 91TOB when no extra slot revival is active)
@@ -1640,7 +1705,7 @@ impl TliDesktopApp {
                                         hdr_rect.center(),
                                         egui::Align2::CENTER_CENTER,
                                         tier_lv_labels[idx],
-                                        egui::FontId::proportional(11.0),
+                                        scaled_font(ui, 11.0),
                                         if trait_unlocked { TEXT_LIGHT } else { TEXT_MUTED },
                                     );
                                     ui.add_space(6.0);
@@ -1655,7 +1720,7 @@ impl TliDesktopApp {
                                             if tier_nodes.is_empty() {
                                                 ui.colored_label(
                                                     TEXT_MUTED,
-                                                    egui::RichText::new("無節點").size(9.5),
+                                                    egui::RichText::new("無節點").size(scaled_size(ui, 9.5)),
                                                 );
                                             } else if tier_nodes.len() <= 2 {
                                                 for (n_idx, node) in tier_nodes.iter().enumerate() {
@@ -1688,7 +1753,7 @@ impl TliDesktopApp {
                                                         ui.add_space(2.0);
                                                         ui.colored_label(
                                                             if is_sel { TEXT_LIGHT } else { TEXT_MUTED },
-                                                            egui::RichText::new(node.name).size(9.5),
+                                                            egui::RichText::new(node.name).size(scaled_size(ui, 9.5)),
                                                         );
                                                     } else if n_idx == 0 {
                                                         ui.add_space(8.0);
@@ -1728,7 +1793,7 @@ impl TliDesktopApp {
                                                 ui.add_space(2.0);
                                                 ui.colored_label(
                                                     if trait_unlocked { EMBER_GOLD } else { TEXT_MUTED },
-                                                    egui::RichText::new(cur_n.name).size(9.0),
+                                                    egui::RichText::new(cur_n.name).size(scaled_size(ui, 9.0)),
                                                 );
                                                 if trait_unlocked
                                                     && ui
@@ -1813,7 +1878,7 @@ impl TliDesktopApp {
                                         } else {
                                             TEXT_MUTED
                                         },
-                                        egui::RichText::new(pill_txt).size(9.0),
+                                        egui::RichText::new(pill_txt).size(scaled_size(ui, 9.0)),
                                     );
                                 });
                             });
@@ -1833,6 +1898,8 @@ impl TliDesktopApp {
         }
         if let Some(i) = clicked_mem {
             self.memory_revival_search.clear();
+            self.memory_fixed_search.clear();
+            self.memory_random_search.clear();
             self.active_modal = ActiveModal::MemoryEditor(i);
         }
         if let Some(msg) = locked_mem_hint {
@@ -2042,7 +2109,7 @@ impl TliDesktopApp {
                         egui::pos2(center.x, center.y + center_r + 14.0),
                         egui::Align2::CENTER_CENTER,
                         title_text,
-                        egui::FontId::proportional(12.5),
+                        scaled_font(ui, 12.5),
                         TEXT_LIGHT,
                     );
                     let role_badge = match self.selected_skill {
@@ -2063,7 +2130,7 @@ impl TliDesktopApp {
                         badge_rect.center(),
                         egui::Align2::CENTER_CENTER,
                         role_badge,
-                        egui::FontId::proportional(10.5),
+                        scaled_font(ui, 10.5),
                         if is_passive { RARITY_PRECIOUS } else { ARCANE_CYAN },
                     );
 
@@ -2188,7 +2255,7 @@ impl TliDesktopApp {
                             icon_rect.center(),
                             egui::Align2::CENTER_CENTER,
                             "🔒\n雙手鎖定",
-                            egui::FontId::proportional(11.0),
+                            scaled_font(ui, 11.0),
                             RED_DOWN.gamma_multiply(0.85),
                         );
                     } else {
@@ -2211,7 +2278,7 @@ impl TliDesktopApp {
                             egui::pos2(rect.right() - 5.0, rect.top() + 5.0),
                             egui::Align2::RIGHT_TOP,
                             format!("{}詞", it.affixes.len()),
-                            egui::FontId::proportional(9.5),
+                            scaled_font(ui, 9.5),
                             EMBER_GOLD,
                         );
                         if it.kind == GearKind::Vorax {
@@ -2219,7 +2286,7 @@ impl TliDesktopApp {
                                 egui::pos2(rect.left() + 5.0, rect.top() + 5.0),
                                 egui::Align2::LEFT_TOP,
                                 "渴血",
-                                egui::FontId::proportional(9.5),
+                                scaled_font(ui, 9.5),
                                 egui::Color32::from_rgb(255, 92, 118),
                             );
                         } else if it.is_two_handed {
@@ -2227,7 +2294,7 @@ impl TliDesktopApp {
                                 egui::pos2(rect.left() + 5.0, rect.top() + 5.0),
                                 egui::Align2::LEFT_TOP,
                                 "雙手",
-                                egui::FontId::proportional(9.5),
+                                scaled_font(ui, 9.5),
                                 EMBER_ORANGE,
                             );
                         } else if it.kind == GearKind::Legendary {
@@ -2235,7 +2302,7 @@ impl TliDesktopApp {
                                 egui::pos2(rect.left() + 5.0, rect.top() + 5.0),
                                 egui::Align2::LEFT_TOP,
                                 if it.corroded { "傳奇·侵蝕" } else { "傳奇" },
-                                egui::FontId::proportional(9.0),
+                                scaled_font(ui, 9.0),
                                 if it.corroded {
                                     egui::Color32::from_rgb(248, 76, 98)
                                 } else {
@@ -2247,7 +2314,7 @@ impl TliDesktopApp {
                                 egui::pos2(rect.left() + 5.0, rect.top() + 5.0),
                                 egui::Align2::LEFT_TOP,
                                 "侵蝕",
-                                egui::FontId::proportional(9.0),
+                                scaled_font(ui, 9.0),
                                 egui::Color32::from_rgb(248, 76, 98),
                             );
                         }
@@ -2263,7 +2330,7 @@ impl TliDesktopApp {
                         egui::pos2(rect.center().x, rect.bottom() - 12.0),
                         egui::Align2::CENTER_CENTER,
                         label,
-                        egui::FontId::proportional(11.5),
+                        scaled_font(ui, 11.5),
                         if is_locked {
                             TEXT_MUTED.gamma_multiply(0.6)
                         } else if equipped {
@@ -2340,7 +2407,7 @@ impl TliDesktopApp {
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
                     label,
-                    egui::FontId::proportional(12.5),
+                    scaled_font(ui, 12.5),
                     if selected { EMBER_GOLD } else { TEXT_LIGHT },
                 );
                 if resp.clicked() {
@@ -2357,7 +2424,7 @@ impl TliDesktopApp {
             } else {
                 "▶ 計算面板傷害（已是最新結果 · F5）"
             })
-            .size(12.5)
+            .size(scaled_size(ui, 12.5))
             .color(TEXT_LIGHT)
             .strong(),
         )
@@ -2411,8 +2478,8 @@ impl TliDesktopApp {
                 );
             }
 
-            let font_lbl = egui::FontId::proportional(11.5);
-            let font_val = egui::FontId::proportional(11.5);
+            let font_lbl = scaled_font(ui, 11.5);
+            let font_val = scaled_font(ui, 11.5);
 
             let lbl_galley = painter.layout_no_wrap(label.to_string(), font_lbl, TEXT_MUTED);
             let val_galley = painter.layout_no_wrap(value.to_string(), font_val, val_col);
@@ -2463,7 +2530,7 @@ impl TliDesktopApp {
                     ui.horizontal(|ui| {
                         ui.colored_label(
                             EMBER_GOLD,
-                            egui::RichText::new(title).size(12.0).strong(),
+                            egui::RichText::new(title).size(scaled_size(ui, 12.0)).strong(),
                         );
                     });
                     ui.add_space(2.0);
@@ -2887,7 +2954,7 @@ impl TliDesktopApp {
                         ui.colored_label(
                             EMBER_GOLD,
                             egui::RichText::new(format_dps_human(res.estimated_dps))
-                                .size(24.0)
+                                .size(scaled_size(ui, 24.0))
                                 .strong(),
                         );
                     });
@@ -2902,7 +2969,7 @@ impl TliDesktopApp {
                         ui.colored_label(
                             col,
                             egui::RichText::new(format!("{:+.2}%", diff.delta_pct))
-                                .size(13.5)
+                                .size(scaled_size(ui, 13.5))
                                 .strong(),
                         );
                     });
@@ -2967,12 +3034,12 @@ impl TliDesktopApp {
                                         ui.add_sized(
                                             [det_w, 16.0],
                                             egui::Label::new(
-                                                egui::RichText::new(&item.detail).color(TEXT_MUTED).size(11.0),
+                                                egui::RichText::new(&item.detail).color(TEXT_MUTED).size(scaled_size(ui, 11.0)),
                                             )
                                             .truncate(),
                                         );
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            ui.colored_label(val_col, egui::RichText::new(&item.value_text).size(11.0));
+                                            ui.colored_label(val_col, egui::RichText::new(&item.value_text).size(scaled_size(ui, 11.0)));
                                         });
                                     });
                                 }
@@ -3155,7 +3222,7 @@ impl TliDesktopApp {
                             } else {
                                 ("未啟用", TEXT_MUTED)
                             };
-                            ui.colored_label(pill_col, egui::RichText::new(pill_txt).size(10.5));
+                            ui.colored_label(pill_col, egui::RichText::new(pill_txt).size(scaled_size(ui, 10.5)));
                         });
                     });
                     ui.horizontal(|ui| {
@@ -3369,7 +3436,7 @@ impl TliDesktopApp {
                         ui.colored_label(
                             EMBER_GOLD,
                             egui::RichText::new("🔒 分析功能需連接 AI 才能使用")
-                                .size(14.5)
+                                .size(scaled_size(ui, 14.5))
                                 .strong(),
                         );
                         ui.add_space(6.0);
@@ -3446,12 +3513,13 @@ impl TliDesktopApp {
                     .max_height(max_modal_h)
                     .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                     .show(ctx, |ui| {
+                        let fs = ui_font_scale(ui);
                         ui.horizontal(|ui| {
                             ui.label("🔍 搜尋英雄或特性:");
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.hero_search)
                                     .hint_text("例如：雷恩、吉瑪、賽琪、冰火...")
-                                    .desired_width(260.0),
+                                    .desired_width((240.0 * fs).clamp(180.0, 300.0)),
                             );
                             if !self.hero_search.is_empty() && ui.small_button("清除").clicked() {
                                 self.hero_search.clear();
@@ -3487,8 +3555,9 @@ impl TliDesktopApp {
                                                 == preset.hero_name
                                                 && self.sandbox_bd.hero.trait_name
                                                     == preset.trait_name;
+                                            let hero_card_h = (132.0 + (fs - 1.0) * 28.0).clamp(128.0, 156.0);
                                             let (rect, r) = ui.allocate_exact_size(
-                                                egui::vec2(106.0, 132.0),
+                                                egui::vec2(106.0, hero_card_h),
                                                 egui::Sense::click(),
                                             );
                                             let hovered = r.hovered();
@@ -3517,17 +3586,17 @@ impl TliDesktopApp {
                                                 paint_image_cover(ui, tex, img_rect, 4.0, 0.25);
                                             }
                                             ui.painter().text(
-                                                egui::pos2(rect.center().x, rect.bottom() - 20.0),
+                                                egui::pos2(rect.center().x, rect.bottom() - (22.0 * fs).clamp(20.0, 32.0)),
                                                 egui::Align2::CENTER_CENTER,
                                                 preset.hero_name,
-                                                egui::FontId::proportional(10.5),
+                                                scaled_font(ui, 10.5),
                                                 if selected { EMBER_GOLD } else { TEXT_LIGHT },
                                             );
                                             ui.painter().text(
-                                                egui::pos2(rect.center().x, rect.bottom() - 8.0),
+                                                egui::pos2(rect.center().x, rect.bottom() - (9.0 * fs).clamp(8.0, 14.0)),
                                                 egui::Align2::CENTER_CENTER,
                                                 preset.trait_name,
-                                                egui::FontId::proportional(10.0),
+                                                scaled_font(ui, 10.0),
                                                 TEXT_MUTED,
                                             );
                                             if r.clicked() {
@@ -3660,6 +3729,8 @@ impl TliDesktopApp {
                             let icon_key = memory_icon_for_level(level);
 
                             let mut changed = false;
+                            let mem_fs = ui_font_scale(ui);
+                            let ms = |b: f32| (b * mem_fs).clamp(8.0, 36.0);
                             ui.columns(2, |cols| {
                                 // LEFT COLUMN: 91TOB-style Hero Memory Form
                                 cols[0].horizontal(|ui| {
@@ -3691,7 +3762,7 @@ impl TliDesktopApp {
                                             g.max_quality_label(),
                                             g.penalty_pct
                                         ))
-                                        .size(10.5),
+                                        .size(ms(10.5)),
                                     );
                                 }
                                 cols[0].add_space(4.0);
@@ -3790,7 +3861,7 @@ impl TliDesktopApp {
                                                         "🌙 「{}」已選擇復甦詞綴（角色最多僅能安裝 1 枚已復甦追憶）",
                                                         other_lbl
                                                     ))
-                                                    .size(10.5),
+                                                    .size(ms(10.5)),
                                                 );
                                                 if ui
                                                     .small_button("🔄 清除他槽復甦詞並改用此槽")
@@ -3853,16 +3924,36 @@ impl TliDesktopApp {
                                         if cur_rev.id != "none" {
                                             cols[0].colored_label(
                                                 revival_tier_color(cur_rev.tier),
-                                                egui::RichText::new(cur_rev.description).size(10.5),
+                                                egui::RichText::new(cur_rev.description).size(ms(10.5)),
                                             );
                                         }
                                     }
                                 }
 
                                 cols[0].add_space(4.0);
-                                // 5. 固有詞綴 (0/2)
+                                let tier_color = |tier: u8| -> egui::Color32 {
+                                    match tier {
+                                        0 => EMBER_ORANGE,
+                                        1 => EMBER_GOLD,
+                                        2 => ARCANE_CYAN,
+                                        _ => TEXT_LIGHT,
+                                    }
+                                };
+
+                                // 5. 固有詞綴 (0/2) — 編年史全量 77 筆 (T1–T3)
                                 let fixed_count = mem.fixed_affixes.iter().filter(|(i, _)| *i > 0).count();
-                                cols[0].strong(format!("固有詞綴 ({}/2):", fixed_count));
+                                cols[0].horizontal(|ui| {
+                                    ui.strong(format!("固有詞綴 ({}/2):", fixed_count));
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut self.memory_fixed_search)
+                                            .hint_text("搜尋固有詞 (英雄特性/暴擊/抗性)...")
+                                            .desired_width(215.0),
+                                    );
+                                    if !self.memory_fixed_search.is_empty() && ui.small_button("×").clicked() {
+                                        self.memory_fixed_search.clear();
+                                    }
+                                });
+                                let fixed_q = self.memory_fixed_search.trim().to_lowercase();
                                 for slot_i in 0..2 {
                                     let (mut idx, mut val) = mem.fixed_affixes[slot_i];
                                     if idx >= MEMORY_FIXED_AFFIXES.len() {
@@ -3872,9 +3963,16 @@ impl TliDesktopApp {
                                     cols[0].horizontal(|ui| {
                                         egui::ComboBox::from_id_salt(format!("mem_fixed_{}", slot_i))
                                             .selected_text(opt.label)
-                                            .width(210.0)
+                                            .width(225.0)
+                                            .truncate()
                                             .show_ui(ui, |ui| {
                                                 for (i, o) in MEMORY_FIXED_AFFIXES.iter().enumerate() {
+                                                    if i > 0
+                                                        && !fixed_q.is_empty()
+                                                        && !o.label.to_lowercase().contains(&fixed_q)
+                                                    {
+                                                        continue;
+                                                    }
                                                     if ui.selectable_value(&mut idx, i, o.label).clicked() {
                                                         val = o.max_val;
                                                         changed = true;
@@ -3886,12 +3984,19 @@ impl TliDesktopApp {
                                             if val < o.min_val || val > o.max_val {
                                                 val = o.max_val;
                                             }
-                                            ui.colored_label(EMBER_GOLD, "T0");
-                                            if ui
-                                                .add(egui::Slider::new(&mut val, o.min_val..=o.max_val).max_decimals(0))
-                                                .changed()
-                                            {
-                                                changed = true;
+                                            ui.colored_label(tier_color(o.tier), format!("T{}", o.tier));
+                                            if o.has_slider() {
+                                                if ui
+                                                    .add(
+                                                        egui::Slider::new(&mut val, o.min_val..=o.max_val)
+                                                            .max_decimals(0),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    changed = true;
+                                                }
+                                            } else {
+                                                ui.colored_label(TEXT_MUTED, "定值");
                                             }
                                         }
                                     });
@@ -3899,9 +4004,20 @@ impl TliDesktopApp {
                                 }
 
                                 cols[0].add_space(4.0);
-                                // 6. 隨機詞綴 (0/2)
+                                // 6. 隨機詞綴 (0/2) — 編年史全量 144 筆 (T0–T3)
                                 let rand_count = mem.random_affixes.iter().filter(|(i, _)| *i > 0).count();
-                                cols[0].strong(format!("隨機詞綴 ({}/2):", rand_count));
+                                cols[0].horizontal(|ui| {
+                                    ui.strong(format!("隨機詞綴 ({}/2):", rand_count));
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut self.memory_random_search)
+                                            .hint_text("搜尋隨機詞 (T0/攻擊/爆擊/貫注)...")
+                                            .desired_width(215.0),
+                                    );
+                                    if !self.memory_random_search.is_empty() && ui.small_button("×").clicked() {
+                                        self.memory_random_search.clear();
+                                    }
+                                });
+                                let rand_q = self.memory_random_search.trim().to_lowercase();
                                 for slot_i in 0..2 {
                                     let (mut idx, mut val) = mem.random_affixes[slot_i];
                                     if idx >= MEMORY_RANDOM_AFFIXES.len() {
@@ -3911,9 +4027,16 @@ impl TliDesktopApp {
                                     cols[0].horizontal(|ui| {
                                         egui::ComboBox::from_id_salt(format!("mem_rand_{}", slot_i))
                                             .selected_text(opt.label)
-                                            .width(210.0)
+                                            .width(225.0)
+                                            .truncate()
                                             .show_ui(ui, |ui| {
                                                 for (i, o) in MEMORY_RANDOM_AFFIXES.iter().enumerate() {
+                                                    if i > 0
+                                                        && !rand_q.is_empty()
+                                                        && !o.label.to_lowercase().contains(&rand_q)
+                                                    {
+                                                        continue;
+                                                    }
                                                     if ui.selectable_value(&mut idx, i, o.label).clicked() {
                                                         val = o.max_val;
                                                         changed = true;
@@ -3925,12 +4048,19 @@ impl TliDesktopApp {
                                             if val < o.min_val || val > o.max_val {
                                                 val = o.max_val;
                                             }
-                                            ui.colored_label(ARCANE_CYAN, "T0");
-                                            if ui
-                                                .add(egui::Slider::new(&mut val, o.min_val..=o.max_val).max_decimals(0))
-                                                .changed()
-                                            {
-                                                changed = true;
+                                            ui.colored_label(tier_color(o.tier), format!("T{}", o.tier));
+                                            if o.has_slider() {
+                                                if ui
+                                                    .add(
+                                                        egui::Slider::new(&mut val, o.min_val..=o.max_val)
+                                                            .max_decimals(0),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    changed = true;
+                                                }
+                                            } else {
+                                                ui.colored_label(TEXT_MUTED, "定值");
                                             }
                                         }
                                     });
@@ -3950,26 +4080,19 @@ impl TliDesktopApp {
                                 } else {
                                     get_revival_affix(mem.revival_idx)
                                 };
-                                let mut fixed_lines = Vec::new();
+                                let mut fixed_lines: Vec<(u8, String)> = Vec::new();
                                 for &(i, v) in &mem.fixed_affixes {
                                     if i > 0 && i < MEMORY_FIXED_AFFIXES.len() {
-                                        fixed_lines.push(
-                                            MEMORY_FIXED_AFFIXES[i]
-                                                .template
-                                                .replace("{v}", &format!("{:.0}", v)),
-                                        );
+                                        let o = &MEMORY_FIXED_AFFIXES[i];
+                                        fixed_lines.push((o.tier, o.format_with_scale(v, 1.0)));
                                     }
                                 }
                                 let rand_scale = (1.0 + penalty_pct / 100.0).max(0.0);
-                                let mut rand_lines = Vec::new();
+                                let mut rand_lines: Vec<(u8, String)> = Vec::new();
                                 for &(i, v) in &mem.random_affixes {
                                     if i > 0 && i < MEMORY_RANDOM_AFFIXES.len() {
-                                        let eff_v = (v * rand_scale).round();
-                                        rand_lines.push(
-                                            MEMORY_RANDOM_AFFIXES[i]
-                                                .template
-                                                .replace("{v}", &format!("{:.0}", eff_v)),
-                                        );
+                                        let o = &MEMORY_RANDOM_AFFIXES[i];
+                                        rand_lines.push((o.tier, o.format_with_scale(v, rand_scale)));
                                     }
                                 }
 
@@ -3979,8 +4102,8 @@ impl TliDesktopApp {
                                     if !cur_rev.calc_mod_text.is_empty() {
                                         all_lines.push(cur_rev.calc_mod_text.to_string());
                                     }
-                                    all_lines.extend(fixed_lines.iter().cloned());
-                                    all_lines.extend(rand_lines.iter().cloned());
+                                    all_lines.extend(fixed_lines.iter().map(|(_, s)| s.clone()));
+                                    all_lines.extend(rand_lines.iter().map(|(_, s)| s.clone()));
                                     mem.raw_text = all_lines.join("\n");
                                 }
 
@@ -4009,7 +4132,7 @@ impl TliDesktopApp {
                                             ui.vertical(|ui| {
                                                 ui.colored_label(
                                                     rarity_col,
-                                                    egui::RichText::new(&slot_label).size(14.5).strong(),
+                                                    egui::RichText::new(&slot_label).size(ms(14.5)).strong(),
                                                 );
                                                 ui.add_space(4.0);
                                                 ui.horizontal(|ui| {
@@ -4021,7 +4144,7 @@ impl TliDesktopApp {
                                                             ui.colored_label(
                                                                 TEXT_LIGHT,
                                                                 egui::RichText::new(format!("強化 {}", mem.enhance_level))
-                                                                    .size(11.0),
+                                                                    .size(ms(11.0)),
                                                             );
                                                         });
                                                     egui::Frame::none()
@@ -4032,7 +4155,7 @@ impl TliDesktopApp {
                                                             ui.colored_label(
                                                                 EMBER_GOLD,
                                                                 egui::RichText::new(format!("特性 +{}", trait_bonus))
-                                                                    .size(11.0)
+                                                                    .size(ms(11.0))
                                                                     .strong(),
                                                             );
                                                         });
@@ -4053,7 +4176,7 @@ impl TliDesktopApp {
                                         ui.colored_label(
                                             TEXT_LIGHT,
                                             egui::RichText::new(format!("• {}{}", base_line, pl_tag))
-                                                .size(13.5)
+                                                .size(ms(13.5))
                                                 .strong(),
                                         );
 
@@ -4071,13 +4194,13 @@ impl TliDesktopApp {
                                                         ui.colored_label(
                                                             t_col,
                                                             egui::RichText::new(format!("🌙 [{}] 復甦詞綴", cur_rev.tier))
-                                                                .size(11.0)
+                                                                .size(ms(11.0))
                                                                 .strong(),
                                                         );
                                                     });
                                                     ui.colored_label(
                                                         TEXT_LIGHT,
-                                                        egui::RichText::new(cur_rev.description).size(11.0),
+                                                        egui::RichText::new(cur_rev.description).size(ms(11.0)),
                                                     );
                                                 });
                                         }
@@ -4087,8 +4210,11 @@ impl TliDesktopApp {
                                         if fixed_lines.is_empty() {
                                             ui.colored_label(TEXT_MUTED, "（尚未選擇固有詞綴）");
                                         } else {
-                                            for l in &fixed_lines {
-                                                ui.colored_label(EMBER_GOLD, format!("◆ [T0] {}", l));
+                                            for (tier, l) in &fixed_lines {
+                                                ui.colored_label(
+                                                    tier_color(*tier),
+                                                    format!("◆ [T{}] {}", tier, l),
+                                                );
                                             }
                                         }
 
@@ -4097,8 +4223,11 @@ impl TliDesktopApp {
                                         if rand_lines.is_empty() {
                                             ui.colored_label(TEXT_MUTED, "（尚未選擇隨機詞綴）");
                                         } else {
-                                            for l in &rand_lines {
-                                                ui.colored_label(ARCANE_CYAN, format!("◆ [T0] {}", l));
+                                            for (tier, l) in &rand_lines {
+                                                ui.colored_label(
+                                                    tier_color(*tier),
+                                                    format!("◆ [T{}] {}", tier, l),
+                                                );
                                             }
                                         }
 
@@ -4117,8 +4246,8 @@ impl TliDesktopApp {
                                                 if !cur_rev.calc_mod_text.is_empty() {
                                                     all_lines.push(cur_rev.calc_mod_text.to_string());
                                                 }
-                                                all_lines.extend(fixed_lines.iter().cloned());
-                                                all_lines.extend(rand_lines.iter().cloned());
+                                                all_lines.extend(fixed_lines.iter().map(|(_, s)| s.clone()));
+                                                all_lines.extend(rand_lines.iter().map(|(_, s)| s.clone()));
                                                 mem.raw_text = all_lines.join("\n");
                                                 mem.enabled = true;
                                                 close = true;
@@ -4155,20 +4284,12 @@ impl TliDesktopApp {
                         let mut lines = vec![base_l];
                         for &(i, v) in &other.fixed_affixes {
                             if i > 0 && i < MEMORY_FIXED_AFFIXES.len() {
-                                lines.push(
-                                    MEMORY_FIXED_AFFIXES[i]
-                                        .template
-                                        .replace("{v}", &format!("{:.0}", v)),
-                                );
+                                lines.push(MEMORY_FIXED_AFFIXES[i].format_with_scale(v, 1.0));
                             }
                         }
                         for &(i, v) in &other.random_affixes {
                             if i > 0 && i < MEMORY_RANDOM_AFFIXES.len() {
-                                lines.push(
-                                    MEMORY_RANDOM_AFFIXES[i]
-                                        .template
-                                        .replace("{v}", &format!("{:.0}", v)),
-                                );
+                                lines.push(MEMORY_RANDOM_AFFIXES[i].format_with_scale(v, 1.0));
                             }
                         }
                         other.raw_text = lines.join("\n");
@@ -4199,24 +4320,17 @@ impl TliDesktopApp {
                         let cur_lv = self.get_skill_slot(sref).map(|s| s.level).unwrap_or(20);
                         let mut next_lv = cur_lv;
 
-                        ui.horizontal_wrapped(|ui| {
+                        let fs = ui_font_scale(ui);
+                        // Row 1: 搜尋欄 + 右側操作按鈕（獨立一行，確保「🗑 清空此槽」與「✖ 關閉」絕不被壓縮）
+                        ui.horizontal(|ui| {
                             ui.label("🔍 搜尋技能:");
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.skill_search)
                                     .hint_text("輸入技能名稱或標籤...")
-                                    .desired_width(220.0),
+                                    .desired_width((220.0 * fs).clamp(180.0, 300.0)),
                             );
                             if !self.skill_search.is_empty() && ui.small_button("清除").clicked() {
                                 self.skill_search.clear();
-                            }
-                            ui.separator();
-                            ui.strong("技能等級:");
-                            ui.spacing_mut().slider_width = 135.0;
-                            ui.add(egui::Slider::new(&mut next_lv, 1..=30).text("級"));
-                            for lv in [1u32, 20, 25, 30] {
-                                if ui.selectable_label(next_lv == lv, format!("Lv.{}", lv)).clicked() {
-                                    next_lv = lv;
-                                }
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.button("✖ 關閉").clicked() {
@@ -4234,6 +4348,18 @@ impl TliDesktopApp {
                                     close = true;
                                 }
                             });
+                        });
+
+                        // Row 2: 技能等級滑桿與快捷鈕（獨立換行不與操作按鈕爭奪寬度）
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong("技能等級:");
+                            ui.spacing_mut().slider_width = (135.0 * fs).clamp(120.0, 180.0);
+                            ui.add(egui::Slider::new(&mut next_lv, 1..=30).text("級"));
+                            for lv in [1u32, 20, 25, 30] {
+                                if ui.selectable_label(next_lv == lv, format!("Lv.{}", lv)).clicked() {
+                                    next_lv = lv;
+                                }
+                            }
                         });
 
                         if next_lv != cur_lv {
@@ -4337,7 +4463,7 @@ impl TliDesktopApp {
                                                     egui::pos2(icon_r.right() + 8.0, rect.top() + 18.0),
                                                     egui::Align2::LEFT_CENTER,
                                                     p.name,
-                                                    egui::FontId::proportional(13.0),
+                                                    scaled_font(ui, 13.0),
                                                     if selected { EMBER_GOLD } else { TEXT_LIGHT },
                                                 );
                                                 let sub = if p.default_mod_text.is_empty() {
@@ -4349,7 +4475,7 @@ impl TliDesktopApp {
                                                     egui::pos2(icon_r.right() + 8.0, rect.top() + 40.0),
                                                     egui::Align2::LEFT_CENTER,
                                                     sub,
-                                                    egui::FontId::proportional(10.5),
+                                                    scaled_font(ui, 10.5),
                                                     ARCANE_CYAN,
                                                 );
                                                 if r.on_hover_text(format!("{} ({})", p.name, p.tags)).clicked() {
@@ -4421,7 +4547,7 @@ impl TliDesktopApp {
                                                     egui::pos2(rect.center().x, rect.bottom() - 14.0),
                                                     egui::Align2::CENTER_CENTER,
                                                     s.name,
-                                                    egui::FontId::proportional(11.0),
+                                                    scaled_font(ui, 11.0),
                                                     if selected { EMBER_GOLD } else { TEXT_LIGHT },
                                                 );
                                                 let tip = format!(
@@ -4489,34 +4615,18 @@ impl TliDesktopApp {
                     .max_height(max_modal_h)
                     .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                     .show(ctx, |ui| {
-                        ui.horizontal_wrapped(|ui| {
+                        let fs = ui_font_scale(ui);
+                        // Row 1: 搜尋輔助 + 右側操作按鈕（獨立一行，確保「🗑 清空此槽」絕不被擠壓成一條）
+                        ui.horizontal(|ui| {
                             ui.label("🔍 搜尋輔助:");
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.support_search)
                                     .hint_text("輸入名稱、觸媒、華貴、崇高或標籤...")
-                                    .desired_width(220.0),
+                                    .desired_width((220.0 * fs).clamp(180.0, 300.0)),
                             );
                             if !self.support_search.is_empty() && ui.small_button("清除").clicked() {
                                 self.support_search.clear();
                             }
-
-                            if let Some(Some(gem)) = self
-                                .get_skill_slot_mut(skill)
-                                .and_then(|s| s.supports.get_mut(support_idx))
-                            {
-                                ui.separator();
-                                ui.colored_label(EMBER_GOLD, &gem.name);
-                                ui.label("More:");
-                                if ui
-                                    .add(egui::DragValue::new(&mut gem.more_pct).speed(0.5).suffix("%"))
-                                    .changed()
-                                {
-                                    if matches!(skill, SkillSlotRef::Active(0)) {
-                                        self.sandbox_bd.sync_main_skill_from_active_slot0();
-                                    }
-                                }
-                            }
-
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.button("✖ 關閉").clicked() {
                                     close = true;
@@ -4532,6 +4642,29 @@ impl TliDesktopApp {
                                 }
                             });
                         });
+
+                        // Row 2: 當前已裝備輔助與 More 微調（若有裝備才顯示）
+                        let mut sync_main_after_more = false;
+                        if let Some(Some(gem)) = self
+                            .get_skill_slot_mut(skill)
+                            .and_then(|s| s.supports.get_mut(support_idx))
+                        {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.weak("已裝備輔助:");
+                                ui.colored_label(EMBER_GOLD, &gem.name);
+                                ui.separator();
+                                ui.label("More:");
+                                if ui
+                                    .add(egui::DragValue::new(&mut gem.more_pct).speed(0.5).suffix("%"))
+                                    .changed()
+                                {
+                                    sync_main_after_more = true;
+                                }
+                            });
+                        }
+                        if sync_main_after_more && matches!(skill, SkillSlotRef::Active(0)) {
+                            self.sandbox_bd.sync_main_skill_from_active_slot0();
+                        }
 
                         // Category Filter Tabs (strictly enforcing Slot 1=觸媒, Slot 3=崇高, Slot 5=華貴!)
                         ui.horizontal_wrapped(|ui| {
@@ -4679,7 +4812,7 @@ impl TliDesktopApp {
                                                 egui::pos2(icon_r.right() + 8.0, rect.top() + 20.0),
                                                 egui::Align2::LEFT_CENTER,
                                                 p.name,
-                                                egui::FontId::proportional(12.0),
+                                                scaled_font(ui, 12.0),
                                                 if selected { EMBER_GOLD } else { TEXT_LIGHT },
                                             );
                                             let more_txt = if p.default_more_pct.abs() < 0.05 {
@@ -4699,7 +4832,7 @@ impl TliDesktopApp {
                                                 egui::pos2(icon_r.right() + 8.0, rect.top() + 44.0),
                                                 egui::Align2::LEFT_CENTER,
                                                 badge_txt,
-                                                egui::FontId::proportional(10.5),
+                                                scaled_font(ui, 10.5),
                                                 cat_col,
                                             );
                                             let tip = if p.desc.is_empty() {
@@ -5399,6 +5532,7 @@ fn read_text_from_clipboard() -> Result<String, String> {
 
 pub fn apply_font_scale(ctx: &egui::Context, scale: f32) {
     let s = scale.clamp(0.85, 1.40);
+    set_ctx_font_scale(ctx, s);
     ctx.style_mut(|style| {
         style.wrap_mode = Some(egui::TextWrapMode::Wrap);
         style.text_styles.insert(
