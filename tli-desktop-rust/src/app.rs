@@ -1,21 +1,20 @@
 use crate::assets::{
-    default_gear_slot_icon_url, extract_template_numbers, format_affix_template_with_values,
-    format_memory_base_stat_scaled, memory_base_options, memory_enhance_meta,
-    memory_icon_for_level, skill_matches_tag, traits_for_hero, IconCache, AFFIX_CATEGORIES,
-    AFFIX_TEMPLATES, HERO_PRESETS, MEMORY_FIXED_AFFIXES, MEMORY_RANDOM_AFFIXES, SKILL_FILTER_TAGS,
-    VORAX_AFFIX_TEMPLATES, WEAPON_BASE_TYPES,
+    default_gear_slot_icon_url, format_memory_base_stat_scaled, memory_base_options,
+    memory_enhance_meta, memory_icon_for_level, skill_matches_tag, traits_for_hero, IconCache,
+    HERO_PRESETS, MEMORY_FIXED_AFFIXES, MEMORY_RANDOM_AFFIXES, SKILL_FILTER_TAGS,
 };
-use crate::tlidb_gear::legendaries_for_slot;
+use crate::gear_ui::{show_gear_editor_modal, GearEditorState, GearModalAction};
 use crate::calculator::{
     calculate_marginal_gains, compare_builds, BucketSourceItem, BuildDiff, MarginalGainEntry,
 };
 use crate::capture::{capture_clipboard_image_base64, capture_primary_screen_base64};
 use crate::llm::{
-    analyze_build_with_llm, extract_tooltip_lines_from_image, LlmConfig, LlmProviderKind,
+    analyze_build_with_llm, build_analysis_prompt, extract_tooltip_lines_from_image,
+    fetch_ollama_models, test_llm_connection, ConnectionTestResult, LlmConfig, LlmProviderKind,
 };
 use crate::models::{
     default_conditions, BuildContext, DamageBucket, EquipmentItem, GearKind, GearSlot,
-    HeroMemorySlot, ParsedAffix, SkillLinkSlot, SupportCategory, SupportGem, VerificationStatus,
+    HeroMemorySlot, SkillLinkSlot, SupportCategory, SupportGem,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
@@ -23,7 +22,6 @@ use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
-use crate::ocr::parse_affix_block;
 use crate::pact_ui::{show_pact_board_editor, PactUiState};
 use crate::slate_ui::{SlateEditorUiState, SLATE_MODAL_FIXED_H, SLATE_MODAL_FIXED_W};
 use crate::tlidb_skills::{
@@ -68,14 +66,6 @@ enum RightTab {
     Formula,
     Conditions,
     Analysis,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GearModalTab {
-    QuickPick,
-    CraftAffixes,
-    VoraxCraft,
-    OcrAndText,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,6 +175,21 @@ pub struct TliDesktopApp {
     ai_analysis_tx: Sender<Result<String, String>>,
     ai_analysis_rx: Receiver<Result<String, String>>,
 
+    // Async AI Connection Test, Ollama Model Discovery & Non-blocking OCR
+    show_api_key: bool,
+    llm_test_running: bool,
+    llm_test_status: Option<Result<String, String>>,
+    llm_test_tx: Sender<Result<ConnectionTestResult, String>>,
+    llm_test_rx: Receiver<Result<ConnectionTestResult, String>>,
+    ollama_models_loading: bool,
+    ollama_detected_models: Vec<String>,
+    ollama_models_status: String,
+    ollama_models_tx: Sender<Result<Vec<String>, String>>,
+    ollama_models_rx: Receiver<Result<Vec<String>, String>>,
+    ocr_running: bool,
+    ocr_tx: Sender<(GearSlot, Result<Vec<String>, String>)>,
+    ocr_rx: Receiver<(GearSlot, Result<Vec<String>, String>)>,
+
     // Modal search & filter state
     hero_search: String,
     memory_revival_search: String,
@@ -193,22 +198,8 @@ pub struct TliDesktopApp {
     support_search: String,
     support_cat_filter: usize, // 0=全部, 1=一般輔助, 2=觸媒, 3=華貴, 4=崇高
     support_only_matching_target: bool,
-    gear_search: String,
-    gear_sub_filter: String,
-    gear_modal_tab: GearModalTab,
-    craft_category: String,
-    craft_template_idx: usize,
-    craft_val1: f64,
-    craft_val2: f64,
-
-    // Equipment modal buffer
-    edit_gear_name: String,
-    edit_gear_icon_url: String,
-    edit_gear_kind: GearKind,
-    edit_gear_two_handed: bool,
-    edit_gear_base_type: String,
-    edit_gear_text: String,
-    edit_gear_preview: Vec<ParsedAffix>,
+    // 91TOB-style Equipment Editor state
+    gear_editor: GearEditorState,
 
     // Slate editor state (91TOB 6×6 Divinity Slate Editor)
     slate_editor_ui: SlateEditorUiState,
@@ -287,11 +278,10 @@ impl TliDesktopApp {
         let cached_diff = compare_builds(&baseline_bd, &sandbox_bd, include_unverified);
         let cached_gains = calculate_marginal_gains(&sandbox_bd, include_unverified);
         let (ai_analysis_tx, ai_analysis_rx) = mpsc::channel();
+        let (llm_test_tx, llm_test_rx) = mpsc::channel();
+        let (ollama_models_tx, ollama_models_rx) = mpsc::channel();
+        let (ocr_tx, ocr_rx) = mpsc::channel();
 
-        let (v1, v2) = AFFIX_TEMPLATES
-            .first()
-            .map(|t| extract_template_numbers(t.mod_text))
-            .unwrap_or((25.0, 50.0));
         Self {
             baseline_bd,
             sandbox_bd,
@@ -313,6 +303,19 @@ impl TliDesktopApp {
             ai_analysis_result: String::new(),
             ai_analysis_tx,
             ai_analysis_rx,
+            show_api_key: false,
+            llm_test_running: false,
+            llm_test_status: None,
+            llm_test_tx,
+            llm_test_rx,
+            ollama_models_loading: false,
+            ollama_detected_models: Vec::new(),
+            ollama_models_status: String::new(),
+            ollama_models_tx,
+            ollama_models_rx,
+            ocr_running: false,
+            ocr_tx,
+            ocr_rx,
             hero_search: String::new(),
             memory_revival_search: String::new(),
             skill_search: String::new(),
@@ -320,20 +323,7 @@ impl TliDesktopApp {
             support_search: String::new(),
             support_cat_filter: 0,
             support_only_matching_target: true,
-            gear_search: String::new(),
-            gear_sub_filter: "全部".to_string(),
-            gear_modal_tab: GearModalTab::QuickPick,
-            craft_category: "全部".to_string(),
-            craft_template_idx: 0,
-            craft_val1: v1,
-            craft_val2: v2,
-            edit_gear_name: String::new(),
-            edit_gear_icon_url: String::new(),
-            edit_gear_kind: GearKind::Crafted,
-            edit_gear_two_handed: false,
-            edit_gear_base_type: String::new(),
-            edit_gear_text: String::new(),
-            edit_gear_preview: Vec::new(),
+            gear_editor: GearEditorState::default(),
             slate_editor_ui: SlateEditorUiState::default(),
             pact_ui: PactUiState::default(),
             llm_config,
@@ -396,6 +386,66 @@ impl TliDesktopApp {
                 Err(err) => {
                     self.ai_analysis_result = format!("❌ AI 分析失敗：{}", err);
                     self.status_message = format!("AI 分析失敗：{}", err);
+                }
+            }
+        }
+
+        // 1b. Poll async AI connection test response
+        while let Ok(res) = self.llm_test_rx.try_recv() {
+            self.llm_test_running = false;
+            match res {
+                Ok(ok) => {
+                    let msg = format!(
+                        "✅ 連線成功！（延遲 {} ms，回應：「{}」）",
+                        ok.latency_ms,
+                        if ok.reply_preview.is_empty() {
+                            "OK"
+                        } else {
+                            &ok.reply_preview
+                        }
+                    );
+                    self.llm_test_status = Some(Ok(msg.clone()));
+                    self.status_message = msg;
+                }
+                Err(err) => {
+                    self.llm_test_status = Some(Err(err.clone()));
+                    self.status_message = "AI 連線測試失敗，請查看設定頁錯誤提示。".to_string();
+                }
+            }
+        }
+
+        // 1c. Poll async Ollama local model discovery
+        while let Ok(res) = self.ollama_models_rx.try_recv() {
+            self.ollama_models_loading = false;
+            match res {
+                Ok(models) => {
+                    let count = models.len();
+                    self.ollama_detected_models = models;
+                    self.ollama_models_status = format!("✅ 偵測到 {} 個本機已安裝模型（點選即可套用）", count);
+                    self.status_message = self.ollama_models_status.clone();
+                }
+                Err(err) => {
+                    self.ollama_detected_models.clear();
+                    self.ollama_models_status = format!("❌ {}", err);
+                    self.status_message = format!("偵測 Ollama 模型失敗：{}", err);
+                }
+            }
+        }
+
+        // 1d. Poll async non-blocking OCR result
+        while let Ok((target_slot, res)) = self.ocr_rx.try_recv() {
+            self.ocr_running = false;
+            match res {
+                Ok(lines) => {
+                    self.gear_editor.load_ocr_result(target_slot, &lines);
+                    self.active_modal = ActiveModal::Equipment(target_slot);
+                    self.status_message = format!(
+                        "OCR 解析完成：共 {} 條詞綴（請於彈窗確認後裝備）。",
+                        self.gear_editor.ocr_preview.len()
+                    );
+                }
+                Err(err) => {
+                    self.status_message = format!("影像解析失敗：{}", err);
                 }
             }
         }
@@ -510,78 +560,126 @@ impl TliDesktopApp {
             self.status_message = "主手已裝備雙手武器，副手槽位已鎖定禁止輸入！".to_string();
             return;
         }
-        self.gear_search.clear();
-        self.gear_sub_filter = "全部".to_string();
-        if let Some(item) = self.sandbox_bd.equipped.get(&slot) {
-            self.edit_gear_name = item.name.clone();
-            self.edit_gear_icon_url = if item.icon_url.is_empty() {
-                default_gear_slot_icon_url(slot).to_string()
-            } else {
-                item.icon_url.clone()
-            };
-            self.edit_gear_kind = item.kind;
-            self.edit_gear_two_handed = item.is_two_handed;
-            self.edit_gear_base_type = item.base_type.clone();
-            self.edit_gear_text = item
-                .affixes
-                .iter()
-                .map(|a| a.raw_text.as_str())
-                .collect::<Vec<_>>()
-                .join("\n");
-            self.edit_gear_preview = item.affixes.clone();
-            self.gear_modal_tab = match item.kind {
-                GearKind::Legendary => GearModalTab::QuickPick,
-                GearKind::Vorax if !slot.is_weapon() => GearModalTab::VoraxCraft,
-                _ => GearModalTab::CraftAffixes,
-            };
-        } else {
-            self.edit_gear_name = format!("新{}", slot.label_zh());
-            self.edit_gear_icon_url = default_gear_slot_icon_url(slot).to_string();
-            self.edit_gear_kind = GearKind::Crafted;
-            self.edit_gear_two_handed = false;
-            self.edit_gear_base_type = if slot == GearSlot::WeaponMain {
-                "單手劍".to_string()
-            } else {
-                slot.label_zh().to_string()
-            };
-            self.edit_gear_text.clear();
-            self.edit_gear_preview.clear();
-            self.gear_modal_tab = GearModalTab::QuickPick;
-        }
+        let existing = self.sandbox_bd.equipped.get(&slot).cloned();
+        self.gear_editor.open_for_slot(slot, existing.as_ref());
         self.active_modal = ActiveModal::Equipment(slot);
     }
 
-    fn run_image_ocr(&mut self, target_slot: GearSlot, img_result: Result<(String, usize, usize), String>) {
+    fn run_image_ocr(
+        &mut self,
+        ctx: &egui::Context,
+        target_slot: GearSlot,
+        img_result: Result<(String, usize, usize), String>,
+    ) {
+        if self.ocr_running {
+            self.status_message = "⏳ 上一次截圖 OCR 仍在解析中，請稍候...".to_string();
+            return;
+        }
         match img_result {
             Ok((b64, w, h)) => {
+                if !self.llm_config.is_connected() {
+                    self.status_message =
+                        "尚未設定 AI 連線，請先至「⚙ 設定」填寫 API Key 或啟動本機 Ollama。".to_string();
+                    return;
+                }
+                if !self.llm_config.supports_vision() {
+                    self.status_message = format!(
+                        "目前模型「{}」不支援圖片 OCR，請至「⚙ 設定」切換支援截圖的模型（如 Gemini 2.5 Flash）。",
+                        self.llm_config.model
+                    );
+                    return;
+                }
+                self.ocr_running = true;
                 self.status_message = format!(
-                    "已擷取影像 ({}x{})，正在透過 {} 解析...",
+                    "已擷取影像 ({}x{})，背景透過 {} ({}) 解析中...",
                     w,
                     h,
-                    self.llm_config.provider.label()
+                    self.llm_config.provider.short_label(),
+                    self.llm_config.model
                 );
-                match extract_tooltip_lines_from_image(&self.llm_config, &b64) {
-                    Ok(lines) => {
-                        self.edit_gear_name = format!("OCR {}", target_slot.label_zh());
-                        self.edit_gear_icon_url = default_gear_slot_icon_url(target_slot).to_string();
-                        self.edit_gear_text = lines.join("\n");
-                        self.edit_gear_preview = parse_affix_block(&self.edit_gear_text, 0.80, 0.85);
-                        self.gear_modal_tab = GearModalTab::OcrAndText;
-                        self.active_modal = ActiveModal::Equipment(target_slot);
-                        self.status_message = format!(
-                            "OCR 解析完成：共 {} 條詞綴（請於彈窗確認後裝備）。",
-                            self.edit_gear_preview.len()
-                        );
-                    }
-                    Err(err) => {
-                        self.status_message = format!("影像解析失敗：{}", err);
-                    }
-                }
+                let cfg = self.llm_config.clone();
+                let tx = self.ocr_tx.clone();
+                let ctx_clone = ctx.clone();
+                std::thread::spawn(move || {
+                    let res = extract_tooltip_lines_from_image(&cfg, &b64);
+                    let _ = tx.send((target_slot, res));
+                    ctx_clone.request_repaint();
+                });
             }
             Err(err) => {
                 self.status_message = err;
             }
         }
+    }
+
+    fn build_full_analysis_summary(&self, diff: &BuildDiff) -> String {
+        let b = &diff.sandbox_result.buckets;
+        let equipped_summary: Vec<String> = GearSlot::all()
+            .iter()
+            .filter_map(|&slot| {
+                self.sandbox_bd.equipped.get(&slot).map(|item| {
+                    let affixes_cnt = item.affixes.len();
+                    format!("{}:{}({}詞綴)", slot.label_zh(), item.name, affixes_cnt)
+                })
+            })
+            .collect();
+        let gains_top5: Vec<String> = self
+            .cached_gains
+            .iter()
+            .take(5)
+            .map(|g| format!("{} (+{:.1}%)", g.label, g.delta_pct))
+            .collect();
+        format!(
+            "英雄與特性: {} ({})\n\
+            主技能: {} Lv.{} | 輔助技能: {:?}\n\
+            當前估算 DPS: {} (單次均傷 {:.1}, 攻擊/施法速度 {:.2}/s)\n\
+            8 大傷害乘區:\n\
+              - 基礎點傷均值: {:.1}\n\
+              - Inc 傷害增加 (加算): +{:.0}%\n\
+              - More 額外傷害 (疊乘): ×{:.2}\n\
+              - 敵人承受傷害 (Taken): +{:.0}%\n\
+              - 有效暴擊率 / 暴擊傷害: {:.1}% / {:.0}%\n\
+              - 雙倍傷害機率: {:.0}%\n\
+              - 有效敵人抗性: {:.1}%\n\
+            生存與防禦:\n\
+              - 生命 {:.0}, 護盾 {:.0}, 護甲 {:.0}\n\
+              - 抗性 (火/冰/電/蝕): {:.0}% / {:.0}% / {:.0}% / {:.0}%\n\
+              - 物理 EHP {:.0}, 火焰 EHP {:.0}\n\
+            已裝備槽位 ({} 件): {}\n\
+            系統測算邊際收益 Top 5: {:?}",
+            self.sandbox_bd.hero.hero_name,
+            self.sandbox_bd.hero.trait_name,
+            self.sandbox_bd.main_skill.name,
+            self.sandbox_bd.main_skill.level,
+            self.sandbox_bd.main_skill.support_names,
+            format_dps_human(diff.sandbox_dps),
+            diff.sandbox_result.avg_hit,
+            b.effective_speed,
+            b.base_flat_avg,
+            b.total_inc_pct,
+            b.more_factor,
+            b.total_taken_pct,
+            b.effective_crit_chance_pct,
+            b.effective_crit_damage_pct,
+            b.double_damage_chance_pct,
+            b.effective_enemy_res_pct,
+            self.sandbox_bd.defense.max_life,
+            self.sandbox_bd.defense.max_energy_shield,
+            self.sandbox_bd.defense.armor,
+            self.sandbox_bd.defense.fire_res_pct,
+            self.sandbox_bd.defense.cold_res_pct,
+            self.sandbox_bd.defense.lightning_res_pct,
+            self.sandbox_bd.defense.erosion_res_pct,
+            diff.sandbox_result.survival.ehp_phys,
+            diff.sandbox_result.survival.ehp_fire,
+            equipped_summary.len(),
+            if equipped_summary.is_empty() {
+                "無".to_string()
+            } else {
+                equipped_summary.join(" / ")
+            },
+            gains_top5
+        )
     }
 }
 
@@ -816,7 +914,7 @@ impl TliDesktopApp {
                                 .min_size(egui::vec2(142.0, 32.0));
                                 if ui.add(ocr_btn).clicked() {
                                     let res = capture_clipboard_image_base64();
-                                    self.run_image_ocr(GearSlot::WeaponMain, res);
+                                    self.run_image_ocr(ctx, GearSlot::WeaponMain, res);
                                 }
 
                                 if ui.button("💾 匯出").clicked() {
@@ -1873,9 +1971,21 @@ impl TliDesktopApp {
                             ui.painter().text(
                                 egui::pos2(rect.left() + 5.0, rect.top() + 5.0),
                                 egui::Align2::LEFT_TOP,
-                                "傳奇",
+                                if it.corroded { "傳奇·侵蝕" } else { "傳奇" },
                                 egui::FontId::proportional(9.0),
-                                RARITY_LEGENDARY,
+                                if it.corroded {
+                                    egui::Color32::from_rgb(248, 76, 98)
+                                } else {
+                                    RARITY_LEGENDARY
+                                },
+                            );
+                        } else if it.corroded {
+                            ui.painter().text(
+                                egui::pos2(rect.left() + 5.0, rect.top() + 5.0),
+                                egui::Align2::LEFT_TOP,
+                                "侵蝕",
+                                egui::FontId::proportional(9.0),
+                                egui::Color32::from_rgb(248, 76, 98),
                             );
                         }
                     }
@@ -2794,179 +2904,221 @@ impl TliDesktopApp {
         }
     }
 
-    /// 右側「分析」頁籤：僅當已連接 AI 模型時解鎖 AI 分析；未連接時覆蓋半透明遮罩顯示無法使用
+    /// 右側「分析」頁籤：雙軌並存（1. 免 Key 一鍵複製提示詞給網頁版 AI；2. BYOK 軟體內直連 AI 診斷）＋ 邊際收益排行
     fn ui_right_analysis_full(&mut self, ui: &mut egui::Ui, diff: &BuildDiff) {
         let ai_connected = self.llm_config.is_connected();
-        let start_pos = ui.cursor().min;
+        let summary = self.build_full_analysis_summary(diff);
 
-        let inner_resp = ui.add_enabled_ui(ai_connected, |ui| {
-            // 1. AI Deep Analysis Card
+        // 1. 免 Key 方案：永遠可用，直接複製完整提示詞貼給 ChatGPT / Gemini / Claude 網頁版
+        egui::Frame::none()
+            .fill(BG_INNER_CARD)
+            .stroke(egui::Stroke::new(1.2_f32, BRONZE_BORDER))
+            .rounding(egui::Rounding::same(6.0))
+            .inner_margin(egui::Margin::same(8.0))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.colored_label(
+                    EMBER_GOLD,
+                    egui::RichText::new("📋 方案 A：免 Key 網頁版 AI 分析").strong(),
+                );
+                ui.add_space(2.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(
+                            "適合已訂閱 ChatGPT Plus / Claude Pro / Gemini 網頁版或不想申請 API Key 的玩家：複製後直接貼進網頁對話框即可。",
+                        )
+                        .small()
+                        .color(TEXT_MUTED),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(6.0);
+                let copy_btn = egui::Button::new(
+                    egui::RichText::new("📋 一鍵複製構築分析提示詞")
+                        .color(TEXT_LIGHT)
+                        .strong(),
+                )
+                .fill(egui::Color32::from_rgb(52, 42, 24))
+                .stroke(egui::Stroke::new(1.2_f32, EMBER_GOLD))
+                .rounding(egui::Rounding::same(5.0));
+                if ui.add(copy_btn).clicked() {
+                    let prompt = build_analysis_prompt(&summary);
+                    match copy_text_to_clipboard(&prompt) {
+                        Ok(()) => {
+                            self.status_message =
+                                "✅ 已複製完整 BD 分析提示詞！請直接貼到 ChatGPT / Gemini / Claude 網頁版。".to_string();
+                        }
+                        Err(err) => {
+                            self.status_message = format!("❌ 複製到剪貼簿失敗：{}", err);
+                        }
+                    }
+                }
+            });
+
+        ui.add_space(8.0);
+
+        // 2. BYOK 軟體內直連 AI 分析卡片
+        egui::Frame::none()
+            .fill(BG_INNER_CARD)
+            .stroke(egui::Stroke::new(
+                1.2_f32,
+                if ai_connected { ARCANE_CYAN } else { STEEL_BORDER },
+            ))
+            .rounding(egui::Rounding::same(6.0))
+            .inner_margin(egui::Margin::same(8.0))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(
+                        if ai_connected { ARCANE_CYAN } else { TEXT_MUTED },
+                        egui::RichText::new("🤖 方案 B：軟體內直連 AI 診斷").strong(),
+                    );
+                    if ai_connected {
+                        ui.colored_label(
+                            GREEN_UP,
+                            egui::RichText::new(format!(
+                                "({} · {})",
+                                self.llm_config.provider.short_label(),
+                                self.llm_config.model
+                            ))
+                            .small(),
+                        );
+                    }
+                });
+                ui.add_space(4.0);
+
+                if ai_connected {
+                    ui.horizontal_wrapped(|ui| {
+                        let btn_label = if self.ai_analysis_running {
+                            "⏳ AI 分析中，請稍候..."
+                        } else {
+                            "✨ 開始 AI 分析當前構築"
+                        };
+                        let run_btn = egui::Button::new(
+                            egui::RichText::new(btn_label).color(TEXT_LIGHT).strong(),
+                        )
+                        .fill(egui::Color32::from_rgb(20, 62, 86))
+                        .stroke(egui::Stroke::new(1.2_f32, ARCANE_CYAN))
+                        .rounding(egui::Rounding::same(5.0));
+                        if ui
+                            .add_enabled(!self.ai_analysis_running, run_btn)
+                            .clicked()
+                        {
+                            self.ai_analysis_running = true;
+                            self.ai_analysis_result =
+                                "正在向 AI 傳送當前構築數據並等待分析結果...".to_string();
+                            let cfg = self.llm_config.clone();
+                            let tx = self.ai_analysis_tx.clone();
+                            let ctx_clone = ui.ctx().clone();
+                            let summary_owned = summary.clone();
+                            std::thread::spawn(move || {
+                                let res = analyze_build_with_llm(&cfg, &summary_owned);
+                                let _ = tx.send(res);
+                                ctx_clone.request_repaint();
+                            });
+                        }
+
+                        if ui.small_button("⚙ 切換模型").clicked() {
+                            self.nav_page = NavPage::Settings;
+                        }
+
+                        if !self.ai_analysis_result.is_empty() && !self.ai_analysis_running {
+                            if ui.small_button("📋 複製結果").clicked() {
+                                match copy_text_to_clipboard(&self.ai_analysis_result) {
+                                    Ok(()) => {
+                                        self.status_message = "已複製 AI 分析結果到剪貼簿。".to_string();
+                                    }
+                                    Err(err) => {
+                                        self.status_message = format!("複製失敗：{}", err);
+                                    }
+                                }
+                            }
+                        }
+                    });
+
+                    if !self.ai_analysis_result.is_empty() {
+                        ui.add_space(6.0);
+                        egui::Frame::none()
+                            .fill(BG_CANVAS)
+                            .stroke(egui::Stroke::new(1.0_f32, STEEL_DARK))
+                            .rounding(egui::Rounding::same(4.0))
+                            .inner_margin(egui::Margin::same(6.0))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&self.ai_analysis_result)
+                                            .color(TEXT_LIGHT),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                    }
+                } else {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(
+                                "尚未設定 API Key 或本機 Ollama。填入免費 Gemini API Key（或 OpenAI / DeepSeek / OpenRouter / 本機 Ollama）即可在軟體內直接一鍵診斷與截圖 OCR。",
+                            )
+                            .small()
+                            .color(TEXT_MUTED),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(6.0);
+                    let go_btn = egui::Button::new(
+                        egui::RichText::new("⚙ 前往設定 AI 模型與 API Key")
+                            .color(TEXT_LIGHT)
+                            .strong(),
+                    )
+                    .fill(egui::Color32::from_rgb(28, 66, 92))
+                    .stroke(egui::Stroke::new(1.2_f32, ARCANE_CYAN))
+                    .rounding(egui::Rounding::same(5.0));
+                    if ui.add(go_btn).clicked() {
+                        self.nav_page = NavPage::Settings;
+                    }
+                }
+            });
+
+        ui.add_space(8.0);
+        ui.colored_label(
+            EMBER_GOLD,
+            egui::RichText::new("📊 邊際收益排行（Top 排序）").strong(),
+        );
+        ui.add_space(4.0);
+
+        let gains = self.cached_gains.clone();
+        let max_pct = gains.first().map(|g| g.delta_pct.max(1.0)).unwrap_or(1.0);
+        for (idx, g) in gains.iter().enumerate() {
             egui::Frame::none()
                 .fill(BG_INNER_CARD)
-                .stroke(egui::Stroke::new(1.2_f32, if ai_connected { ARCANE_CYAN } else { STEEL_DARK }))
+                .stroke(egui::Stroke::new(1.0_f32, STEEL_DARK))
                 .rounding(egui::Rounding::same(6.0))
-                .inner_margin(egui::Margin::same(8.0))
+                .inner_margin(egui::Margin::same(6.0))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.colored_label(
-                            ARCANE_CYAN,
-                            egui::RichText::new(format!(
-                                "🤖 AI 構築深度診斷（{} · {}）",
-                                self.llm_config.provider.label(),
-                                self.llm_config.model
-                            ))
-                            .strong(),
-                        );
-                    });
-                    ui.add_space(4.0);
-                    let btn_label = if self.ai_analysis_running {
-                        "⏳ AI 分析中，請稍候..."
-                    } else {
-                        "✨ 開始 AI 分析當前構築"
-                    };
-                    if ui
-                        .add_enabled(!self.ai_analysis_running && ai_connected, egui::Button::new(btn_label))
-                        .clicked()
-                    {
-                        self.ai_analysis_running = true;
-                        self.ai_analysis_result = "正在向 AI 傳送當前構築數據並等待分析結果...".to_string();
-                        let cfg = self.llm_config.clone();
-                        let tx = self.ai_analysis_tx.clone();
-                        let ctx_clone = ui.ctx().clone();
-                        let b = &diff.sandbox_result.buckets;
-                        let summary = format!(
-                            "英雄: {} ({})\n主技能: {} Lv.{}\n當前 DPS: {:.2} (單次均傷 {:.1}, 速度 {:.2}/s)\n\
-                            8大乘區: 點傷 {:.1}, Inc +{:.0}%, More ×{:.2}, Taken +{:.0}%, 暴擊 {:.1}%/{:.0}%, 雙倍 {:.0}%, 有效敵抗 {:.1}%\n\
-                            生存: 生命 {:.0}, 護盾 {:.0}, 護甲 {:.0}, 物理 EHP {:.0}\n\
-                            輔助技能: {:?}\n\
-                            邊際收益 Top 3: {:?}",
-                            self.sandbox_bd.hero.hero_name,
-                            self.sandbox_bd.hero.trait_name,
-                            self.sandbox_bd.main_skill.name,
-                            self.sandbox_bd.main_skill.level,
-                            diff.sandbox_dps,
-                            diff.sandbox_result.avg_hit,
-                            b.effective_speed,
-                            b.base_flat_avg,
-                            b.total_inc_pct,
-                            b.more_factor,
-                            b.total_taken_pct,
-                            b.effective_crit_chance_pct,
-                            b.effective_crit_damage_pct,
-                            b.double_damage_chance_pct,
-                            b.effective_enemy_res_pct,
-                            self.sandbox_bd.defense.max_life,
-                            self.sandbox_bd.defense.max_energy_shield,
-                            self.sandbox_bd.defense.armor,
-                            diff.sandbox_result.survival.ehp_phys,
-                            self.sandbox_bd.main_skill.support_names,
-                            self.cached_gains
-                                .iter()
-                                .take(3)
-                                .map(|g| format!("{} (+{:.1}%)", g.label, g.delta_pct))
-                                .collect::<Vec<_>>()
-                        );
-                        std::thread::spawn(move || {
-                            let res = analyze_build_with_llm(&cfg, &summary);
-                            let _ = tx.send(res);
-                            ctx_clone.request_repaint();
-                        });
-                    }
-                    if !self.ai_analysis_result.is_empty() {
-                        ui.add_space(6.0);
-                        ui.label(&self.ai_analysis_result);
-                    }
-                });
-
-            ui.add_space(8.0);
-            ui.colored_label(EMBER_GOLD, egui::RichText::new("📊 邊際收益排行（Top 排序）").strong());
-            ui.add_space(4.0);
-
-            let gains = self.cached_gains.clone();
-            let max_pct = gains.first().map(|g| g.delta_pct.max(1.0)).unwrap_or(1.0);
-            for (idx, g) in gains.iter().enumerate() {
-                egui::Frame::none()
-                    .fill(BG_INNER_CARD)
-                    .stroke(egui::Stroke::new(1.0_f32, STEEL_DARK))
-                    .rounding(egui::Rounding::same(6.0))
-                    .inner_margin(egui::Margin::same(6.0))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.strong(format!("#{} {}", idx + 1, g.label));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("➕ 加入").clicked() {
-                                    if !self.sandbox_bd.custom_mods_text.is_empty() {
-                                        self.sandbox_bd.custom_mods_text.push('\n');
-                                    }
-                                    self.sandbox_bd.custom_mods_text.push_str(&g.mod_text);
-                                    self.status_message = format!("已加入自訂詞條：{}", g.mod_text);
+                        ui.strong(format!("#{} {}", idx + 1, g.label));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("➕ 加入").clicked() {
+                                if !self.sandbox_bd.custom_mods_text.is_empty() {
+                                    self.sandbox_bd.custom_mods_text.push('\n');
                                 }
-                                ui.colored_label(EMBER_ORANGE, format!("+{:.2}%", g.delta_pct));
-                            });
+                                self.sandbox_bd.custom_mods_text.push_str(&g.mod_text);
+                                self.status_message = format!("已加入自訂詞條：{}", g.mod_text);
+                            }
+                            ui.colored_label(EMBER_ORANGE, format!("+{:.2}%", g.delta_pct));
                         });
-                        paint_gradient_bar(ui, (g.delta_pct / max_pct) as f32, EMBER_ORANGE, EMBER_GOLD, 6.0);
                     });
-                ui.add_space(4.0);
-            }
-        });
-
-        // Frosted Dark Overlay Mask when AI is NOT connected (matching 91TOB locked-analysis UX!)
-        if !ai_connected {
-            let mask_rect = egui::Rect::from_min_max(
-                start_pos,
-                egui::pos2(
-                    inner_resp.response.rect.right(),
-                    inner_resp.response.rect.bottom().max(start_pos.y + 300.0),
-                ),
-            );
-            ui.painter().rect_filled(
-                mask_rect,
-                egui::Rounding::same(8.0),
-                egui::Color32::from_rgba_unmultiplied(10, 14, 22, 215),
-            );
-            ui.painter().rect_stroke(
-                mask_rect,
-                egui::Rounding::same(8.0),
-                egui::Stroke::new(1.2_f32, BRONZE_BORDER.gamma_multiply(0.7)),
-            );
-
-            let card_rect = egui::Rect::from_center_size(
-                egui::pos2(mask_rect.center().x, mask_rect.top() + 140.0),
-                egui::vec2((mask_rect.width() - 32.0).clamp(220.0, 320.0), 156.0),
-            );
-            let mut overlay_ui = ui.new_child(egui::UiBuilder::new().max_rect(card_rect));
-            egui::Frame::none()
-                .fill(egui::Color32::from_rgb(18, 24, 36))
-                .stroke(egui::Stroke::new(1.5_f32, BRONZE_BORDER))
-                .rounding(egui::Rounding::same(8.0))
-                .inner_margin(egui::Margin::same(14.0))
-                .show(&mut overlay_ui, |ui| {
-                    ui.vertical_centered(|ui| {
-                        ui.colored_label(
-                            EMBER_GOLD,
-                            egui::RichText::new("🔒 AI 分析功能尚未啟用").size(15.0).strong(),
-                        );
-                        ui.add_space(6.0);
-                        ui.colored_label(
-                            TEXT_MUTED,
-                            "目前尚未連接 AI 模型，無法使用 AI 分析。\n請前往「⚙ 設定」填入 API Key（Gemini / OpenAI / DeepSeek）或本地 Ollama。",
-                        );
-                        ui.add_space(10.0);
-                        let go_btn = egui::Button::new(
-                            egui::RichText::new("⚙ 前往設定連接 AI")
-                                .color(TEXT_LIGHT)
-                                .strong(),
-                        )
-                        .fill(egui::Color32::from_rgb(28, 66, 92))
-                        .stroke(egui::Stroke::new(1.3_f32, ARCANE_CYAN))
-                        .rounding(egui::Rounding::same(6.0));
-                        if ui.add(go_btn).clicked() {
-                            self.nav_page = NavPage::Settings;
-                        }
-                    });
+                    paint_gradient_bar(
+                        ui,
+                        (g.delta_pct / max_pct) as f32,
+                        EMBER_ORANGE,
+                        EMBER_GOLD,
+                        6.0,
+                    );
                 });
+            ui.add_space(4.0);
         }
     }
 
@@ -4305,17 +4457,14 @@ impl TliDesktopApp {
                     });
             }
             ActiveModal::Equipment(slot) => {
-                let win_w = 900.0_f32.min(max_modal_w);
+                let win_w = 1040.0_f32.min(max_modal_w);
                 let existing_vorax = self.sandbox_bd.current_vorax_slot();
                 let vorax_conflict_slot = existing_vorax.filter(|s| *s != slot);
-                if slot.is_weapon() && self.gear_modal_tab == GearModalTab::VoraxCraft {
-                    self.gear_modal_tab = GearModalTab::CraftAffixes;
-                }
-                let vorax_blocked =
-                    self.edit_gear_kind == GearKind::Vorax && vorax_conflict_slot.is_some();
+                let is_equipped = self.sandbox_bd.equipped.contains_key(&slot);
+                let mut modal_action = GearModalAction::None;
 
                 egui::Window::new(format!(
-                    "⚔ 裝備編輯：{}（傳奇 / 自製{} / OCR · 點外部關閉）",
+                    "⚔ 裝備編輯：{}（91TOB 風格 · 傳奇 / 自製{} / 侵蝕）",
                     slot.label_zh(),
                     if slot.is_weapon() { "" } else { " / 渴血" }
                 ))
@@ -4326,589 +4475,59 @@ impl TliDesktopApp {
                 .max_height(max_modal_h)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
-                    // Header with item icon preview + name + Kind badge + Save/Unequip
-                    ui.horizontal(|ui| {
-                        let (i_rect, _) =
-                            ui.allocate_exact_size(egui::vec2(48.0, 48.0), egui::Sense::hover());
-                        let hdr_col = match self.edit_gear_kind {
-                            GearKind::Vorax => egui::Color32::from_rgb(228, 48, 76),
-                            GearKind::Legendary => RARITY_LEGENDARY,
-                            GearKind::Crafted => RARITY_PRECIOUS,
-                        };
-                        ui.painter().rect(
-                            i_rect,
-                            egui::Rounding::same(6.0),
-                            BG_INNER_CARD,
-                            egui::Stroke::new(1.6_f32, hdr_col),
-                        );
-                        let icon_url = if self.edit_gear_icon_url.is_empty() {
-                            default_gear_slot_icon_url(slot)
-                        } else {
-                            self.edit_gear_icon_url.as_str()
-                        };
-                        if let Some(tex) = self.icon_cache.get_or_request(ctx, icon_url) {
-                            paint_image_contain(ui, tex, i_rect.shrink(3.0), 4.0);
-                        }
-                        ui.label("裝備名稱:");
-                        ui.text_edit_singleline(&mut self.edit_gear_name);
-                        ui.colored_label(
-                            hdr_col,
-                            egui::RichText::new(format!("[{}]", self.edit_gear_kind.label_zh())).strong(),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let save_btn = egui::Button::new(
-                                egui::RichText::new("✔ 裝上此槽位")
-                                    .color(egui::Color32::WHITE)
-                                    .strong(),
-                            )
-                            .fill(if vorax_blocked { STEEL_DARK } else { EMBER_ORANGE });
-                            if ui
-                                .add_enabled(!vorax_blocked, save_btn)
-                                .on_disabled_hover_text("全身僅限裝備 1 件渴血裝備，請先卸下原渴血裝備或使用替換按鈕")
-                                .clicked()
-                            {
-                                let final_kind = if slot.is_weapon() && self.edit_gear_kind == GearKind::Vorax {
-                                    GearKind::Crafted
-                                } else {
-                                    self.edit_gear_kind
-                                };
-                                let final_2h = slot == GearSlot::WeaponMain && self.edit_gear_two_handed;
-                                let item = EquipmentItem {
-                                    id: format!("item_{:?}", slot),
-                                    name: self.edit_gear_name.clone(),
-                                    slot,
-                                    icon_url: self.edit_gear_icon_url.clone(),
-                                    kind: final_kind,
-                                    is_two_handed: final_2h,
-                                    base_type: self.edit_gear_base_type.clone(),
-                                    affixes: self.edit_gear_preview.clone(),
-                                };
-                                self.sandbox_bd.equipped.insert(slot, item);
-                                if final_2h {
-                                    self.sandbox_bd.equipped.remove(&GearSlot::WeaponOff);
-                                    self.status_message = format!(
-                                        "已裝備雙手武器 [{}]：{}（副手槽位已自動鎖定）。",
-                                        slot.label_zh(),
-                                        self.edit_gear_name
-                                    );
-                                } else {
-                                    self.status_message = format!(
-                                        "已裝備 [{} · {}]：{}。",
-                                        slot.label_zh(),
-                                        final_kind.label_zh(),
-                                        self.edit_gear_name
-                                    );
-                                }
-                                close = true;
-                            }
-                            if self.sandbox_bd.equipped.contains_key(&slot)
-                                && ui.button("🗑 卸下").clicked()
-                            {
-                                self.sandbox_bd.equipped.remove(&slot);
-                                close = true;
-                            }
-                        });
-                    });
-
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        if ui
-                            .selectable_value(&mut self.gear_modal_tab, GearModalTab::QuickPick, "📦 傳奇裝備")
-                            .clicked()
-                        {
-                            self.edit_gear_kind = GearKind::Legendary;
-                        }
-                        if ui
-                            .selectable_value(&mut self.gear_modal_tab, GearModalTab::CraftAffixes, "🛠 自製裝備")
-                            .clicked()
-                        {
-                            self.edit_gear_kind = GearKind::Crafted;
-                        }
-                        if !slot.is_weapon() {
-                            if ui
-                                .selectable_value(&mut self.gear_modal_tab, GearModalTab::VoraxCraft, "◆ 渴血裝備（全身限1）")
-                                .clicked()
-                            {
-                                self.edit_gear_kind = GearKind::Vorax;
-                                if let Some((limb, _)) = slot.vorax_limb_info() {
-                                    if self.edit_gear_name.starts_with("新") || self.edit_gear_name.is_empty() {
-                                        self.edit_gear_name = limb.to_string();
-                                    }
-                                    self.edit_gear_base_type = limb.to_string();
-                                }
-                            }
-                        }
-                        ui.selectable_value(&mut self.gear_modal_tab, GearModalTab::OcrAndText, "📷 截圖 OCR / 文字");
-                    });
-                    ui.separator();
-
-                    egui::ScrollArea::vertical()
-                        .id_salt("equip_modal_scroll")
-                        .max_height((max_modal_h - 150.0).max(260.0))
-                        .show(ui, |ui| match self.gear_modal_tab {
-                            GearModalTab::QuickPick => {
-                                let all_leg = legendaries_for_slot(slot);
-                                // 91TOB-style Search + Sub-category Filter Bar
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label("🔍 搜尋傳奇:");
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut self.gear_search)
-                                            .hint_text("輸入裝備名稱、基底或詞綴關鍵字...")
-                                            .desired_width(220.0),
-                                    );
-                                    if !self.gear_search.is_empty() && ui.small_button("清除").clicked() {
-                                        self.gear_search.clear();
-                                    }
-                                    ui.separator();
-                                    let filters: &[&str] = match slot {
-                                        GearSlot::WeaponMain => &["全部", "單手武器", "雙手武器", "單手劍", "法杖", "爪", "匕首", "單手錘", "單手斧", "手槍", "雙手劍", "雙手斧", "弓", "弩", "火槍", "錫杖"],
-                                        GearSlot::WeaponOff => &["全部", "盾牌", "單手武器雙持"],
-                                        GearSlot::Helm | GearSlot::Chest | GearSlot::Gloves | GearSlot::Boots => &["全部", "力量", "敏捷", "智慧"],
-                                        _ => &["全部"],
-                                    };
-                                    if !filters.contains(&self.gear_sub_filter.as_str()) {
-                                        self.gear_sub_filter = "全部".to_string();
-                                    }
-                                    for f in filters {
-                                        ui.selectable_value(&mut self.gear_sub_filter, (*f).to_string(), *f);
-                                    }
-                                });
-                                ui.add_space(4.0);
-
-                                let gq = self.gear_search.trim().to_lowercase();
-                                let filtered: Vec<_> = all_leg
-                                    .into_iter()
-                                    .filter(|p| {
-                                        let sub_ok = match self.gear_sub_filter.as_str() {
-                                            "全部" => true,
-                                            "單手武器" | "單手武器雙持" => p.slot == GearSlot::WeaponMain && !p.is_two_handed,
-                                            "雙手武器" => p.is_two_handed,
-                                            "盾牌" => p.slot == GearSlot::WeaponOff,
-                                            other => p.base_type.contains(other),
-                                        };
-                                        let q_ok = gq.is_empty()
-                                            || p.name.to_lowercase().contains(&gq)
-                                            || p.base_type.to_lowercase().contains(&gq)
-                                            || p.raw_affixes.to_lowercase().contains(&gq);
-                                        sub_ok && q_ok
-                                    })
-                                    .collect();
-
-                                ui.weak(format!(
-                                    "編年史全量傳奇裝備（共 {} 件符合 · 懸停檢視完整詞綴 · 點擊立即裝備）：",
-                                    filtered.len()
-                                ));
-                                ui.add_space(4.0);
-
-                                egui::Grid::new("gear_quick_grid")
-                                    .spacing([10.0, 10.0])
-                                    .show(ui, |ui| {
-                                        for (i, preset) in filtered.iter().enumerate() {
-                                            let (rect, r) = ui.allocate_exact_size(
-                                                egui::vec2(272.0, 94.0),
-                                                egui::Sense::click(),
-                                            );
-                                            let hovered = r.hovered();
-                                            ui.painter().rect(
-                                                rect,
-                                                egui::Rounding::same(6.0),
-                                                BG_INNER_CARD,
-                                                egui::Stroke::new(
-                                                    if hovered { 2.0_f32 } else { 1.2_f32 },
-                                                    if hovered { ARCANE_CYAN } else { RARITY_LEGENDARY },
-                                                ),
-                                            );
-                                            let p_rect = egui::Rect::from_min_size(
-                                                egui::pos2(rect.left() + 8.0, rect.top() + 8.0),
-                                                egui::vec2(52.0, 76.0),
-                                            );
-                                            if ui.is_rect_visible(p_rect) {
-                                                if let Some(tex) =
-                                                    self.icon_cache.get_or_request(ctx, preset.icon_url)
-                                                {
-                                                    paint_image_contain(ui, tex, p_rect, 4.0);
-                                                }
-                                            }
-                                            let hand_prefix = if slot == GearSlot::WeaponMain {
-                                                if preset.is_two_handed { "[雙手] " } else { "[單手] " }
-                                            } else {
-                                                ""
-                                            };
-                                            ui.painter().text(
-                                                egui::pos2(p_rect.right() + 8.0, rect.top() + 17.0),
-                                                egui::Align2::LEFT_CENTER,
-                                                format!("{}{} ({})", hand_prefix, preset.name, preset.base_type),
-                                                egui::FontId::proportional(11.8),
-                                                if preset.is_two_handed { EMBER_ORANGE } else { RARITY_LEGENDARY },
-                                            );
-                                            for (li, aff) in preset.raw_affixes.lines().take(3).enumerate() {
-                                                let short_aff: String = aff.chars().take(24).collect();
-                                                ui.painter().text(
-                                                    egui::pos2(
-                                                        p_rect.right() + 8.0,
-                                                        rect.top() + 38.0 + (li as f32) * 15.0,
-                                                    ),
-                                                    egui::Align2::LEFT_CENTER,
-                                                    short_aff,
-                                                    egui::FontId::proportional(10.0),
-                                                    TEXT_LIGHT,
-                                                );
-                                            }
-                                            let tip = format!(
-                                                "【{} · {}】{}\n{}\n\n（點擊立即裝備至 [{}]）",
-                                                preset.base_type,
-                                                if preset.is_two_handed { "雙手" } else { "單手/防具" },
-                                                preset.name,
-                                                preset.raw_affixes,
-                                                slot.label_zh()
-                                            );
-                                            if r.on_hover_text(tip).clicked() {
-                                                let affixes = parse_affix_block(
-                                                    preset.calc_affixes,
-                                                    0.95,
-                                                    0.85,
-                                                );
-                                                let item = EquipmentItem {
-                                                    id: format!("item_{:?}", slot),
-                                                    name: preset.name.to_string(),
-                                                    slot,
-                                                    icon_url: preset.icon_url.to_string(),
-                                                    kind: GearKind::Legendary,
-                                                    is_two_handed: slot == GearSlot::WeaponMain && preset.is_two_handed,
-                                                    base_type: preset.base_type.to_string(),
-                                                    affixes,
-                                                };
-                                                self.sandbox_bd.equipped.insert(slot, item);
-                                                if slot == GearSlot::WeaponMain && preset.is_two_handed {
-                                                    self.sandbox_bd.equipped.remove(&GearSlot::WeaponOff);
-                                                    self.status_message = format!(
-                                                        "已裝備雙手傳奇 [{}]：{}（副手槽位已自動鎖定）",
-                                                        slot.label_zh(),
-                                                        preset.name
-                                                    );
-                                                } else {
-                                                    self.status_message = format!(
-                                                        "已裝備傳奇 [{}]：{}",
-                                                        slot.label_zh(),
-                                                        preset.name
-                                                    );
-                                                }
-                                                close = true;
-                                            }
-                                            if (i + 1) % 3 == 0 {
-                                                ui.end_row();
-                                            }
-                                        }
-                                    });
-                            }
-                            GearModalTab::CraftAffixes => {
-                                self.edit_gear_kind = GearKind::Crafted;
-                                // Main-hand weapon base selector (1H vs 2H!)
-                                if slot == GearSlot::WeaponMain {
-                                    egui::Frame::none()
-                                        .fill(BG_INNER_CARD)
-                                        .stroke(egui::Stroke::new(1.0_f32, BRONZE_DARK))
-                                        .rounding(egui::Rounding::same(6.0))
-                                        .inner_margin(egui::Margin::same(8.0))
-                                        .show(ui, |ui| {
-                                            ui.horizontal_wrapped(|ui| {
-                                                ui.strong("武器基底類型:");
-                                                egui::ComboBox::from_id_salt("craft_weapon_base_combo")
-                                                    .selected_text(format!(
-                                                        "{} ({})",
-                                                        if self.edit_gear_base_type.is_empty() {
-                                                            "單手劍"
-                                                        } else {
-                                                            self.edit_gear_base_type.as_str()
-                                                        },
-                                                        if self.edit_gear_two_handed { "雙手" } else { "單手" }
-                                                    ))
-                                                    .show_ui(ui, |ui| {
-                                                        for (bname, is_2h) in WEAPON_BASE_TYPES {
-                                                            let lbl = format!(
-                                                                "{} ({})",
-                                                                bname,
-                                                                if *is_2h { "雙手 · 鎖副手" } else { "單手" }
-                                                            );
-                                                            if ui
-                                                                .selectable_label(
-                                                                    self.edit_gear_base_type == *bname,
-                                                                    lbl,
-                                                                )
-                                                                .clicked()
-                                                            {
-                                                                self.edit_gear_base_type = (*bname).to_string();
-                                                                self.edit_gear_two_handed = *is_2h;
-                                                                if self.edit_gear_name.starts_with("新") {
-                                                                    self.edit_gear_name = format!("自製{}", bname);
-                                                                }
-                                                            }
-                                                        }
-                                                    });
-                                                if self.edit_gear_two_handed {
-                                                    ui.colored_label(
-                                                        EMBER_ORANGE,
-                                                        "⚠ 已選雙手武器基底：裝上後副手槽位將鎖定禁止輸入",
-                                                    );
-                                                } else {
-                                                    ui.colored_label(GREEN_UP, "● 單手武器：可搭配副手盾牌/法器");
-                                                }
-                                            });
-                                        });
-                                    ui.add_space(6.0);
-                                }
-
-                                ui.horizontal_wrapped(|ui| {
-                                    for cat in AFFIX_CATEGORIES {
-                                        ui.selectable_value(
-                                            &mut self.craft_category,
-                                            (*cat).to_string(),
-                                            *cat,
-                                        );
-                                    }
-                                });
-                                let filtered_tpls: Vec<(usize, _)> = AFFIX_TEMPLATES
-                                    .iter()
-                                    .enumerate()
-                                    .filter(|(_, t)| {
-                                        self.craft_category == "全部"
-                                            || t.category == self.craft_category
-                                    })
-                                    .collect();
-                                if !filtered_tpls.is_empty() {
-                                    if !filtered_tpls.iter().any(|(i, _)| *i == self.craft_template_idx) {
-                                        self.craft_template_idx = filtered_tpls[0].0;
-                                        let (a, b) = extract_template_numbers(filtered_tpls[0].1.mod_text);
-                                        self.craft_val1 = a;
-                                        self.craft_val2 = b;
-                                    }
-                                    let cur = &AFFIX_TEMPLATES[self.craft_template_idx];
-                                    ui.horizontal_wrapped(|ui| {
-                                        egui::ComboBox::from_id_salt("gear_craft_combo")
-                                            .selected_text(cur.label)
-                                            .show_ui(ui, |ui| {
-                                                for (idx, t) in &filtered_tpls {
-                                                    if ui
-                                                        .selectable_value(
-                                                            &mut self.craft_template_idx,
-                                                            *idx,
-                                                            t.label,
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        let (a, b) = extract_template_numbers(t.mod_text);
-                                                        self.craft_val1 = a;
-                                                        self.craft_val2 = b;
-                                                    }
-                                                }
-                                            });
-                                        let is_range = cur.mod_text.contains('-');
-                                        ui.add(egui::DragValue::new(&mut self.craft_val1).speed(1.0));
-                                        if is_range {
-                                            ui.label("~");
-                                            ui.add(egui::DragValue::new(&mut self.craft_val2).speed(1.0));
-                                        }
-                                        if ui.button("➕ 加入詞綴").clicked() {
-                                            let line = format_affix_template_with_values(
-                                                cur,
-                                                self.craft_val1,
-                                                self.craft_val2,
-                                            );
-                                            if !self.edit_gear_text.is_empty() {
-                                                self.edit_gear_text.push('\n');
-                                            }
-                                            self.edit_gear_text.push_str(&line);
-                                            self.edit_gear_preview =
-                                                parse_affix_block(&self.edit_gear_text, 0.95, 0.85);
-                                        }
-                                    });
-                                }
-                                ui.separator();
-                                ui.strong(format!("目前自製裝備詞綴（{} 條）：", self.edit_gear_preview.len()));
-                                let mut remove_line: Option<usize> = None;
-                                for (idx, affix) in self.edit_gear_preview.iter_mut().enumerate() {
-                                    ui.horizontal(|ui| {
-                                        let (b, c) = match affix.verification_status {
-                                            VerificationStatus::Verified => ("OK", GREEN_UP),
-                                            VerificationStatus::Unverified => ("UNVERIFIED", RARITY_RARE),
-                                        };
-                                        ui.colored_label(c, format!("[{}]", b));
-                                        ui.label(format!("{} → {}", affix.raw_text, affix.bucket.label_zh()));
-                                        if ui.small_button("✖").clicked() {
-                                            remove_line = Some(idx);
-                                        }
-                                    });
-                                }
-                                if let Some(idx) = remove_line {
-                                    self.edit_gear_preview.remove(idx);
-                                    self.edit_gear_text = self
-                                        .edit_gear_preview
-                                        .iter()
-                                        .map(|a| a.raw_text.as_str())
-                                        .collect::<Vec<_>>()
-                                        .join("\n");
-                                }
-                            }
-                            GearModalTab::VoraxCraft => {
-                                self.edit_gear_kind = GearKind::Vorax;
-                                let (limb_name, limb_desc) = slot
-                                    .vorax_limb_info()
-                                    .unwrap_or(("渴血肢體", "非武器部位渴血裝備"));
-                                let vorax_red = egui::Color32::from_rgb(228, 48, 76);
-
-                                egui::Frame::none()
-                                    .fill(egui::Color32::from_rgb(36, 16, 22))
-                                    .stroke(egui::Stroke::new(1.3_f32, vorax_red))
-                                    .rounding(egui::Rounding::same(6.0))
-                                    .inner_margin(egui::Margin::same(8.0))
-                                    .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.colored_label(
-                                            vorax_red,
-                                            egui::RichText::new(format!("◆ {}（{}）", limb_name, limb_desc))
-                                                .strong(),
-                                        );
-                                        ui.weak("規則：除武器外之 8 部位皆可縫合渴血肢體，但全身最多同時穿戴 1 件渴血裝備。");
-                                        if let Some(other) = vorax_conflict_slot {
-                                            ui.add_space(4.0);
-                                            ui.horizontal_wrapped(|ui| {
-                                                ui.colored_label(
-                                                    EMBER_GOLD,
-                                                    format!(
-                                                        "⚠ 全身已於 [{}] 裝備渴血裝備（上限 1 件）！",
-                                                        other.label_zh()
-                                                    ),
-                                                );
-                                                if ui
-                                                    .button(format!("🔄 卸下 [{}] 渴血並改裝於此", other.label_zh()))
-                                                    .clicked()
-                                                {
-                                                    self.sandbox_bd.equipped.remove(&other);
-                                                    let item = EquipmentItem {
-                                                        id: format!("item_{:?}", slot),
-                                                        name: if self.edit_gear_name.is_empty() {
-                                                            limb_name.to_string()
-                                                        } else {
-                                                            self.edit_gear_name.clone()
-                                                        },
-                                                        slot,
-                                                        icon_url: self.edit_gear_icon_url.clone(),
-                                                        kind: GearKind::Vorax,
-                                                        is_two_handed: false,
-                                                        base_type: limb_name.to_string(),
-                                                        affixes: self.edit_gear_preview.clone(),
-                                                    };
-                                                    self.sandbox_bd.equipped.insert(slot, item);
-                                                    self.status_message = format!(
-                                                        "已卸下 [{}] 並將渴血裝備改裝至 [{}]！",
-                                                        other.label_zh(),
-                                                        slot.label_zh()
-                                                    );
-                                                    close = true;
-                                                }
-                                            });
-                                        }
-                                    });
-
-                                ui.add_space(6.0);
-                                ui.strong("快捷縫合渴血器官詞綴（點擊直接加入）：");
-                                ui.add_space(4.0);
-                                egui::Grid::new("vorax_affix_quick_grid")
-                                    .spacing([8.0, 6.0])
-                                    .show(ui, |ui| {
-                                        for (i, (tier, lbl, mod_txt)) in
-                                            VORAX_AFFIX_TEMPLATES.iter().enumerate()
-                                        {
-                                            let t_col = match *tier {
-                                                "傳奇核心" => RARITY_LEGENDARY,
-                                                "畸化侵蝕" => RARITY_PRECIOUS,
-                                                _ => vorax_red,
-                                            };
-                                            let btn = egui::Button::new(
-                                                egui::RichText::new(format!("[{}] {}", tier, lbl))
-                                                    .size(11.0)
-                                                    .color(TEXT_LIGHT),
-                                            )
-                                            .fill(BG_INNER_CARD)
-                                            .stroke(egui::Stroke::new(1.0_f32, t_col.gamma_multiply(0.75)))
-                                            .min_size(egui::vec2(260.0, 26.0));
-                                            if ui.add(btn).clicked() {
-                                                if !self.edit_gear_text.is_empty() {
-                                                    self.edit_gear_text.push('\n');
-                                                }
-                                                self.edit_gear_text.push_str(mod_txt);
-                                                self.edit_gear_preview =
-                                                    parse_affix_block(&self.edit_gear_text, 0.95, 0.85);
-                                            }
-                                            if (i + 1) % 3 == 0 {
-                                                ui.end_row();
-                                            }
-                                        }
-                                    });
-
-                                ui.separator();
-                                ui.strong(format!("目前渴血縫合詞綴（{} 條）：", self.edit_gear_preview.len()));
-                                let mut remove_v: Option<usize> = None;
-                                for (idx, affix) in self.edit_gear_preview.iter().enumerate() {
-                                    ui.horizontal(|ui| {
-                                        ui.colored_label(vorax_red, "[渴血]");
-                                        ui.label(format!("{} → {}", affix.raw_text, affix.bucket.label_zh()));
-                                        if ui.small_button("✖").clicked() {
-                                            remove_v = Some(idx);
-                                        }
-                                    });
-                                }
-                                if let Some(idx) = remove_v {
-                                    self.edit_gear_preview.remove(idx);
-                                    self.edit_gear_text = self
-                                        .edit_gear_preview
-                                        .iter()
-                                        .map(|a| a.raw_text.as_str())
-                                        .collect::<Vec<_>>()
-                                        .join("\n");
-                                }
-                            }
-                            GearModalTab::OcrAndText => {
-                                ui.horizontal(|ui| {
-                                    if ui.button("📋 剪貼簿截圖 OCR (Win+Shift+S)").clicked() {
-                                        let res = capture_clipboard_image_base64();
-                                        self.run_image_ocr(slot, res);
-                                    }
-                                    if ui.button("🖥 主螢幕擷取 OCR").clicked() {
-                                        let res = capture_primary_screen_base64()
-                                            .map(|(b, w, h)| (b, w as usize, h as usize));
-                                        self.run_image_ocr(slot, res);
-                                    }
-                                });
-                                if ui
-                                    .add(
-                                        egui::TextEdit::multiline(&mut self.edit_gear_text)
-                                            .desired_rows(6)
-                                            .desired_width(f32::INFINITY),
-                                    )
-                                    .changed()
-                                {
-                                    self.edit_gear_preview =
-                                        parse_affix_block(&self.edit_gear_text, 0.95, 0.85);
-                                }
-                                for affix in &mut self.edit_gear_preview {
-                                    ui.horizontal(|ui| {
-                                        let (b, c) = match affix.verification_status {
-                                            VerificationStatus::Verified => ("OK", GREEN_UP),
-                                            VerificationStatus::Unverified => ("UNVERIFIED", RARITY_RARE),
-                                        };
-                                        ui.colored_label(c, format!("[{}]", b));
-                                        ui.label(format!("{} → {}", affix.raw_text, affix.bucket.label_zh()));
-                                        if affix.verification_status == VerificationStatus::Unverified
-                                            && ui.small_button("人工確認").clicked()
-                                        {
-                                            affix.verification_status = VerificationStatus::Verified;
-                                        }
-                                    });
-                                }
-                            }
-                        });
+                    modal_action = show_gear_editor_modal(
+                        ui,
+                        ctx,
+                        slot,
+                        &mut self.gear_editor,
+                        &mut self.icon_cache,
+                        is_equipped,
+                        vorax_conflict_slot,
+                        max_modal_h,
+                    );
                 });
+
+                match modal_action {
+                    GearModalAction::None => {}
+                    GearModalAction::Close => close = true,
+                    GearModalAction::Unequip => {
+                        self.sandbox_bd.equipped.remove(&slot);
+                        self.status_message = format!("已卸下 [{}] 裝備。", slot.label_zh());
+                        close = true;
+                    }
+                    GearModalAction::SaveItem { item, remove_vorax_slot } => {
+                        if let Some(other) = remove_vorax_slot {
+                            self.sandbox_bd.equipped.remove(&other);
+                        }
+                        let is_2h = item.is_two_handed && slot == GearSlot::WeaponMain;
+                        let item_name = item.name.clone();
+                        let kind_lbl = item.kind.label_zh();
+                        let corr_lbl = if item.corroded { " · 已侵蝕" } else { "" };
+                        self.sandbox_bd.equipped.insert(slot, item);
+                        if is_2h {
+                            self.sandbox_bd.equipped.remove(&GearSlot::WeaponOff);
+                            self.status_message = format!(
+                                "已裝備雙手武器 [{} · {}{}]：{}（副手槽位已自動鎖定）。",
+                                slot.label_zh(), kind_lbl, corr_lbl, item_name
+                            );
+                        } else {
+                            self.status_message = format!(
+                                "已裝備 [{} · {}{}]：{}。",
+                                slot.label_zh(), kind_lbl, corr_lbl, item_name
+                            );
+                        }
+                        close = true;
+                    }
+                    GearModalAction::RequestClipboardOcr => {
+                        let res = capture_clipboard_image_base64();
+                        self.run_image_ocr(ctx, slot, res);
+                    }
+                    GearModalAction::RequestScreenOcr => {
+                        let res = capture_primary_screen_base64()
+                            .map(|(b, w, h)| (b, w as usize, h as usize));
+                        self.run_image_ocr(ctx, slot, res);
+                    }
+                }
             }
             ActiveModal::SlateEditor => {
                 // 嚴格固定 PX 寬高（並夾限於螢幕可視範圍內，絕不超出視窗邊界）
@@ -5091,38 +4710,378 @@ impl TliDesktopApp {
 
             ui.add_space(12.0);
             beveled_panel(ui, STEEL_BORDER, STEEL_DARK, |ui| {
-                ui.colored_label(
-                    ARCANE_CYAN,
-                    egui::RichText::new("⚙ 多模態 OCR / LLM Provider 設定").strong(),
-                );
+                let mut llm_dirty = false;
+                let provider = self.llm_config.provider;
+                let is_ready = self.llm_config.is_connected();
+
+                // Header + Live Connection Status Badge
                 ui.horizontal_wrapped(|ui| {
-                    for kind in [
-                        LlmProviderKind::Gemini,
-                        LlmProviderKind::OpenAI,
-                        LlmProviderKind::DeepSeek,
-                        LlmProviderKind::Ollama,
-                    ] {
-                        if ui
-                            .selectable_value(&mut self.llm_config.provider, kind, kind.label())
-                            .clicked()
-                        {
+                    ui.colored_label(
+                        ARCANE_CYAN,
+                        egui::RichText::new("🤖 AI 模型連線與 API Key 設定").strong(),
+                    );
+                    let (badge_text, badge_color) = match &self.llm_test_status {
+                        Some(Ok(_)) => ("● 已驗證可用", GREEN_UP),
+                        Some(Err(_)) => ("● 連線驗證失敗", RED_DOWN),
+                        None if is_ready => ("● 已填寫（建議點測試連線）", EMBER_GOLD),
+                        None => ("● 尚未設定 API Key", TEXT_MUTED),
+                    };
+                    ui.colored_label(badge_color, egui::RichText::new(badge_text).small().strong());
+                });
+
+                ui.add_space(6.0);
+
+                // Clear User Explanation Box (Web Subscription vs API Key & Dual Mode!)
+                egui::Frame::none()
+                    .fill(egui::Color32::from_rgb(18, 28, 42))
+                    .stroke(egui::Stroke::new(1.0_f32, BRONZE_BORDER.gamma_multiply(0.85)))
+                    .rounding(egui::Rounding::same(6.0))
+                    .inner_margin(egui::Margin::same(8.0))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.colored_label(
+                            EMBER_GOLD,
+                            egui::RichText::new("💡 使用前必看：API Key 與網頁版訂閱差異").small().strong(),
+                        );
+                        ui.add_space(2.0);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(
+                                    "• 網頁月費訂閱（ChatGPT Plus / Claude Pro / Gemini 進階版）與開發者 API Key 是分開計費的，無法直接把月費帳號當 API Key 使用。\n\
+                                     • 【免費直連推薦】選下方「Gemini」，用一般 Google 帳號到 AI Studio 即可免費領取 API Key（免綁卡），或安裝本機「Ollama」完全免費離線跑。\n\
+                                     • 【不想申請 Key？】也可免填任何金鑰，直接到右側「分析」頁點「📋 一鍵複製構築分析提示詞」，貼進你平常用的 ChatGPT / Gemini / Claude 網頁版照樣分析！\n\
+                                     • 【隱私安全】你的 API Key 僅儲存在本機電腦，不會上傳到任何第三方伺服器；匯出 BD 檔案時也不會包含金鑰。",
+                                )
+                                .small()
+                                .color(TEXT_LIGHT),
+                            )
+                            .wrap(),
+                        );
+                    });
+
+                ui.add_space(10.0);
+
+                // Step 1: Provider Selection
+                ui.colored_label(
+                    TEXT_LIGHT,
+                    egui::RichText::new("1. 選擇 AI 服務商").strong(),
+                );
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    for &kind in LlmProviderKind::ALL {
+                        let selected = self.llm_config.provider == kind;
+                        if ui.selectable_label(selected, kind.label()).clicked() && !selected {
+                            self.llm_config.provider = kind;
                             self.llm_config.base_url = kind.default_base_url().to_string();
                             self.llm_config.model = kind.default_model().to_string();
+                            self.llm_test_status = None;
+                            llm_dirty = true;
                         }
                     }
                 });
-                ui.horizontal(|ui| {
-                    ui.label("API Key:");
-                    ui.add(egui::TextEdit::singleline(&mut self.llm_config.api_key).password(true));
+                ui.add_space(4.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(self.llm_config.provider.provider_guide_note())
+                            .small()
+                            .color(TEXT_MUTED),
+                    )
+                    .wrap(),
+                );
+
+                ui.add_space(10.0);
+
+                // Step 2: Model Selection (Preset Dropdown + Custom Model ID + Ollama Auto-Detect)
+                let cur_provider = self.llm_config.provider;
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(
+                        TEXT_LIGHT,
+                        egui::RichText::new("2. 選擇 AI 模型").strong(),
+                    );
+                    if self.llm_config.supports_vision() {
+                        ui.colored_label(
+                            GREEN_UP,
+                            egui::RichText::new("🖼 支援 BD 分析 ＋ 裝備截圖 OCR").small(),
+                        );
+                    } else {
+                        ui.colored_label(
+                            EMBER_ORANGE,
+                            egui::RichText::new("📝 僅支援 BD 文字分析（不支援截圖 OCR）").small(),
+                        );
+                    }
                 });
-                ui.horizontal(|ui| {
-                    ui.label("Model:");
-                    ui.text_edit_singleline(&mut self.llm_config.model);
+                ui.add_space(4.0);
+
+                let presets = cur_provider.model_presets();
+                let current_preset_label = presets
+                    .iter()
+                    .find(|p| p.id.eq_ignore_ascii_case(self.llm_config.model.trim()))
+                    .map(|p| {
+                        let tag = if p.supports_vision { "🖼" } else { "📝" };
+                        format!("{} {} ({})", tag, p.display_name, p.id)
+                    })
+                    .unwrap_or_else(|| format!("✏ 自訂模型: {}", self.llm_config.model));
+
+                let combo_w = (ui.available_width() - 16.0).clamp(180.0, 520.0);
+                egui::ComboBox::from_id_salt("llm_model_preset_combo")
+                    .width(combo_w)
+                    .selected_text(current_preset_label)
+                    .show_ui(ui, |ui| {
+                        for preset in presets {
+                            let tag = if preset.supports_vision { "🖼" } else { "📝" };
+                            let label = format!(
+                                "{} {}  —  {}",
+                                tag, preset.display_name, preset.note
+                            );
+                            let is_cur = self.llm_config.model.eq_ignore_ascii_case(preset.id);
+                            if ui.selectable_label(is_cur, label).clicked() {
+                                self.llm_config.model = preset.id.to_string();
+                                self.llm_test_status = None;
+                                llm_dirty = true;
+                            }
+                        }
+                    });
+
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("自訂 Model ID:");
+                    let edit_w = (ui.available_width() - 120.0).clamp(150.0, 380.0);
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.llm_config.model)
+                                .desired_width(edit_w)
+                                .hint_text("可手動輸入任意新模型代號"),
+                        )
+                        .changed()
+                    {
+                        self.llm_test_status = None;
+                        llm_dirty = true;
+                    }
                 });
-                ui.horizontal(|ui| {
-                    ui.label("Base URL:");
-                    ui.text_edit_singleline(&mut self.llm_config.base_url);
+
+                // Ollama-specific: Auto-detect locally installed models
+                if cur_provider == LlmProviderKind::Ollama {
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let btn_text = if self.ollama_models_loading {
+                            "⏳ 正在掃描本機 Ollama..."
+                        } else {
+                            "🔍 偵測本機已安裝模型"
+                        };
+                        if ui
+                            .add_enabled(!self.ollama_models_loading, egui::Button::new(btn_text))
+                            .clicked()
+                        {
+                            self.ollama_models_loading = true;
+                            self.ollama_models_status = "正在查詢本機 Ollama...".to_string();
+                            let base = self.llm_config.base_url.clone();
+                            let tx = self.ollama_models_tx.clone();
+                            let ctx_clone = ui.ctx().clone();
+                            std::thread::spawn(move || {
+                                let res = fetch_ollama_models(&base);
+                                let _ = tx.send(res);
+                                ctx_clone.request_repaint();
+                            });
+                        }
+                        if !self.ollama_models_status.is_empty() {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&self.ollama_models_status)
+                                        .small()
+                                        .color(TEXT_MUTED),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    });
+                    if !self.ollama_detected_models.is_empty() {
+                        ui.add_space(4.0);
+                        let detected = self.ollama_detected_models.clone();
+                        ui.horizontal_wrapped(|ui| {
+                            ui.weak("本機模型:");
+                            for m in detected {
+                                let active = self.llm_config.model == m;
+                                if ui.selectable_label(active, &m).clicked() {
+                                    self.llm_config.model = m;
+                                    self.llm_test_status = None;
+                                    llm_dirty = true;
+                                }
+                            }
+                        });
+                    }
+                }
+
+                ui.add_space(10.0);
+
+                // Step 3: API Key Input (with Show/Hide, Paste, Clear, Official Link)
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(
+                        TEXT_LIGHT,
+                        egui::RichText::new(if cur_provider.requires_api_key() {
+                            "3. 填入 API Key"
+                        } else {
+                            "3. API Key（本機 Ollama 免填）"
+                        })
+                        .strong(),
+                    );
+                    if let Some(url) = cur_provider.api_key_url() {
+                        if ui
+                            .link(egui::RichText::new(cur_provider.api_key_url_label()).small())
+                            .clicked()
+                        {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                        }
+                    }
                 });
+                ui.add_space(4.0);
+
+                let key_w = (ui.available_width() - 16.0).clamp(180.0, 560.0);
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.llm_config.api_key)
+                            .password(!self.show_api_key)
+                            .desired_width(key_w)
+                            .hint_text(cur_provider.api_key_placeholder()),
+                    )
+                    .changed()
+                {
+                    self.llm_test_status = None;
+                    llm_dirty = true;
+                }
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    let eye_lbl = if self.show_api_key {
+                        "🙈 隱藏 Key"
+                    } else {
+                        "👁 顯示 Key"
+                    };
+                    if ui.small_button(eye_lbl).clicked() {
+                        self.show_api_key = !self.show_api_key;
+                    }
+                    if ui.small_button("📋 從剪貼簿貼上").clicked() {
+                        match read_text_from_clipboard() {
+                            Ok(text) => {
+                                let cleaned = text.trim().to_string();
+                                if cleaned.is_empty() {
+                                    self.status_message = "剪貼簿中沒有文字內容。".to_string();
+                                } else {
+                                    self.llm_config.api_key = cleaned;
+                                    self.llm_test_status = None;
+                                    llm_dirty = true;
+                                    self.status_message = "已從剪貼簿貼上 API Key 並自動儲存。".to_string();
+                                }
+                            }
+                            Err(err) => {
+                                self.status_message = format!("讀取剪貼簿失敗：{}", err);
+                            }
+                        }
+                    }
+                    if !self.llm_config.api_key.is_empty() {
+                        if ui.small_button("🗑 清除 Key").clicked() {
+                            self.llm_config.api_key.clear();
+                            self.llm_test_status = None;
+                            llm_dirty = true;
+                            self.status_message = "已清除 API Key。".to_string();
+                        }
+                    }
+                });
+
+                ui.add_space(10.0);
+
+                // Step 4: Advanced Endpoint (Base URL)
+                ui.colored_label(
+                    TEXT_LIGHT,
+                    egui::RichText::new("4. API 端點位址（Base URL，一般使用預設即可）").strong(),
+                );
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    let url_w = (ui.available_width() - 120.0).clamp(160.0, 440.0);
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.llm_config.base_url)
+                                .desired_width(url_w),
+                        )
+                        .changed()
+                    {
+                        self.llm_test_status = None;
+                        llm_dirty = true;
+                    }
+                    if ui.small_button("↺ 恢復預設").clicked() {
+                        self.llm_config.base_url = cur_provider.default_base_url().to_string();
+                        self.llm_test_status = None;
+                        llm_dirty = true;
+                    }
+                });
+
+                ui.add_space(10.0);
+
+                // Step 5: Test Connection & Auto-Save Bar
+                ui.horizontal_wrapped(|ui| {
+                    let test_lbl = if self.llm_test_running {
+                        "⏳ 正在測試連線..."
+                    } else {
+                        "🔌 測試連線"
+                    };
+                    let test_btn = egui::Button::new(
+                        egui::RichText::new(test_lbl).color(TEXT_LIGHT).strong(),
+                    )
+                    .fill(egui::Color32::from_rgb(20, 62, 86))
+                    .stroke(egui::Stroke::new(1.2_f32, ARCANE_CYAN))
+                    .rounding(egui::Rounding::same(5.0));
+                    if ui
+                        .add_enabled(!self.llm_test_running, test_btn)
+                        .clicked()
+                    {
+                        self.save_session_now();
+                        self.llm_test_running = true;
+                        self.llm_test_status = None;
+                        let cfg = self.llm_config.clone();
+                        let tx = self.llm_test_tx.clone();
+                        let ctx_clone = ui.ctx().clone();
+                        std::thread::spawn(move || {
+                            let res = test_llm_connection(&cfg);
+                            let _ = tx.send(res);
+                            ctx_clone.request_repaint();
+                        });
+                    }
+                    ui.colored_label(
+                        TEXT_MUTED,
+                        egui::RichText::new("💾 修改會自動即時儲存至本機").small(),
+                    );
+                });
+
+                if let Some(status) = &self.llm_test_status {
+                    ui.add_space(6.0);
+                    let (bg, border, color, msg) = match status {
+                        Ok(s) => (
+                            egui::Color32::from_rgb(16, 40, 28),
+                            GREEN_UP,
+                            GREEN_UP,
+                            s.as_str(),
+                        ),
+                        Err(e) => (
+                            egui::Color32::from_rgb(46, 20, 22),
+                            RED_DOWN,
+                            RED_DOWN,
+                            e.as_str(),
+                        ),
+                    };
+                    egui::Frame::none()
+                        .fill(bg)
+                        .stroke(egui::Stroke::new(1.0_f32, border))
+                        .rounding(egui::Rounding::same(5.0))
+                        .inner_margin(egui::Margin::same(8.0))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.add(egui::Label::new(egui::RichText::new(msg).color(color)).wrap());
+                        });
+                }
+
+                if llm_dirty {
+                    self.save_session_now();
+                }
+
+                ui.add_space(8.0);
                 ui.separator();
                 if ui.button("🔄 重置整個 BD 為預設範例").clicked() {
                     let mut fresh = BuildContext::default();
@@ -5131,9 +5090,20 @@ impl TliDesktopApp {
                     self.baseline_bd = fresh;
                     self.status_message = "已重置為預設範例 BD。".to_string();
                 }
+                let _ = provider;
             });
         });
     }
+}
+
+fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
+    let mut cb = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+    cb.set_text(text.to_string()).map_err(|e| e.to_string())
+}
+
+fn read_text_from_clipboard() -> Result<String, String> {
+    let mut cb = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+    cb.get_text().map_err(|e| e.to_string())
 }
 
 pub fn apply_font_scale(ctx: &egui::Context, scale: f32) {

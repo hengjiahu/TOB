@@ -43,6 +43,10 @@ fn test_baseline_vs_sandbox_slate_and_gear_diff() {
             kind: GearKind::Crafted,
             is_two_handed: false,
             base_type: "法杖".into(),
+            corroded: false,
+            req_level: 86,
+            base_stats: String::new(),
+            structured_affixes: Vec::new(),
             affixes: vec![parse_affix_line("額外 +20% 火焰傷害", 0.95, 0.85)],
         },
     );
@@ -758,4 +762,162 @@ fn test_tlidb_revival_affixes_lv1_extra_slot_and_trait_icons() {
         "Lv.1 extra memory +20% More should yield 1.20x DPS, got {:.4}x",
         after_extra_dps / before_extra_dps
     );
+}
+
+#[test]
+fn test_llm_providers_presets_vision_prompt_and_ollama_url() {
+    use tli_assistant::llm::{
+        build_analysis_prompt, ollama_tags_url, LlmConfig, LlmProviderKind,
+    };
+
+    // 1. Every provider has at least one preset model and valid defaults
+    for &kind in LlmProviderKind::ALL {
+        assert!(!kind.model_presets().is_empty());
+        assert!(!kind.default_model().is_empty());
+        assert!(!kind.default_base_url().is_empty());
+        assert!(!kind.provider_guide_note().is_empty());
+    }
+
+    // 2. Connection readiness check: cloud providers require API key, Ollama does not
+    let mut cfg = LlmConfig::default();
+    assert_eq!(cfg.provider, LlmProviderKind::Gemini);
+    assert!(!cfg.is_connected());
+    cfg.api_key = "AIzaTestKey123".to_string();
+    assert!(cfg.is_connected());
+    assert!(cfg.supports_vision());
+
+    // DeepSeek text-only models must report supports_vision == false
+    cfg.provider = LlmProviderKind::DeepSeek;
+    cfg.model = "deepseek-chat".to_string();
+    assert!(!cfg.supports_vision());
+
+    // Ollama does not require API key; vision depends on model
+    cfg.provider = LlmProviderKind::Ollama;
+    cfg.api_key.clear();
+    cfg.base_url = "http://localhost:11434/v1".to_string();
+    cfg.model = "qwen2.5vl:7b".to_string();
+    assert!(cfg.is_connected());
+    assert!(cfg.supports_vision());
+    cfg.model = "qwen2.5:7b".to_string();
+    assert!(!cfg.supports_vision());
+
+    // 3. Ollama /api/tags URL normalization
+    assert_eq!(
+        ollama_tags_url("http://localhost:11434/v1"),
+        "http://localhost:11434/api/tags"
+    );
+    assert_eq!(
+        ollama_tags_url("http://127.0.0.1:11434/"),
+        "http://127.0.0.1:11434/api/tags"
+    );
+
+    // 4. Shared analysis prompt contains required sections and summary
+    let prompt = build_analysis_prompt("英雄: 冰焰吉瑪\nDPS: 123456");
+    assert!(prompt.contains("火炬之光：無限"));
+    assert!(prompt.contains("核心瓶頸診斷"));
+    assert!(prompt.contains("冰焰吉瑪"));
+
+    // 5. Backward compatibility with existing saved JSON
+    let legacy_json = r#"{"provider":"OpenAI","api_key":"sk-abc","model":"gpt-4o-mini","base_url":"https://api.openai.com/v1"}"#;
+    let parsed: LlmConfig = serde_json::from_str(legacy_json).expect("legacy LlmConfig deserializes");
+    assert_eq!(parsed.provider, LlmProviderKind::OpenAI);
+    assert!(parsed.is_connected());
+}
+
+#[test]
+fn test_tlidb_crafted_vorax_and_legendary_corrosion_editor() {
+    use tli_assistant::gear_ui::GearEditorState;
+    use tli_assistant::models::{
+        parse_template_ranges, GearAffixEntry, GearAffixSection, GearKind,
+    };
+    use tli_assistant::tlidb_crafted::{
+        corroded_base_affixes_for_base_type, craft_bases_for_slot, craft_pool_for_base_type,
+        vorax_bases_for_slot,
+    };
+    use tli_assistant::tlidb_gear::TLIDB_LEGENDARY_GEAR;
+
+    // 1. All 10 slots must have crafted base items with real TLIDB icons
+    for slot in GearSlot::all() {
+        let bases = craft_bases_for_slot(*slot, false);
+        assert!(
+            !bases.is_empty(),
+            "Slot {:?} should have TLIDB crafted bases",
+            slot
+        );
+        assert!(
+            bases[0].icon_url.starts_with("https://cdn.tlidb.com/"),
+            "Base icon should come from TLIDB CDN"
+        );
+    }
+
+    // 2. All 8 non-weapon slots must have Vorax Limb bases & craft pools
+    for slot in GearSlot::all().iter().filter(|s| !s.is_weapon()) {
+        let vbases = vorax_bases_for_slot(*slot);
+        assert!(!vbases.is_empty(), "Slot {:?} should have Vorax Limb base", slot);
+        let pool = craft_pool_for_base_type(vbases[0].base_type)
+            .expect("Vorax Limb should have a TLIDB craft pool");
+        assert!(!pool.prefixes.is_empty() && !pool.suffixes.is_empty());
+    }
+
+    // 3. Crafted Sword pool has base affixes, corroded base affixes, Tower Sequences, and T0+ corroded prefixes
+    let sword_pool = craft_pool_for_base_type("單手劍").expect("單手劍 pool");
+    assert!(!sword_pool.base_affixes.is_empty());
+    assert!(!sword_pool.corroded_base_affixes.is_empty());
+    assert!(sword_pool.prefixes.iter().any(|f| f.has_t0_plus()));
+    let sword_seqs = tli_assistant::tlidb_crafted::tower_sequences_for_base_type("單手劍");
+    assert!(sword_seqs.iter().any(|s| s.tier == "中階序列"));
+    assert!(sword_seqs.iter().any(|s| s.tier == "高階序列"));
+    let shield_seqs = tli_assistant::tlidb_crafted::tower_sequences_for_base_type("力量盾牌");
+    assert!(!shield_seqs.is_empty());
+
+    // 4. Legendary selection -> editable rolls -> toggle TLIDB corroded affix + corroded base affix
+    let thunder_branch = TLIDB_LEGENDARY_GEAR
+        .iter()
+        .find(|g| g.name == "雷枝")
+        .expect("雷枝 legendary");
+    assert!(
+        !thunder_branch.corroded_affixes.is_empty(),
+        "雷枝 should have TLIDB corroded affixes"
+    );
+
+    let mut editor = GearEditorState::default();
+    editor.load_legendary(GearSlot::WeaponMain, thunder_branch);
+    assert_eq!(editor.kind, GearKind::Legendary);
+    assert!(!editor.entries.is_empty());
+
+    // First line of 雷枝: normal (1-2)-(90-96) -> corroded (1-3)-(136-144)
+    let first = &mut editor.entries[0];
+    assert!(first.can_corrode_upgrade());
+    let norm_ranges = parse_template_ranges(first.active_template());
+    assert_eq!(norm_ranges.len(), 2);
+    // Adjust slider to min roll
+    first.values = vec![norm_ranges[0].0, norm_ranges[1].0];
+    assert!(first.rendered_text().contains("1 - 90"));
+
+    // Toggle to Corroded (已侵蝕詞條提升)
+    first.is_corroded = true;
+    first.sync_values_to_active_template();
+    assert!(
+        first.rendered_text().contains("144"),
+        "Corroded 雷枝 should upgrade lightning max to 144, got: {}",
+        first.rendered_text()
+    );
+
+    // Add a Corroded Base Affix (侵蝕基礎詞)
+    let corr_bases = corroded_base_affixes_for_base_type("單手劍");
+    assert!(!corr_bases.is_empty());
+    editor.entries.push(GearAffixEntry::from_template(
+        GearAffixSection::CorrodedBase,
+        "侵蝕基底",
+        "侵蝕基底",
+        corr_bases[0],
+        corr_bases[0],
+        true,
+        None,
+    ));
+
+    let item = editor.build_equipment_item(GearSlot::WeaponMain);
+    assert!(item.corroded);
+    assert!(!item.structured_affixes.is_empty());
+    assert!(!item.affixes.is_empty());
 }

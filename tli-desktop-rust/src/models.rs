@@ -204,6 +204,193 @@ pub struct ParsedAffix {
     pub notes: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GearAffixSection {
+    Base,          // 基礎詞綴
+    CorrodedBase,  // 侵蝕基底詞綴
+    TowerSequence, // 高塔序列（中階序列 / 高階序列）
+    Prefix,        // 前綴（自製 / 渴血）
+    Suffix,        // 後綴（自製 / 渴血）
+    Legendary,     // 傳奇固有詞綴
+    VoraxOrgan,    // 渴血縫合傳奇核心詞綴
+}
+
+impl GearAffixSection {
+    pub fn label_zh(&self) -> &'static str {
+        match self {
+            GearAffixSection::Base => "基礎",
+            GearAffixSection::CorrodedBase => "侵蝕基底",
+            GearAffixSection::TowerSequence => "高塔序列",
+            GearAffixSection::Prefix => "前綴",
+            GearAffixSection::Suffix => "後綴",
+            GearAffixSection::Legendary => "傳奇",
+            GearAffixSection::VoraxOrgan => "傳奇核心",
+        }
+    }
+}
+
+/// 結構化單條裝備詞綴（支援 91TOB 風格滑桿數值微調、階級切換、以及侵蝕前後詞條切換）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GearAffixEntry {
+    pub section: GearAffixSection,
+    #[serde(default)]
+    pub tier: String,
+    #[serde(default)]
+    pub lib: String,
+    pub normal_template: String,
+    #[serde(default)]
+    pub corroded_template: String,
+    #[serde(default)]
+    pub is_corroded: bool,
+    #[serde(default)]
+    pub values: Vec<f64>,
+    #[serde(default)]
+    pub family_idx: Option<usize>,
+}
+
+/// 從編年史詞綴範本中擷取所有 `(min–max)` 數值區間
+pub fn parse_template_ranges(template: &str) -> Vec<(f64, f64)> {
+    let mut ranges = Vec::new();
+    let bytes = template.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'(' {
+            if let Some(rel_end) = template[i + 1..].find(')') {
+                let inner = &template[i + 1..i + 1 + rel_end];
+                if let Some((a, b)) = split_range_pair(inner) {
+                    ranges.push((a, b));
+                }
+                i = i + 1 + rel_end + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    ranges
+}
+
+fn split_range_pair(inner: &str) -> Option<(f64, f64)> {
+    let s = inner.trim();
+    // Support en-dash '–', em-dash '—', tilde '~', or hyphen '-' (careful with negative numbers like -20–-10)
+    for sep in ['–', '—', '~'] {
+        if let Some(pos) = s.find(sep) {
+            let left = s[..pos].trim().parse::<f64>().ok()?;
+            let right = s[pos + sep.len_utf8()..].trim().parse::<f64>().ok()?;
+            return Some((left.min(right), left.max(right)));
+        }
+    }
+    // Fallback hyphen '-' not at index 0
+    if s.len() > 1 {
+        if let Some(rel) = s[1..].find('-') {
+            let pos = 1 + rel;
+            let left = s[..pos].trim().parse::<f64>().ok()?;
+            let right = s[pos + 1..].trim().parse::<f64>().ok()?;
+            return Some((left.min(right), left.max(right)));
+        }
+    }
+    None
+}
+
+/// 將詞綴範本中的所有 `(min–max)` 替換為使用者調整後的具體數值
+pub fn render_template_with_values(template: &str, values: &[f64]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut i = 0;
+    let mut val_idx = 0;
+    while i < template.len() {
+        if template.as_bytes()[i] == b'(' {
+            if let Some(rel_end) = template[i + 1..].find(')') {
+                let inner = &template[i + 1..i + 1 + rel_end];
+                if let Some((lo, hi)) = split_range_pair(inner) {
+                    let v = values.get(val_idx).copied().unwrap_or(hi);
+                    val_idx += 1;
+                    let is_int = (lo.fract().abs() < 1e-6) && (hi.fract().abs() < 1e-6);
+                    if is_int {
+                        out.push_str(&format!("{:.0}", v.round()));
+                    } else {
+                        out.push_str(&format!("{:.1}", v));
+                    }
+                    i = i + 1 + rel_end + 1;
+                    continue;
+                }
+            }
+        }
+        let ch = template[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+impl GearAffixEntry {
+    pub fn from_template(
+        section: GearAffixSection,
+        tier: impl Into<String>,
+        lib: impl Into<String>,
+        normal_template: impl Into<String>,
+        corroded_template: impl Into<String>,
+        is_corroded: bool,
+        family_idx: Option<usize>,
+    ) -> Self {
+        let normal = normal_template.into();
+        let corroded = corroded_template.into();
+        let active = if is_corroded && !corroded.is_empty() {
+            corroded.as_str()
+        } else {
+            normal.as_str()
+        };
+        let values = parse_template_ranges(active)
+            .into_iter()
+            .map(|(_, hi)| hi)
+            .collect();
+        Self {
+            section,
+            tier: tier.into(),
+            lib: lib.into(),
+            normal_template: normal,
+            corroded_template: corroded,
+            is_corroded,
+            values,
+            family_idx,
+        }
+    }
+
+    pub fn active_template(&self) -> &str {
+        if self.is_corroded && !self.corroded_template.is_empty() {
+            &self.corroded_template
+        } else {
+            &self.normal_template
+        }
+    }
+
+    pub fn can_corrode_upgrade(&self) -> bool {
+        !self.corroded_template.is_empty() && self.corroded_template != self.normal_template
+    }
+
+    /// 切換範本或侵蝕狀態後，依比例同步各區間滑桿數值（預設滿 Roll）
+    pub fn sync_values_to_active_template(&mut self) {
+        let ranges = parse_template_ranges(self.active_template());
+        self.values = ranges.into_iter().map(|(_, hi)| hi).collect();
+    }
+
+    pub fn rendered_text(&self) -> String {
+        render_template_with_values(self.active_template(), &self.values)
+    }
+
+    /// 轉為計算機可解析格式（將「該裝備附加」「該裝備物理傷害」等本地詞條正規化）
+    pub fn calc_text(&self) -> String {
+        self.rendered_text()
+            .replace("該裝備附加", "附加")
+            .replace("該裝備物理傷害", "物理傷害")
+            .replace("該裝備攻擊速度", "攻擊速度")
+            .replace("該裝備攻擊暴擊值", "攻擊暴擊值")
+            .replace("該裝備護甲值", "護甲值")
+            .replace("該裝備閃避值", "閃避值")
+            .replace("該裝備護盾", "護盾")
+            .replace("爆擊", "暴擊")
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EquipmentItem {
     pub id: String,
@@ -217,6 +404,14 @@ pub struct EquipmentItem {
     pub is_two_handed: bool,
     #[serde(default)]
     pub base_type: String,
+    #[serde(default)]
+    pub corroded: bool,
+    #[serde(default)]
+    pub req_level: u32,
+    #[serde(default)]
+    pub base_stats: String,
+    #[serde(default)]
+    pub structured_affixes: Vec<GearAffixEntry>,
     pub affixes: Vec<ParsedAffix>,
 }
 
