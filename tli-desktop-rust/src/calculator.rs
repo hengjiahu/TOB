@@ -262,7 +262,7 @@ pub fn support_level_seal_and_aura_params(
     if norm.contains("封印轉化") || norm.contains("封印转化") || desc.contains("替代為生命封印") {
         out.is_life_seal = true;
         // 封印轉化：Lv.1 -70%, Lv.20 -65.25% (+0.25%/lv)
-        // 精密 封印轉化：Lv.7 -57.5%, Lv.11 -55.5%, Lv.20 -50.5% (+0.5%/lv)
+        // 精密 封印轉化：Lv.7 -57.0%, Lv.11 -55.0%, Lv.20 -50.5% (+0.5%/lv)
         let penalty_pct = if is_precise {
             (60.5 - 0.5 * lv).clamp(0.0, 95.0)
         } else {

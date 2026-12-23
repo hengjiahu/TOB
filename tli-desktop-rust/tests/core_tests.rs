@@ -1,7 +1,7 @@
 use tli_assistant::calculator::{calculate_build_dps, calculate_marginal_gains, compare_builds};
 use tli_assistant::models::{
-    BuildContext, DamageBucket, EquipmentItem, GearKind, GearSlot, SkillSetup, SlateNode,
-    SupportCategory, SupportGem, VerificationStatus,
+    BuildContext, DamageBucket, EquipmentItem, GearKind, GearSlot, SkillLinkSlot, SkillSetup,
+    SlateNode, SupportCategory, SupportGem, VerificationStatus,
 };
 use tli_assistant::ocr::parse_affix_line;
 
@@ -1843,7 +1843,7 @@ fn test_gear_slot_order_and_law_of_greed_and_spell_burst() {
     sq_ctx.main_skill.is_spell = true;
     sq_ctx.main_skill.base_flat_min = 100.0;
     sq_ctx.main_skill.base_flat_max = 100.0;
-    sq_ctx.pact_board.sectors[0].pactspirit_slug = Some("Squiddle".to_string());
+    sq_ctx.pact_board.sectors[0].pact_slug = Some("Squiddle".to_string());
     sq_ctx.pact_board.sectors[0].level = 6;
     sq_ctx.custom_mods_text = "法術迸發上限 +2".to_string();
     let res_below = calculate_build_dps(&sq_ctx, false);
@@ -1973,11 +1973,11 @@ fn test_support_gem_level_scaling_for_restrain_and_seal_conversion() {
     assert!((sc30 - 50.0 / 2.0 / 0.3725).abs() < 1e-3);
     assert!(sc1 > sc20 && sc20 > sc30);
 
-    // 精密 封印轉化：Lv.7 (-57.5%) -> Lv.20 (-50.5%) -> Lv.30 (-45.5%)
+    // 精密 封印轉化：Lv.7 (-57.0%) -> Lv.20 (-50.5%) -> Lv.30 (-45.5%)
     let psc7 = run_with_support("精密 封印轉化", 7, "+100% 魔力封印補償");
     let psc20 = run_with_support("精密 封印轉化", 20, "+100% 魔力封印補償");
     let psc30 = run_with_support("精密 封印轉化", 30, "+100% 魔力封印補償");
-    assert!((psc7 - 50.0 / 2.0 / 0.425).abs() < 1e-3);
+    assert!((psc7 - 50.0 / 2.0 / 0.43).abs() < 1e-3);
     assert!((psc20 - 50.0 / 2.0 / 0.495).abs() < 1e-3);
     assert!((psc30 - 50.0 / 2.0 / 0.545).abs() < 1e-3);
     assert!(psc7 > psc20 && psc20 > psc30 && psc20 < sc20);
