@@ -1233,7 +1233,10 @@ impl TliDesktopApp {
                                 }
 
                                 if ui.button("💾 匯出").clicked() {
+                                    let export_dir = default_export_dir();
                                     if let Some(path) = rfd::FileDialog::new()
+                                        .set_directory(&export_dir)
+                                        .add_filter("JSON", &["json"])
                                         .set_file_name("tli_build.json")
                                         .save_file()
                                     {
@@ -1244,7 +1247,9 @@ impl TliDesktopApp {
                                     }
                                 }
                                 if ui.button("📂 匯入").clicked() {
+                                    let export_dir = default_export_dir();
                                     if let Some(path) = rfd::FileDialog::new()
+                                        .set_directory(&export_dir)
                                         .add_filter("JSON", &["json"])
                                         .pick_file()
                                     {
@@ -5604,4 +5609,16 @@ fn configure_cjk_fonts(ctx: &egui::Context) {
             break;
         }
     }
+}
+
+/// 取得預設 BD 匯出／匯入資料夾（位於執行檔同層的 `exports/`，自動建立）
+fn default_export_dir() -> std::path::PathBuf {
+    let base = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let dir = base.join("exports");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
 }

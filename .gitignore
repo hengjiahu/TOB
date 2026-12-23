@@ -6,6 +6,10 @@ target/
 # Compiled desktop binaries (rebuilt via `cargo build --release --offline`)
 tli-desktop-rust/dist/*.exe
 
+# Local BD exports (kept out of version control)
+exports/
+tli-desktop-rust/dist/exports/
+
 # Node.js dependencies
 node_modules/
 npm-debug.log*
