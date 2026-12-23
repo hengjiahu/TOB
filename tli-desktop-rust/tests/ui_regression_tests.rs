@@ -28,6 +28,7 @@ fn test_ui_regression_all_pages_multi_resolution_and_font_scales_no_overflow() {
     let font_scales = [0.85_f32, 1.00, 1.15, 1.30, 1.40];
     let pages = [
         NavPage::Armory,
+        NavPage::Talents,
         NavPage::Slates,
         NavPage::PactAndFate,
         NavPage::Settings,
