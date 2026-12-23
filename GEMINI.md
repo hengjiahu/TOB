@@ -46,15 +46,14 @@
 1. **先編譯、自動化測試與視覺驗證（凡修改介面必做）**：
    - Rust 桌面版執行 `cargo test`（含 `core_tests` 與 `ui_regression_tests`）與 `cargo build --release`（Node 專案執行 `npm test`），確認編譯與所有自動化測試全數通過。
    - **強制真實畫面視覺驗證**：凡本次修改有動到任何 UI / 介面程式碼（`app.rs`、`gear_ui.rs`、`slate_ui.rs`、`pact_ui.rs`、`ui_widgets.rs` 等），**必須**先複製最新 `.exe` 後執行 `tli-desktop-rust\dist\tli-assistant.exe --verify-ui <暫存截圖目錄>` 自動擷取各核心畫面與彈窗的真實渲染 PNG（軍械庫、武器／腰帶選擇器、腰帶／手套詞條編輯器、神格石板、契靈天命等），並使用 `read_file` **逐張肉眼檢視真實截圖**確認零跑版、零裁切、零重疊後，才可視為完成並交付給使用者。
-2. **統一編譯產物位置與版本同步**：
+2. **統一編譯產物位置與版本顯示**：
    - 依 `.cargo/config.toml`，Cargo 的 `target-dir` 位於 `C:/Users/JC/.gemini/antigravity/scratch/tli-desktop-rust/target`；每次 `cargo build --release` 後，**一律從該 `target/release/tli-assistant.exe` 複製覆寫至 `tli-desktop-rust/dist/tli-assistant.exe`**，**禁止**放在 `tli-desktop-rust/` 根目錄或其他 `dist/` 以外位置；若發現 `dist/` 外殘留舊 `.exe` 應一併清理。
-   - 同步更新 `tli-desktop-rust/Cargo.toml` 的 `version` 欄位，並確保視窗標題與右下角狀態列動態顯示版本號（與 Git Tag 一致）。
-3. **自動 Git 提交（繁體中文）**：
-   - 所有 commit message 一律使用**繁體中文**清楚摘要改動內容。
+   - 視窗標題與右下角狀態列由 `Cargo.toml` 的 `version` 動態顯示版本號；開發階段**禁止手動修改版本號或手動打 Tag**，版本號遞增一律由 `release` 分支的 GitHub Actions 自動化發布流程處理。
+3. **Git 分支開發與提交規範（Conventional Commits＋繁體中文）**：
+   - **嚴禁直接在 `main` 或 `release` 分支上開發或提交**。所有正式功能與修復必須從 `main` 切出 `feature/*`（或 `fix/*`）分支，臨時實驗切出 `temp/*` 分支（`temp/*` 嚴禁合併至 `main` 或 `release`）；完成驗證後再將 `feature/*` 合併回 `main` 並刪除分支。
+   - Commit message 一律採用 **Conventional Commits** 格式並搭配**繁體中文**摘要（例如 `feat: ...`、`fix: ...`、`docs: ...`、`refactor: ...`、`chore: ...`），以便發布流程自動計算語義化版本號與更新日誌。
    - 僅暫存（`git add`）本次修改的相關原始碼、測試與文件（排除建置產物、`.exe` 與無關的本地未追蹤檔）。
-4. **自動評估並建立語義化版本 Tag（`vX.Y.Z`）**：
-   - 先檢查最新標籤（`git tag -l --sort=-v:refname`），依改動規模自動決定版本號遞增層級，並建立 annotated tag（`git tag -a vX.Y.Z -m "..."`）：
-     - **小版本 Patch（`+0.0.1`）**：Bug 修復、樣式／排版微調、文案／文件更新、小型測試或數值校準。
-     - **中版本 Minor（`+0.1.0`，Patch 歸 0）**：新增完整功能模組、重大 UI／交互重構、新增大型資料集或系統級能力擴充。
-     - **大版本 Major（`+1.0.0`，Minor 與 Patch 歸 0）**：架構全面重寫、不相容的重大資料結構／API 變更、或跨世代里程碑改版。
-   - 若使用者未要求推送遠端，預設僅在本地完成 commit 與 tag，不主動 `git push`。
+4. **嚴禁手動建立 Git Tag 與自動發布機制**：
+   - 無論位於 `feature/*`、`temp/*` 或 `main`，**嚴禁手動執行 `git tag`**（包含本地與遠端標籤）。
+   - 版本號計算、Git Tag 建立、Changelog 生成與正式 Windows `.exe` 打包發布，**一律只在「`main` 合併至 `release`」時交由 GitHub Actions（`semantic-release`）自動處理**。
+   - 推送至 `main` 不會觸發對外發布；若使用者未要求推送遠端，預設僅在本地完成分支提交與合併，不主動 `git push`。

@@ -49,5 +49,6 @@ trigger: always_on
   - `chore: ...`、`docs: ...`、`refactor: ...`（雜項／文件／重構）
 
 ### 7.3 Agent 操作禁令
-- **嚴禁**直接推送程式碼或進行破壞性修改（如 `push --force`、`reset --hard`）到 `main` 與 `release`。
+- **嚴禁直接在 `main` 或 `release` 分支上開發或提交**；也嚴禁直接推送程式碼或進行破壞性修改（如 `push --force`、`reset --hard`）到 `main` 與 `release`。
+- **嚴禁手動執行 `git tag`**：無論在 `feature/*`、`temp/*` 或 `main`，都禁止手動建立本地或遠端標籤；版本號計算、Tag 建立與打包發布 `.exe`，一律只在「`main` 合併至 `release`」時交由 GitHub Actions 自動處理。
 - 開發新任務前，若目前工作區位在 `main` 或 `release`，**必須**先提醒使用者或主動從 `main` 切出新的 `feature/*`（或 `temp/*`）分支後再開始動工。
