@@ -865,6 +865,143 @@ impl SlateEditorUiState {
                                 if is_dragging { 90 } else { 240 },
                             ),
                         );
+
+                        // 複製型石板：左上角顯示複製方向箭頭，右上角顯示已複製詞條數角標
+                        let is_copy_slate = matches!(
+                            s.kind,
+                            SlateKind::MothFire
+                                | SlateKind::PrairieFire
+                                | SlateKind::VoidRift
+                                | SlateKind::WhereStarsGather
+                        );
+                        if is_copy_slate {
+                            if matches!(s.kind, SlateKind::MothFire | SlateKind::VoidRift) {
+                                let dir_pill = egui::Rect::from_min_size(
+                                    egui::pos2(r.left() + 3.0, r.top() + 3.0),
+                                    egui::vec2(16.0, 15.0),
+                                );
+                                ui.painter().rect_filled(
+                                    dir_pill,
+                                    egui::Rounding::same(3.0),
+                                    egui::Color32::from_rgba_unmultiplied(12, 16, 26, 215),
+                                );
+                                ui.painter().text(
+                                    dir_pill.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    s.copy_dir.arrow_zh(),
+                                    egui::FontId::proportional(11.0),
+                                    EMBER_GOLD,
+                                );
+                            }
+
+                            let copied_all = eval.copied_entries_for(s.uid);
+                            let active_cnt = eval.active_copied_count_for(s.uid);
+                            let (cnt_txt, cnt_col) = if active_cnt > 0 {
+                                (format!("+{}", active_cnt), GREEN_UP)
+                            } else if !copied_all.is_empty() {
+                                ("限1".to_string(), EMBER_ORANGE)
+                            } else {
+                                ("0".to_string(), TEXT_MUTED)
+                            };
+                            let cnt_w = if cnt_txt.len() > 2 { 24.0 } else { 18.0 };
+                            let cnt_pill = egui::Rect::from_min_size(
+                                egui::pos2(r.right() - cnt_w - 3.0, r.top() + 3.0),
+                                egui::vec2(cnt_w, 15.0),
+                            );
+                            ui.painter().rect_filled(
+                                cnt_pill,
+                                egui::Rounding::same(3.0),
+                                egui::Color32::from_rgba_unmultiplied(12, 16, 26, 215),
+                            );
+                            ui.painter().text(
+                                cnt_pill.center(),
+                                egui::Align2::CENTER_CENTER,
+                                cnt_txt,
+                                egui::FontId::proportional(9.5),
+                                cnt_col,
+                            );
+                        }
+                    }
+                }
+
+                // 2.5 Hover tooltip on board for quick inspection of copied affixes
+                if self.dragging_uid.is_none() && resp.hovered() {
+                    if let Some(pos) = ui.ctx().pointer_hover_pos() {
+                        if let Some((cx, cy)) = pos_to_cell(pos) {
+                            if let Some(hover_uid) = board.slate_at_cell(cx, cy) {
+                                if let Some(hs) = board.get(hover_uid) {
+                                    let copied = eval.copied_entries_for(hover_uid);
+                                    if !copied.is_empty()
+                                        || matches!(
+                                            hs.kind,
+                                            SlateKind::MothFire
+                                                | SlateKind::PrairieFire
+                                                | SlateKind::VoidRift
+                                                | SlateKind::WhereStarsGather
+                                        )
+                                    {
+                                        egui::show_tooltip_at_pointer(
+                                            ui.ctx(),
+                                            ui.layer_id(),
+                                            egui::Id::new("slate_board_copy_hover"),
+                                            |ui| {
+                                                ui.set_max_width(320.0);
+                                                let title = if matches!(
+                                                    hs.kind,
+                                                    SlateKind::MothFire | SlateKind::VoidRift
+                                                ) {
+                                                    format!(
+                                                        "{}（{} {}）",
+                                                        hs.kind.name_zh(),
+                                                        hs.copy_dir.arrow_zh(),
+                                                        hs.copy_dir.label_zh()
+                                                    )
+                                                } else {
+                                                    hs.kind.name_zh().to_string()
+                                                };
+                                                ui.colored_label(
+                                                    EMBER_GOLD,
+                                                    egui::RichText::new(title).strong(),
+                                                );
+                                                if copied.is_empty() {
+                                                    ui.colored_label(
+                                                        TEXT_MUTED,
+                                                        "目前尚未複製到任何詞條（點擊查看詳情）",
+                                                    );
+                                                } else {
+                                                    for entry in &copied {
+                                                        let col = if entry.active {
+                                                            tier_diamond_color(entry.tier)
+                                                        } else {
+                                                            EMBER_ORANGE
+                                                        };
+                                                        let tag = if !entry.active {
+                                                            " [未生效]"
+                                                        } else if entry.parsed_dps_summary().is_some()
+                                                        {
+                                                            " [計入DPS]"
+                                                        } else {
+                                                            ""
+                                                        };
+                                                        ui.colored_label(
+                                                            col,
+                                                            format!(
+                                                                "◆ {}{}",
+                                                                truncate_chars(
+                                                                    &entry.display_text,
+                                                                    46
+                                                                ),
+                                                                tag
+                                                            ),
+                                                        );
+                                                    }
+                                                }
+                                            },
+                                        );
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -1457,14 +1594,22 @@ impl SlateEditorUiState {
                 }
 
                 // 3. Special Adjacency-Copying Slates UI
+                let is_copy_slate = matches!(
+                    slate_snap.kind,
+                    SlateKind::MothFire
+                        | SlateKind::PrairieFire
+                        | SlateKind::VoidRift
+                        | SlateKind::WhereStarsGather
+                );
                 match slate_snap.kind {
                     SlateKind::MothFire => {
                         ui.strong("複製方向（最後一條非核心天賦）：");
                         ui.add_space(4.0);
                         ui.horizontal_wrapped(|ui| {
                             for &dir in CopyDirection::all_four() {
+                                let lbl = format!("{} {}", dir.arrow_zh(), dir.label_zh());
                                 if ui
-                                    .selectable_label(slate_snap.copy_dir == dir, dir.label_zh())
+                                    .selectable_label(slate_snap.copy_dir == dir, lbl)
                                     .clicked()
                                 {
                                     if let Some(s) = board.get_mut(uid) {
@@ -1473,7 +1618,7 @@ impl SlateEditorUiState {
                                 }
                             }
                         });
-                        ui.add_space(6.0);
+                        ui.add_space(4.0);
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new("效果：複製選定方向相鄰石板的最後一條非核心天賦（無法複製核心天賦）。")
@@ -1503,8 +1648,9 @@ impl SlateEditorUiState {
                         ui.add_space(4.0);
                         ui.horizontal_wrapped(|ui| {
                             for &dir in CopyDirection::all_four() {
+                                let lbl = format!("{} {}", dir.arrow_zh(), dir.label_zh());
                                 if ui
-                                    .selectable_label(slate_snap.copy_dir == dir, dir.label_zh())
+                                    .selectable_label(slate_snap.copy_dir == dir, lbl)
                                     .clicked()
                                 {
                                     if let Some(s) = board.get_mut(uid) {
@@ -1513,7 +1659,7 @@ impl SlateEditorUiState {
                                 }
                             }
                         });
-                        ui.add_space(6.0);
+                        ui.add_space(4.0);
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new("效果：複製指定方向所有相鄰石板的中型天賦與傳奇中型天賦。")
@@ -1539,6 +1685,157 @@ impl SlateEditorUiState {
                             });
                     }
                     _ => {}
+                }
+
+                // 3.5 Show copied/projected affixes directly on THIS slate (so MothFire / PrairieFire / VoidRift / WhereStarsGather show exactly what they copied & whether it calculates!)
+                let copied_entries = eval.copied_entries_for(uid);
+                if is_copy_slate || !copied_entries.is_empty() {
+                    ui.add_space(8.0);
+                    let active_cnt = copied_entries.iter().filter(|e| e.active).count();
+                    let inactive_cnt = copied_entries.len().saturating_sub(active_cnt);
+                    let header_title = if is_copy_slate {
+                        if inactive_cnt > 0 {
+                            format!(
+                                "🔥 本石板已複製的詞條（{} 條生效 · {} 條未生效）",
+                                active_cnt, inactive_cnt
+                            )
+                        } else {
+                            format!("🔥 本石板已複製的詞條（{} 條生效）", active_cnt)
+                        }
+                    } else {
+                        format!("🌑 本石板承接的投影詞條（{} 條）", copied_entries.len())
+                    };
+                    ui.colored_label(EMBER_GOLD, egui::RichText::new(header_title).strong());
+                    ui.add_space(4.0);
+
+                    if copied_entries.is_empty() {
+                        let empty_hint = match slate_snap.kind {
+                            SlateKind::MothFire | SlateKind::VoidRift => {
+                                let (dx, dy) = slate_snap.copy_dir.offset();
+                                let mut found_neighbor: Option<String> = None;
+                                for (cx, cy) in slate_snap.world_cells() {
+                                    if let Some(other_uid) = board.slate_at_cell(cx + dx, cy + dy) {
+                                        if other_uid != uid {
+                                            if let Some(other) = board.get(other_uid) {
+                                                found_neighbor = Some(if other.kind.is_six_god() {
+                                                    format!(
+                                                        "{}({})",
+                                                        other.kind.short_label_zh(),
+                                                        other.god.short_zh()
+                                                    )
+                                                } else {
+                                                    other.kind.name_zh().to_string()
+                                                });
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                if let Some(n_name) = found_neighbor {
+                                    format!(
+                                        "目前【{}】為「{}」，但該石板尚未配置可複製的天賦詞條。",
+                                        slate_snap.copy_dir.label_zh(),
+                                        n_name
+                                    )
+                                } else {
+                                    format!(
+                                        "目前【{}】沒有相鄰石板，請拖曳石板位置或切換複製方向。",
+                                        slate_snap.copy_dir.label_zh()
+                                    )
+                                }
+                            }
+                            _ => "目前相鄰位置尚未偵測到可複製的天賦詞條，請將本石板移至目標石板正交相鄰格。".to_string(),
+                        };
+                        egui::Frame::none()
+                            .fill(BG_PANEL_DARK)
+                            .stroke(egui::Stroke::new(1.0_f32, STEEL_DARK))
+                            .rounding(egui::Rounding::same(5.0))
+                            .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+                            .show(ui, |ui| {
+                                ui.set_min_width((inner_w - 28.0).max(180.0));
+                                ui.set_max_width((inner_w - 28.0).max(180.0));
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(empty_hint).small().color(TEXT_MUTED),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                    } else {
+                        for entry in &copied_entries {
+                            let (bg, border_col) = if entry.active {
+                                (
+                                    egui::Color32::from_rgb(20, 30, 42),
+                                    ARCANE_CYAN.gamma_multiply(0.75),
+                                )
+                            } else {
+                                (
+                                    egui::Color32::from_rgb(44, 24, 18),
+                                    EMBER_ORANGE.gamma_multiply(0.8),
+                                )
+                            };
+                            egui::Frame::none()
+                                .fill(bg)
+                                .stroke(egui::Stroke::new(1.1_f32, border_col))
+                                .rounding(egui::Rounding::same(5.0))
+                                .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+                                .show(ui, |ui| {
+                                    ui.set_min_width((inner_w - 28.0).max(180.0));
+                                    ui.set_max_width((inner_w - 28.0).max(180.0));
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.colored_label(tier_diamond_color(entry.tier), "◆");
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(&entry.display_text)
+                                                    .color(TEXT_LIGHT),
+                                            )
+                                            .wrap(),
+                                        );
+                                    });
+                                    ui.add_space(2.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        if let Some(from) = &entry.copied_from_label {
+                                            ui.colored_label(
+                                                TEXT_MUTED,
+                                                egui::RichText::new(format!("來源：{}", from))
+                                                    .small(),
+                                            );
+                                        }
+                                        if entry.active {
+                                            if let Some(summary) = entry.parsed_dps_summary() {
+                                                ui.colored_label(
+                                                    GREEN_UP,
+                                                    egui::RichText::new(format!(
+                                                        "✔ 已計入 DPS（{}）",
+                                                        summary
+                                                    ))
+                                                    .small()
+                                                    .strong(),
+                                                );
+                                            } else {
+                                                ui.colored_label(
+                                                    ARCANE_CYAN,
+                                                    egui::RichText::new("✔ 已生效（機制 / 非直傷）")
+                                                        .small(),
+                                                );
+                                            }
+                                        } else {
+                                            let reason = entry
+                                                .inactive_reason
+                                                .as_deref()
+                                                .unwrap_or("未生效");
+                                            ui.colored_label(
+                                                RARITY_RARE,
+                                                egui::RichText::new(format!("✖ {}", reason))
+                                                    .small(),
+                                            );
+                                        }
+                                    });
+                                });
+                            ui.add_space(4.0);
+                        }
+                    }
+                    ui.add_space(4.0);
                 }
 
                 // 4. Talent Slots with IN-DROPDOWN Search Box (91TOB searchable combobox!)

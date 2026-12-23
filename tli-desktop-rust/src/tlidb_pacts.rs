@@ -272,7 +272,7 @@ pub const PACTSPIRIT_DEFS: &[PactspiritDef] = &[
         ring_indices: [64, 64, 65, 66, 66, 67, 68, 68, 69],
     },
     PactspiritDef {
-        slug: "Drapion_Lady", name: "龍蠍火女", rarity: "傳奇", category: "召唤",
+        slug: "Drapion_Lady", name: "龍蠍火女", rarity: "傳奇", category: "召喚",
         overview: "增加僕從增益，僕從冷卻，僕從生命", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_SSR_LongXieHuoNv2_01_116.webp",
         core_name: "純淨魔靈", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large14_Icon_64.webp",
         core_levels: ["+40% 魔靈之源 效果 額外 +5% 魔靈技能傷害", "+40% 魔靈之源 效果 額外 +5% 魔靈技能傷害\n額外 +2% 召喚物傷害", "+40% 魔靈之源 效果 額外 +5% 魔靈技能傷害\n額外 +4% 魔靈技能傷害\n額外 +2% 召喚物傷害", "+40% 魔靈之源 效果 額外 +5% 魔靈技能傷害\n額外 +4% 魔靈技能傷害\n額外 +4% 召喚物傷害", "+40% 魔靈之源 效果 額外 +5% 魔靈技能傷害\n額外 +8% 魔靈技能傷害\n額外 +4% 召喚物傷害", "+55% 魔靈之源 效果 額外 +7% 魔靈技能傷害\n額外 +8% 魔靈技能傷害\n額外 +4% 召喚物傷害"],
@@ -349,7 +349,7 @@ pub const PACTSPIRIT_DEFS: &[PactspiritDef] = &[
         ring_indices: [91, 91, 110, 111, 111, 112, 95, 95, 113],
     },
     PactspiritDef {
-        slug: "Mechanical_Throne", name: "機關權柄", rarity: "傳奇", category: "召唤",
+        slug: "Mechanical_Throne", name: "機關權柄", rarity: "傳奇", category: "召喚",
         overview: "增加僕從傷害，僕從速度，僕從生命", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_SSR_JiGuanQuanBing2_01_116.webp",
         core_name: "智械鋒芒", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large13_Icon_64.webp",
         core_levels: ["智械召喚物 +14% 機率造成雙倍傷害 你擁有的智械召喚物造成雙倍傷害時， +6%召喚物攻擊與施法速度，持續 4 秒", "智械召喚物 +14% 機率造成雙倍傷害 你擁有的智械召喚物造成雙倍傷害時， +6%召喚物攻擊與施法速度，持續 4 秒\n額外 +2% 召喚物傷害", "智械召喚物 +14% 機率造成雙倍傷害 你擁有的智械召喚物造成雙倍傷害時， +6%召喚物攻擊與施法速度，持續 4 秒\n你擁有的智械造成雙倍傷害時， +10%召喚物攻擊與施法速度，持續 4 秒\n額外 +2% 召喚物傷害", "智械召喚物 +14% 機率造成雙倍傷害 你擁有的智械召喚物造成雙倍傷害時， +6%召喚物攻擊與施法速度，持續 4 秒\n你擁有的智械造成雙倍傷害時， +10%召喚物攻擊與施法速度，持續 4 秒\n額外 +4% 召喚物傷害", "智械召喚物 +14% 機率造成雙倍傷害 你擁有的智械召喚物造成雙倍傷害時， +6%召喚物攻擊與施法速度，持續 4 秒\n你擁有的智械造成雙倍傷害時， +20%召喚物攻擊與施法速度，持續 4 秒\n額外 +4% 召喚物傷害", "智械召喚物 +19% 機率造成雙倍傷害 你擁有的智械召喚物造成雙倍傷害時， +8%召喚物攻擊與施法速度，持續 4 秒\n你擁有的智械造成雙倍傷害時， +20%召喚物攻擊與施法速度，持續 4 秒\n額外 +4% 召喚物傷害"],
@@ -398,7 +398,7 @@ pub const PACTSPIRIT_DEFS: &[PactspiritDef] = &[
         ring_indices: [21, 21, 27, 22, 22, 144, 23, 23, 29],
     },
     PactspiritDef {
-        slug: "Scale_of_Original_Sin", name: "原罪天秤", rarity: "傳奇", category: "召唤",
+        slug: "Scale_of_Original_Sin", name: "原罪天秤", rarity: "傳奇", category: "召喚",
         overview: "增加魔靈封印解除，傷害，技能持續", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_SSR_EYuShiTu_01_116.webp",
         core_name: "審判天秤", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large27_Icon_64.webp",
         core_levels: ["力量、敏捷和智慧中任意二者相等時，額外 +40%魔靈 終極技能 傷害和終極技能造成的異常傷害", "力量、敏捷和智慧中任意二者相等時，額外 +40%魔靈 終極技能 傷害和終極技能造成的異常傷害\n額外 +2% 召喚物傷害", "力量、敏捷和智慧中任意二者相等時，額外 +40%魔靈 終極技能 傷害和終極技能造成的異常傷害\n+1 魔靈技能等級\n額外 +2% 召喚物傷害", "力量、敏捷和智慧中任意二者相等時，額外 +40%魔靈 終極技能 傷害和終極技能造成的異常傷害\n+1 魔靈技能等級\n額外 +4% 召喚物傷害", "力量、敏捷和智慧中任意二者相等時，額外 +40%魔靈 終極技能 傷害和終極技能造成的異常傷害\n+2 魔靈技能等級\n額外 +4% 召喚物傷害", "力量、敏捷和智慧中任意二者相等時，額外 +53%魔靈 終極技能 傷害和終極技能造成的異常傷害\n+2 魔靈技能等級\n額外 +4% 召喚物傷害"],
@@ -419,7 +419,7 @@ pub const PACTSPIRIT_DEFS: &[PactspiritDef] = &[
         ring_indices: [94, 94, 152, 8, 8, 9, 95, 95, 113],
     },
     PactspiritDef {
-        slug: "Sprite_of_Silent_Vale", name: "幽谷花靈", rarity: "傳奇", category: "召唤",
+        slug: "Sprite_of_Silent_Vale", name: "幽谷花靈", rarity: "傳奇", category: "召喚",
         overview: "僕從傷害，僕從傷害，僕從速度", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_SSR_YouGuHuaLing_116.webp",
         core_name: "沐風而生", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large39_Icon_64.webp",
         core_levels: ["魔靈 +60 初始 生長值", "魔靈 +60 初始 生長值\n周圍 存在魔靈時， +6% 移動速度", "魔靈 +60 初始 生長值\n周圍 存在魔靈時， +6% 移動速度\n魔靈每有 20 點 生長值 ，額外 +1% 傷害，最多額外 +5%", "魔靈 +60 初始 生長值\n周圍 存在魔靈時， +12% 移動速度\n魔靈每有 20 點 生長值 ，額外 +1% 傷害，最多額外 +5%", "魔靈 +60 初始 生長值\n周圍 存在魔靈時， +12% 移動速度\n魔靈每有 20 點 生長值 ，額外 +1% 傷害，最多額外 +10%", "魔靈 +75 初始 生長值\n周圍 存在魔靈時， +12% 移動速度\n魔靈每有 20 點 生長值 ，額外 +1% 傷害，最多額外 +10%"],
@@ -468,7 +468,7 @@ pub const PACTSPIRIT_DEFS: &[PactspiritDef] = &[
         ring_indices: [91, 91, 110, 8, 8, 9, 95, 95, 113],
     },
     PactspiritDef {
-        slug: "Whisperwind_Leaves", name: "風語葉", rarity: "傳奇", category: "召唤",
+        slug: "Whisperwind_Leaves", name: "風語葉", rarity: "傳奇", category: "召喚",
         overview: "增加僕從傷害，僕從速度，僕從生命", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_SSR_FengYuYe2_01_116.webp",
         core_name: "初生牛犊", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large15_Icon_64.webp",
         core_levels: ["最近被召唤出來的召喚物，額外 +22% 傷害 最近被召唤出來的召喚物， +50 暴擊值", "最近被召唤出來的召喚物，額外 +22% 傷害 最近被召唤出來的召喚物， +50 暴擊值\n額外 +2% 召喚物傷害", "最近被召唤出來的召喚物，額外 +22% 傷害 最近被召唤出來的召喚物， +50 暴擊值\n最近被召唤出來的召喚物， +80 暴擊值\n額外 +2% 召喚物傷害", "最近被召唤出來的召喚物，額外 +22% 傷害 最近被召唤出來的召喚物， +50 暴擊值\n最近被召唤出來的召喚物， +80 暴擊值\n額外 +4% 召喚物傷害", "最近被召唤出來的召喚物，額外 +22% 傷害 最近被召唤出來的召喚物， +50 暴擊值\n最近被召唤出來的召喚物， +160 暴擊值\n額外 +4% 召喚物傷害", "最近被召唤出來的召喚物，額外 +30% 傷害 最近被召唤出來的召喚物， +60 暴擊值\n最近被召唤出來的召喚物， +160 暴擊值\n額外 +4% 召喚物傷害"],
@@ -496,7 +496,7 @@ pub const PACTSPIRIT_DEFS: &[PactspiritDef] = &[
         ring_indices: [21, 21, 27, 22, 22, 28, 23, 23, 29],
     },
     PactspiritDef {
-        slug: "Cloudgatherer_-_Sparkle", name: "採雲者-火花", rarity: "稀有", category: "召唤",
+        slug: "Cloudgatherer_-_Sparkle", name: "採雲者-火花", rarity: "稀有", category: "召喚",
         overview: "增加僕從傷害，僕從速度，僕從生命", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_SR_CaiYunZhe2_01_116.webp",
         core_name: "進攻強化", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large1_Icon_64.webp",
         core_levels: ["額外 +5% 傷害；額外 +5% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n額外 +2% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n最近被召唤出來的召喚物， +40 暴擊值\n額外 +2% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n最近被召唤出來的召喚物， +40 暴擊值\n額外 +4% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n最近被召唤出來的召喚物， +80 暴擊值\n額外 +4% 召喚物傷害", "額外 +7% 傷害；額外 +7% 召喚物傷害\n最近被召唤出來的召喚物， +80 暴擊值\n額外 +4% 召喚物傷害"],
@@ -517,7 +517,7 @@ pub const PACTSPIRIT_DEFS: &[PactspiritDef] = &[
         ring_indices: [70, 70, 71, 72, 72, 73, 30, 30, 31],
     },
     PactspiritDef {
-        slug: "Dragon_Plant_-_Onion", name: "青龍菜菜-洋蔥", rarity: "稀有", category: "召唤",
+        slug: "Dragon_Plant_-_Onion", name: "青龍菜菜-洋蔥", rarity: "稀有", category: "召喚",
         overview: "僕從傷害，僕從傷害，僕從速度", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_SR_QingLongCaiCai_03_116.webp",
         core_name: "進攻強化", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large1_Icon_64.webp",
         core_levels: ["額外 +5% 傷害；額外 +5% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n額外 +2% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n周圍 存在魔靈時， +3% 移動速度\n額外 +2% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n周圍 存在魔靈時， +3% 移動速度\n額外 +4% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n周圍 存在魔靈時， +6% 移動速度\n額外 +4% 召喚物傷害", "額外 +7% 傷害；額外 +7% 召喚物傷害\n周圍 存在魔靈時， +6% 移動速度\n額外 +4% 召喚物傷害"],
@@ -559,7 +559,7 @@ pub const PACTSPIRIT_DEFS: &[PactspiritDef] = &[
         ring_indices: [2, 2, 3, 13, 13, 96, 14, 14, 97],
     },
     PactspiritDef {
-        slug: "Greedy_Chestnut_-_Lotus_Root", name: "貪財小栗-藕荷", rarity: "稀有", category: "召唤",
+        slug: "Greedy_Chestnut_-_Lotus_Root", name: "貪財小栗-藕荷", rarity: "稀有", category: "召喚",
         overview: "增加僕從增益，僕從冷卻，僕從生命", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_SR_TanCaiXiaoLi2_02_116.webp",
         core_name: "進攻強化", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large1_Icon_64.webp",
         core_levels: ["額外 +5% 傷害；額外 +5% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n額外 +2% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n額外 +2% 魔靈技能傷害\n額外 +2% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n額外 +2% 魔靈技能傷害\n額外 +4% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n額外 +4% 魔靈技能傷害\n額外 +4% 召喚物傷害", "額外 +7% 傷害；額外 +7% 召喚物傷害\n額外 +4% 魔靈技能傷害\n額外 +4% 召喚物傷害"],
@@ -608,7 +608,7 @@ pub const PACTSPIRIT_DEFS: &[PactspiritDef] = &[
         ring_indices: [15, 15, 12, 16, 16, 121, 17, 17, 122],
     },
     PactspiritDef {
-        slug: "Letice_-_Amethyst", name: "春困小萵-紫晶", rarity: "稀有", category: "召唤",
+        slug: "Letice_-_Amethyst", name: "春困小萵-紫晶", rarity: "稀有", category: "召喚",
         overview: "增加魔靈封印解除，傷害，技能持續", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_SR_ChunKunXiaoWo_04_116.webp",
         core_name: "進攻強化", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large1_Icon_64.webp",
         core_levels: ["額外 +5% 傷害；額外 +5% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n額外 +2% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n+28% 魔靈技能傷害\n額外 +2% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n+28% 魔靈技能傷害\n額外 +4% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n+56% 魔靈技能傷害\n額外 +4% 召喚物傷害", "額外 +7% 傷害；額外 +7% 召喚物傷害\n+56% 魔靈技能傷害\n額外 +4% 召喚物傷害"],
@@ -699,7 +699,7 @@ pub const PACTSPIRIT_DEFS: &[PactspiritDef] = &[
         ring_indices: [18, 18, 100, 19, 19, 101, 20, 20, 102],
     },
     PactspiritDef {
-        slug: "Winter_Darer", name: "凜冬莽漢", rarity: "稀有", category: "召唤",
+        slug: "Winter_Darer", name: "凜冬莽漢", rarity: "稀有", category: "召喚",
         overview: "增加僕從傷害，僕從速度，僕從生命", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_SR_LinDongMangHan2_01_116.webp",
         core_name: "進攻強化", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large1_Icon_64.webp",
         core_levels: ["額外 +5% 傷害；額外 +5% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n額外 +2% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n你擁有的智械造成雙倍傷害時， +5%召喚物攻擊與施法速度，持續 4 秒\n額外 +2% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n你擁有的智械造成雙倍傷害時， +5%召喚物攻擊與施法速度，持續 4 秒\n額外 +4% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n你擁有的智械造成雙倍傷害時， +10%召喚物攻擊與施法速度，持續 4 秒\n額外 +4% 召喚物傷害", "額外 +7% 傷害；額外 +7% 召喚物傷害\n你擁有的智械造成雙倍傷害時， +10%召喚物攻擊與施法速度，持續 4 秒\n額外 +4% 召喚物傷害"],
@@ -776,7 +776,7 @@ pub const PACTSPIRIT_DEFS: &[PactspiritDef] = &[
         ring_indices: [6, 6, 90, 8, 8, 90, 10, 10, 9],
     },
     PactspiritDef {
-        slug: "Explorer_Otter_-_Olive", name: "探險小獺-橄欖", rarity: "魔法", category: "召唤",
+        slug: "Explorer_Otter_-_Olive", name: "探險小獺-橄欖", rarity: "魔法", category: "召喚",
         overview: "增加僕從增益，僕從冷卻，僕從生命", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_R_TanXianXiaoTa2_02_116.webp",
         core_name: "進攻強化", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large1_Icon_64.webp",
         core_levels: ["額外 +5% 傷害；額外 +5% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n額外 +2% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n額外 +1% 魔靈技能傷害\n額外 +2% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n額外 +1% 魔靈技能傷害\n額外 +4% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n額外 +2% 魔靈技能傷害\n額外 +4% 召喚物傷害", "額外 +7% 傷害；額外 +7% 召喚物傷害\n額外 +2% 魔靈技能傷害\n額外 +4% 召喚物傷害"],
@@ -797,7 +797,7 @@ pub const PACTSPIRIT_DEFS: &[PactspiritDef] = &[
         ring_indices: [94, 94, 90, 8, 8, 90, 95, 95, 9],
     },
     PactspiritDef {
-        slug: "Feasting_Samurai_-_Garlic", name: "暴食武士-蒜香", rarity: "魔法", category: "召唤",
+        slug: "Feasting_Samurai_-_Garlic", name: "暴食武士-蒜香", rarity: "魔法", category: "召喚",
         overview: "僕從傷害，僕從傷害，僕從速度", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_R_GanFanWuShi_04_116.webp",
         core_name: "進攻強化", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large1_Icon_64.webp",
         core_levels: ["額外 +5% 傷害；額外 +5% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n額外 +2% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n周圍 存在魔靈時， 1.5% 移動速度\n額外 +2% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n周圍 存在魔靈時， 1.5% 移動速度\n額外 +4% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n周圍 存在魔靈時， +3% 移動速度\n額外 +4% 召喚物傷害", "額外 +7% 傷害；額外 +7% 召喚物傷害\n周圍 存在魔靈時， +3% 移動速度\n額外 +4% 召喚物傷害"],
@@ -923,7 +923,7 @@ pub const PACTSPIRIT_DEFS: &[PactspiritDef] = &[
         ring_indices: [127, 127, 12, 129, 129, 12, 131, 131, 12],
     },
     PactspiritDef {
-        slug: "Shocket_-_Pale", name: "移動電子-蒼白", rarity: "魔法", category: "召唤",
+        slug: "Shocket_-_Pale", name: "移動電子-蒼白", rarity: "魔法", category: "召喚",
         overview: "增加魔靈封印解除，傷害，技能持續", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_R_YiDongDianZi_04_116.webp",
         core_name: "進攻強化", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large1_Icon_64.webp",
         core_levels: ["額外 +5% 傷害；額外 +5% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n額外 +2% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n+14% 魔靈技能傷害\n額外 +2% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n+14% 魔靈技能傷害\n額外 +4% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n+28% 魔靈技能傷害\n額外 +4% 召喚物傷害", "額外 +7% 傷害；額外 +7% 召喚物傷害\n+28% 魔靈技能傷害\n額外 +4% 召喚物傷害"],
@@ -951,7 +951,7 @@ pub const PACTSPIRIT_DEFS: &[PactspiritDef] = &[
         ring_indices: [127, 127, 12, 138, 138, 12, 140, 140, 12],
     },
     PactspiritDef {
-        slug: "Spiny_Snail_-_Flower", name: "刺頭小蝸-繁花", rarity: "魔法", category: "召唤",
+        slug: "Spiny_Snail_-_Flower", name: "刺頭小蝸-繁花", rarity: "魔法", category: "召喚",
         overview: "增加僕從傷害，僕從速度，僕從生命", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_R_CiTouXiaoWo2_03_116.webp",
         core_name: "進攻強化", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large1_Icon_64.webp",
         core_levels: ["額外 +5% 傷害；額外 +5% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n額外 +2% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n你擁有的智械造成雙倍傷害時， 2.5%召喚物攻擊與施法速度，持續 4 秒\n額外 +2% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n你擁有的智械造成雙倍傷害時， 2.5%召喚物攻擊與施法速度，持續 4 秒\n額外 +4% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n你擁有的智械造成雙倍傷害時， +5%召喚物攻擊與施法速度，持續 4 秒\n額外 +4% 召喚物傷害", "額外 +7% 傷害；額外 +7% 召喚物傷害\n你擁有的智械造成雙倍傷害時， +5%召喚物攻擊與施法速度，持續 4 秒\n額外 +4% 召喚物傷害"],
@@ -965,7 +965,7 @@ pub const PACTSPIRIT_DEFS: &[PactspiritDef] = &[
         ring_indices: [91, 91, 90, 8, 8, 90, 95, 95, 9],
     },
     PactspiritDef {
-        slug: "Spiny_Snail_-_Iris", name: "刺頭小蝸-鳶尾", rarity: "魔法", category: "召唤",
+        slug: "Spiny_Snail_-_Iris", name: "刺頭小蝸-鳶尾", rarity: "魔法", category: "召喚",
         overview: "增加僕從傷害，僕從速度，僕從生命", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_R_CiTouXiaoWo2_02_116.webp",
         core_name: "進攻強化", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large1_Icon_64.webp",
         core_levels: ["額外 +5% 傷害；額外 +5% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n額外 +2% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n最近被召唤出來的召喚物， +20 暴擊值\n額外 +2% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n最近被召唤出來的召喚物， +20 暴擊值\n額外 +4% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n最近被召唤出來的召喚物， +40 暴擊值\n額外 +4% 召喚物傷害", "額外 +7% 傷害；額外 +7% 召喚物傷害\n最近被召唤出來的召喚物， +40 暴擊值\n額外 +4% 召喚物傷害"],

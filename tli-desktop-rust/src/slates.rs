@@ -126,6 +126,15 @@ impl CopyDirection {
             CopyDirection::Right => (1, 0),
         }
     }
+
+    pub fn arrow_zh(&self) -> &'static str {
+        match self {
+            CopyDirection::Up => "↑",
+            CopyDirection::Down => "↓",
+            CopyDirection::Left => "←",
+            CopyDirection::Right => "→",
+        }
+    }
 }
 
 /// 91TOB 完整 14 種神格石板分類
@@ -1005,7 +1014,6 @@ impl SlateBoard {
 /// 單條盤面結算詞條（用於右側總覽顯示與 DPS 計算）
 #[derive(Debug, Clone)]
 pub struct ResolvedSlateEntry {
-    #[allow(dead_code)]
     pub source_slate_uid: u64,
     pub source_label: String,
     pub talent_id: Option<String>,
@@ -1016,6 +1024,54 @@ pub struct ResolvedSlateEntry {
     pub unique_limit: bool,
     pub active: bool,
     pub inactive_reason: Option<String>,
+    /// 是否為相鄰複製或浸染投影而來的詞條
+    pub is_copied: bool,
+    /// 複製來源石板名稱（例如「六神方塊(征戰)」）
+    pub copied_from_label: Option<String>,
+}
+
+impl ResolvedSlateEntry {
+    /// 檢查此詞條是否可解析為有效 DPS 計算乘區，並回傳精簡摘要（供石板面板即時驗證）
+    pub fn parsed_dps_summary(&self) -> Option<String> {
+        if self.calc_mod.trim().is_empty() {
+            return None;
+        }
+        let mut parts = Vec::new();
+        for line in self.calc_mod.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let mut parsed = parse_affix_line(trimmed, 0.96, 0.85);
+            if parsed.bucket == DamageBucket::Unclassified
+                || parsed.verification_status != VerificationStatus::Verified
+            {
+                continue;
+            }
+            if (self.scale_factor - 1.0).abs() > 1e-6 {
+                for v in &mut parsed.values {
+                    *v = (*v * self.scale_factor * 100.0).round() / 100.0;
+                }
+            }
+            let val_str = if parsed.values.len() >= 2 {
+                format!("{:.0}-{:.0}", parsed.values[0], parsed.values[1])
+            } else if let Some(&v) = parsed.values.first() {
+                if (v - v.round()).abs() < 1e-6 {
+                    format!("{:+.0}", v)
+                } else {
+                    format!("{:+.2}", v)
+                }
+            } else {
+                String::new()
+            };
+            parts.push(format!("{:?} {}", parsed.bucket, val_str).trim().to_string());
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(" · "))
+        }
+    }
 }
 
 /// 整個神格石板棋盤的即時結算結果
@@ -1033,6 +1089,30 @@ pub struct SlateBoardEval {
 }
 
 impl SlateBoardEval {
+    /// 取得指定石板透過相鄰複製或投影獲得的所有詞條（先列已生效，再列未生效）
+    pub fn copied_entries_for(&self, uid: u64) -> Vec<&ResolvedSlateEntry> {
+        let mut out = Vec::new();
+        for e in &self.active_entries {
+            if e.source_slate_uid == uid && e.is_copied {
+                out.push(e);
+            }
+        }
+        for e in &self.inactive_entries {
+            if e.source_slate_uid == uid && e.is_copied {
+                out.push(e);
+            }
+        }
+        out
+    }
+
+    /// 取得指定石板已生效的複製詞條數（用於棋盤角標）
+    pub fn active_copied_count_for(&self, uid: u64) -> usize {
+        self.active_entries
+            .iter()
+            .filter(|e| e.source_slate_uid == uid && e.is_copied)
+            .count()
+    }
+
     /// 將所有已生效詞條轉為 ParsedAffix 供 8 大乘區 DPS 計算引擎直接累加
     pub fn to_parsed_affixes(&self) -> Vec<(String, ParsedAffix)> {
         let mut out = Vec::new();
@@ -1171,8 +1251,18 @@ pub fn evaluate_slate_board(board: &SlateBoard) -> SlateBoardEval {
         }
     }
 
-    // 2. Collect inherent talents per slate (before copy)
-    let mut inherent_talents: HashMap<u64, Vec<&'static SlateTalentDef>> = HashMap::new();
+    // 2. Collect inherent talents per slate (before copy) — includes both catalog talents and custom lines
+    #[derive(Clone)]
+    struct InherentItem {
+        talent_id: Option<String>,
+        tier: TalentTier,
+        text: String,
+        calc_mod: String,
+        unique_limit: bool,
+    }
+
+    let mut inherent_items: HashMap<u64, Vec<InherentItem>> = HashMap::new();
+    let mut slate_labels: HashMap<u64, String> = HashMap::new();
     let mut raw_entries: Vec<ResolvedSlateEntry> = Vec::new();
 
     for s in &board.slates {
@@ -1183,11 +1273,18 @@ pub fn evaluate_slate_board(board: &SlateBoard) -> SlateBoardEval {
         } else {
             s.kind.name_zh().to_string()
         };
+        slate_labels.insert(s.uid, label.clone());
 
         let mut list = Vec::new();
         for tid in s.talent_ids.iter().flatten() {
             if let Some(def) = find_talent(tid) {
-                list.push(def);
+                list.push(InherentItem {
+                    talent_id: Some(def.id.to_string()),
+                    tier: def.tier,
+                    text: def.text.to_string(),
+                    calc_mod: def.calc_mod.to_string(),
+                    unique_limit: def.unique_limit,
+                });
                 let disp = if boosted {
                     format!("{} [審判 +70%]", def.text)
                 } else {
@@ -1204,17 +1301,26 @@ pub fn evaluate_slate_board(board: &SlateBoard) -> SlateBoardEval {
                     unique_limit: def.unique_limit,
                     active: true,
                     inactive_reason: None,
+                    is_copied: false,
+                    copied_from_label: None,
                 });
             }
         }
-        inherent_talents.insert(s.uid, list);
 
-        // Optional custom/OCR lines
+        // Optional custom/OCR lines (also eligible for MothFire/PrairieFire copy!)
         for line in s.custom_raw_text.lines() {
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
             }
+            let ulim = text_has_unique_limit(trimmed);
+            list.push(InherentItem {
+                talent_id: None,
+                tier: TalentTier::Medium,
+                text: trimmed.to_string(),
+                calc_mod: trimmed.to_string(),
+                unique_limit: ulim,
+            });
             raw_entries.push(ResolvedSlateEntry {
                 source_slate_uid: s.uid,
                 source_label: label.clone(),
@@ -1227,39 +1333,53 @@ pub fn evaluate_slate_board(board: &SlateBoard) -> SlateBoardEval {
                 },
                 calc_mod: trimmed.to_string(),
                 scale_factor: scale,
-                unique_limit: text_has_unique_limit(trimmed),
+                unique_limit: ulim,
                 active: true,
                 inactive_reason: None,
+                is_copied: false,
+                copied_from_label: None,
             });
         }
+        inherent_items.insert(s.uid, list);
     }
 
     // 3. Adjacency-copying slates: 星星蛾火 / 蛾火燎原之刻 / 寰空神隙 / 眾星歸所
     for s in &board.slates {
         let boosted = eval.trial_boosted_uids.contains(&s.uid);
         let scale = if boosted { 1.70 } else { 1.0 };
+        let trial_suffix = if boosted { " · 審判 +70%" } else { "" };
         match s.kind {
             SlateKind::MothFire => {
                 // 複製指定方向相鄰石板的「最後一條非核心天賦」
                 for target_uid in directional_uids(s, s.copy_dir) {
-                    if let Some(defs) = inherent_talents.get(&target_uid) {
-                        if let Some(last_non_core) = defs
-                            .iter()
-                            .rev()
-                            .find(|d| d.tier != TalentTier::Core)
-                            .copied()
+                    let from_lbl = slate_labels
+                        .get(&target_uid)
+                        .cloned()
+                        .unwrap_or_else(|| "相鄰石板".to_string());
+                    if let Some(items) = inherent_items.get(&target_uid) {
+                        if let Some(last_non_core) =
+                            items.iter().rev().find(|d| d.tier != TalentTier::Core)
                         {
                             raw_entries.push(ResolvedSlateEntry {
                                 source_slate_uid: s.uid,
-                                source_label: format!("星星蛾火(複製{})", s.copy_dir.label_zh()),
-                                talent_id: Some(last_non_core.id.to_string()),
+                                source_label: format!(
+                                    "星星蛾火(複製{}·{})",
+                                    s.copy_dir.label_zh(),
+                                    from_lbl
+                                ),
+                                talent_id: last_non_core.talent_id.clone(),
                                 tier: last_non_core.tier,
-                                display_text: format!("{} [星星蛾火複製]", last_non_core.text),
-                                calc_mod: last_non_core.calc_mod.to_string(),
+                                display_text: format!(
+                                    "{} [星星蛾火複製{}]",
+                                    last_non_core.text, trial_suffix
+                                ),
+                                calc_mod: last_non_core.calc_mod.clone(),
                                 scale_factor: scale,
                                 unique_limit: last_non_core.unique_limit,
                                 active: true,
                                 inactive_reason: None,
+                                is_copied: true,
+                                copied_from_label: Some(from_lbl),
                             });
                         }
                     }
@@ -1268,24 +1388,30 @@ pub fn evaluate_slate_board(board: &SlateBoard) -> SlateBoardEval {
             SlateKind::PrairieFire => {
                 // 複製所有相鄰石板的「最後一條非核心天賦」
                 for target_uid in adjacent_uids(s) {
-                    if let Some(defs) = inherent_talents.get(&target_uid) {
-                        if let Some(last_non_core) = defs
-                            .iter()
-                            .rev()
-                            .find(|d| d.tier != TalentTier::Core)
-                            .copied()
+                    let from_lbl = slate_labels
+                        .get(&target_uid)
+                        .cloned()
+                        .unwrap_or_else(|| "相鄰石板".to_string());
+                    if let Some(items) = inherent_items.get(&target_uid) {
+                        if let Some(last_non_core) =
+                            items.iter().rev().find(|d| d.tier != TalentTier::Core)
                         {
                             raw_entries.push(ResolvedSlateEntry {
                                 source_slate_uid: s.uid,
-                                source_label: "蛾火燎原之刻".to_string(),
-                                talent_id: Some(last_non_core.id.to_string()),
+                                source_label: format!("蛾火燎原之刻(複製{})", from_lbl),
+                                talent_id: last_non_core.talent_id.clone(),
                                 tier: last_non_core.tier,
-                                display_text: format!("{} [蛾火燎原複製]", last_non_core.text),
-                                calc_mod: last_non_core.calc_mod.to_string(),
+                                display_text: format!(
+                                    "{} [蛾火燎原複製{}]",
+                                    last_non_core.text, trial_suffix
+                                ),
+                                calc_mod: last_non_core.calc_mod.clone(),
                                 scale_factor: scale,
                                 unique_limit: last_non_core.unique_limit,
                                 active: true,
                                 inactive_reason: None,
+                                is_copied: true,
+                                copied_from_label: Some(from_lbl),
                             });
                         }
                     }
@@ -1294,23 +1420,36 @@ pub fn evaluate_slate_board(board: &SlateBoard) -> SlateBoardEval {
             SlateKind::VoidRift => {
                 // 複製指定側相鄰石板的「中型或傳奇中型天賦」
                 for target_uid in directional_uids(s, s.copy_dir) {
-                    if let Some(defs) = inherent_talents.get(&target_uid) {
-                        for &def in defs {
+                    let from_lbl = slate_labels
+                        .get(&target_uid)
+                        .cloned()
+                        .unwrap_or_else(|| "相鄰石板".to_string());
+                    if let Some(items) = inherent_items.get(&target_uid) {
+                        for item in items {
                             if matches!(
-                                def.tier,
+                                item.tier,
                                 TalentTier::Medium | TalentTier::LegendaryMedium
                             ) {
                                 raw_entries.push(ResolvedSlateEntry {
                                     source_slate_uid: s.uid,
-                                    source_label: format!("寰空神隙({})", s.copy_dir.label_zh()),
-                                    talent_id: Some(def.id.to_string()),
-                                    tier: def.tier,
-                                    display_text: format!("{} [寰空神隙複製]", def.text),
-                                    calc_mod: def.calc_mod.to_string(),
+                                    source_label: format!(
+                                        "寰空神隙({}·{})",
+                                        s.copy_dir.label_zh(),
+                                        from_lbl
+                                    ),
+                                    talent_id: item.talent_id.clone(),
+                                    tier: item.tier,
+                                    display_text: format!(
+                                        "{} [寰空神隙複製{}]",
+                                        item.text, trial_suffix
+                                    ),
+                                    calc_mod: item.calc_mod.clone(),
                                     scale_factor: scale,
-                                    unique_limit: def.unique_limit,
+                                    unique_limit: item.unique_limit,
                                     active: true,
                                     inactive_reason: None,
+                                    is_copied: true,
+                                    copied_from_label: Some(from_lbl.clone()),
                                 });
                             }
                         }
@@ -1320,20 +1459,29 @@ pub fn evaluate_slate_board(board: &SlateBoard) -> SlateBoardEval {
             SlateKind::WhereStarsGather => {
                 // 複製全部正交相鄰石板的「普通中型天賦」（不可複製傳奇中型與核心天賦）
                 for target_uid in adjacent_uids(s) {
-                    if let Some(defs) = inherent_talents.get(&target_uid) {
-                        for &def in defs {
-                            if def.tier == TalentTier::Medium {
+                    let from_lbl = slate_labels
+                        .get(&target_uid)
+                        .cloned()
+                        .unwrap_or_else(|| "相鄰石板".to_string());
+                    if let Some(items) = inherent_items.get(&target_uid) {
+                        for item in items {
+                            if item.tier == TalentTier::Medium {
                                 raw_entries.push(ResolvedSlateEntry {
                                     source_slate_uid: s.uid,
-                                    source_label: "眾星歸所".to_string(),
-                                    talent_id: Some(def.id.to_string()),
-                                    tier: def.tier,
-                                    display_text: format!("{} [眾星歸所複製]", def.text),
-                                    calc_mod: def.calc_mod.to_string(),
+                                    source_label: format!("眾星歸所(複製{})", from_lbl),
+                                    talent_id: item.talent_id.clone(),
+                                    tier: item.tier,
+                                    display_text: format!(
+                                        "{} [眾星歸所複製{}]",
+                                        item.text, trial_suffix
+                                    ),
+                                    calc_mod: item.calc_mod.clone(),
                                     scale_factor: scale,
-                                    unique_limit: def.unique_limit,
+                                    unique_limit: item.unique_limit,
                                     active: true,
                                     inactive_reason: None,
+                                    is_copied: true,
+                                    copied_from_label: Some(from_lbl.clone()),
                                 });
                             }
                         }
@@ -1359,6 +1507,8 @@ pub fn evaluate_slate_board(board: &SlateBoard) -> SlateBoardEval {
                     unique_limit: false,
                     active: true,
                     inactive_reason: None,
+                    is_copied: true,
+                    copied_from_label: Some("冥王的神格：浸染".to_string()),
                 });
             }
         }

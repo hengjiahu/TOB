@@ -1,3 +1,4 @@
+use crate::assets::IconCache;
 use crate::pacts::{
     evaluate_pact_board, find_destiny, is_ring_slot_medium, ring_node_def_for, DualKismetStatus,
     PactBoard, PactNodeRef, UndeterminedChildKind, MAX_UNDETERMINED_CHILD_SLOTS,
@@ -6,10 +7,10 @@ use crate::tlidb_pacts::{
     DestinyType, DESTINY_DEFS, PACTSPIRIT_DEFS, UNDETERMINED_FATE_DEFAULT_AFFIX,
     UNDETERMINED_FATE_ICON_URL,
 };
-use crate::assets::IconCache;
 use crate::ui_widgets::{
-    ARCANE_CYAN, BG_INNER_CARD, BG_PANEL_DARK, BRONZE_BORDER, EMBER_GOLD, EMBER_ORANGE, GREEN_UP,
-    RARITY_PRECIOUS, RED_DOWN, STEEL_BORDER, STEEL_DARK, TEXT_LIGHT, TEXT_MUTED,
+    ARCANE_BLUE, ARCANE_CYAN, BG_INNER_CARD, BG_PANEL_DARK, BRONZE_BORDER, EMBER_GOLD,
+    EMBER_ORANGE, GREEN_UP, RARITY_LEGENDARY, RARITY_PRECIOUS, RARITY_RARE, RED_DOWN, STEEL_BORDER,
+    STEEL_DARK, TEXT_LIGHT, TEXT_MUTED,
 };
 use eframe::egui;
 
@@ -22,7 +23,12 @@ pub enum PactRightTab {
 pub struct PactUiState {
     pub selected_node: PactNodeRef,
     pub right_tab: PactRightTab,
+    /// 是否開啟「契靈圖鑑選擇彈窗」
+    pub pact_modal_open: bool,
+    pub pact_modal_sector: usize,
     pub pact_search: String,
+    pub pact_rarity_filter: usize, // 0=全部, 1=傳奇, 2=稀有, 3=魔法
+    pub pact_cat_filter: String,   // "全部" or category tag
     pub destiny_search: String,
     pub destiny_type_filter: usize, // 0=全部, 1=中型宿命, 2=天命, 3=雙生天命
     pub status_msg: Option<(String, bool)>,
@@ -33,7 +39,11 @@ impl Default for PactUiState {
         Self {
             selected_node: PactNodeRef::Core(0),
             right_tab: PactRightTab::Editor,
+            pact_modal_open: false,
+            pact_modal_sector: 0,
             pact_search: String::new(),
+            pact_rarity_filter: 0,
+            pact_cat_filter: "全部".to_string(),
             destiny_search: String::new(),
             destiny_type_filter: 0,
             status_msg: None,
@@ -50,9 +60,112 @@ impl PactUiState {
             | PactNodeRef::UndeterminedChild(s, _) => s.min(2),
         }
     }
+
+    pub fn open_pact_modal(&mut self, sector_idx: usize) {
+        self.pact_modal_sector = sector_idx.min(2);
+        self.selected_node = PactNodeRef::Core(self.pact_modal_sector);
+        self.pact_modal_open = true;
+    }
 }
 
-/// 渲染滿版「🐾 契靈天命」遊戲內三扇區星盤編輯器
+/// 遊戲內三扇區星盤的精確幾何座標（純函式，可供回歸測試驗證任意 51 個節點零重疊！）
+#[derive(Debug, Clone)]
+pub struct SectorGeometry {
+    pub avatar: (egui::Pos2, f32),
+    pub core: (egui::Pos2, f32),
+    pub undet_root: (egui::Pos2, f32),
+    /// 9 個環節點座標與半徑（對應 91TOB ring_slot_order：0,1,2 / 3,4,5 / 6,7,8）
+    pub rings: [(egui::Pos2, f32); 9],
+    /// 未定宿命展開的子槽位座標與半徑（0..=5 個，位於專屬內中弧帶，絕不與外環重疊）
+    pub undet_children: Vec<(egui::Pos2, f32)>,
+}
+
+/// 三個扇區的基準角度（螢幕座標：-90° 為正上、+90° 為正下）：
+/// 0=左上(-150°), 1=右上(-30°), 2=正下(+90°)
+pub const SECTOR_BASE_DEGS: [f32; 3] = [-150.0, -30.0, 90.0];
+
+pub fn compute_sector_geometry(
+    center: egui::Pos2,
+    radius_max: f32,
+    sector_idx: usize,
+    child_kinds: &[UndeterminedChildKind],
+) -> SectorGeometry {
+    let base = SECTOR_BASE_DEGS[sector_idx.min(2)];
+    let polar = |r_frac: f32, deg_off: f32| -> egui::Pos2 {
+        let rad = (base + deg_off).to_radians();
+        egui::pos2(
+            center.x + radius_max * r_frac * rad.cos(),
+            center.y + radius_max * r_frac * rad.sin(),
+        )
+    };
+
+    let sz_avatar = (radius_max * 0.080).clamp(15.0, 23.0);
+    let sz_core = (radius_max * 0.074).clamp(14.5, 21.5);
+    let sz_undet = (radius_max * 0.054).clamp(11.0, 16.0);
+    let sz_med = (radius_max * 0.056).clamp(11.5, 16.5);
+    let sz_small = (radius_max * 0.044).clamp(9.0, 13.0);
+    let sz_child_med = (radius_max * 0.050).clamp(10.5, 15.0);
+    let sz_child_small = (radius_max * 0.042).clamp(8.8, 12.5);
+
+    // 遊戲內環形外框佈局：
+    // - 內圈：核心 (-10°) 與 未定宿命 (+18°)
+    // - 外環 9 節點沿 100° 大拱弧平均分佈（3 個中節點位於 -38°, 0°, +38° 頂點）
+    // - 中間 r=0.67 留白專屬給「未定宿命」展開的 1~5 個子槽位（-26°..+26°）
+    let ring_specs: [(f32, f32, bool); 9] = [
+        // Branch 0 (逆時針翼): 小 -> 小 -> 中
+        (0.68, -46.0, false),
+        (0.83, -50.0, false),
+        (0.94, -38.0, true),
+        // Branch 1 (外頂拱): 小 -> 小 -> 中（中位於正外頂點 0°）
+        (0.92, -20.0, false),
+        (0.92, 20.0, false),
+        (0.96, 0.0, true),
+        // Branch 2 (順時針翼): 小 -> 小 -> 中
+        (0.68, 46.0, false),
+        (0.83, 50.0, false),
+        (0.94, 38.0, true),
+    ];
+
+    let rings = std::array::from_fn(|i| {
+        let (rf, deg, is_med) = ring_specs[i];
+        (polar(rf, deg), if is_med { sz_med } else { sz_small })
+    });
+
+    let n = child_kinds.len().min(MAX_UNDETERMINED_CHILD_SLOTS);
+    let mut undet_children = Vec::with_capacity(n);
+    for (c, kind) in child_kinds.iter().take(n).enumerate() {
+        let deg = if n == 1 {
+            0.0_f32
+        } else {
+            let span = match n {
+                2 => 22.0_f32,
+                3 => 36.0_f32,
+                4 => 46.0_f32,
+                _ => 54.0_f32, // 5 slots: -27°, -13.5°, 0°, +13.5°, +27°
+            };
+            -span * 0.5 + span * (c as f32 / (n - 1) as f32)
+        };
+        // Slight outward arch so it hugs the inner pocket gracefully just like the in-game screenshot
+        let arch_bump = (1.0 - (deg / 30.0).powi(2)).max(0.0) * 0.03;
+        let r_frac = 0.67 + arch_bump;
+        let nr = if kind.is_medium() {
+            sz_child_med
+        } else {
+            sz_child_small
+        };
+        undet_children.push((polar(r_frac, deg), nr));
+    }
+
+    SectorGeometry {
+        avatar: (polar(0.165, 0.0), sz_avatar),
+        core: (polar(0.41, -10.0), sz_core),
+        undet_root: (polar(0.43, 18.0), sz_undet),
+        rings,
+        undet_children,
+    }
+}
+
+/// 渲染滿版「🐾 契靈天命」遊戲內三扇區星盤編輯器 ＋ 契靈圖片快選彈窗
 pub fn show_pact_board_editor(
     ui: &mut egui::Ui,
     board: &mut PactBoard,
@@ -104,6 +217,11 @@ pub fn show_pact_board_editor(
         );
     });
 
+    // ── 契靈圖鑑選擇彈窗（帶分類標籤快選、圖片卡片、Lv.1~6 等級選擇） ──
+    if state.pact_modal_open && render_pact_picker_modal(ui.ctx(), board, state, icon_cache) {
+        changed = true;
+    }
+
     changed
 }
 
@@ -129,11 +247,10 @@ fn paint_constellation_board(
             );
             let painter = ui.painter_at(rect);
 
-            // 1. Celestial deep-blue / dark-gold background layers
             let center = egui::pos2(rect.center().x, rect.center().y + 4.0);
             let radius_max = (rect.width().min(rect.height()) * 0.455).clamp(165.0, 320.0);
 
-            // Subtle radial glow circles
+            // 1. Celestial deep-blue background & orbital rings
             for &(frac, alpha) in &[(1.02_f32, 18u8), (0.76, 22), (0.48, 28), (0.24, 34)] {
                 painter.circle_filled(
                     center,
@@ -141,8 +258,7 @@ fn paint_constellation_board(
                     egui::Color32::from_rgba_unmultiplied(36, 86, 168, alpha),
                 );
             }
-            // Concentric orbital rings
-            for &frac in &[0.36_f32, 0.64, 0.90] {
+            for &frac in &[0.36_f32, 0.67, 0.94] {
                 painter.circle_stroke(
                     center,
                     radius_max * frac,
@@ -172,11 +288,8 @@ fn paint_constellation_board(
                 );
             }
 
-            // 2. Central Dark Triangle Emblem (3 vertices at -150° Top-Left, -30° Top-Right, +90° Bottom)
-            // Note: in screen coords, -90° is UP, +90° is DOWN.
-            let sector_base_degs: [f32; 3] = [-150.0, -30.0, 90.0];
-            let tri_r = (radius_max * 0.25).clamp(44.0, 74.0);
-            // Outer black triangle slightly rotated to match the in-game emblem pointing up/bottom-left/bottom-right
+            // 2. Central Dark Triangle Emblem
+            let tri_r = (radius_max * 0.245).clamp(42.0, 72.0);
             let tri_outer_degs: [f32; 3] = [-90.0, 30.0, 150.0];
             let tri_pts: Vec<egui::Pos2> = tri_outer_degs
                 .iter()
@@ -189,65 +302,41 @@ fn paint_constellation_board(
                 })
                 .collect();
             painter.add(egui::Shape::convex_polygon(
-                tri_pts.clone(),
+                tri_pts,
                 egui::Color32::from_rgba_unmultiplied(8, 12, 22, 235),
                 egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(76, 130, 200)),
             ));
-            // Inner arcane rune circle inside triangle
             painter.circle_stroke(
                 center,
                 tri_r * 0.56,
                 egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(56, 120, 196)),
             );
 
-            // Precompute all sector node positions
-            let mut clickable_nodes: Vec<(PactNodeRef, egui::Pos2, f32, String)> = Vec::new();
-            let line_bright = egui::Color32::from_rgba_unmultiplied(230, 240, 255, 195);
-            let line_dim = egui::Color32::from_rgba_unmultiplied(110, 140, 185, 95);
-            let line_purple = egui::Color32::from_rgba_unmultiplied(195, 135, 255, 220);
+            let line_bright = egui::Color32::from_rgba_unmultiplied(235, 244, 255, 210);
+            let line_dim = egui::Color32::from_rgba_unmultiplied(115, 145, 190, 100);
+            let line_purple = egui::Color32::from_rgba_unmultiplied(195, 135, 255, 230);
 
-            let polar = |r: f32, deg: f32| -> egui::Pos2 {
-                let rad = deg.to_radians();
-                egui::pos2(center.x + r * rad.cos(), center.y + r * rad.sin())
-            };
+            // Precompute geometry for all 3 sectors
+            let geoms: [SectorGeometry; 3] = std::array::from_fn(|s_idx| {
+                let sec = &board.sectors[s_idx];
+                let kinds: Vec<UndeterminedChildKind> = if sec.undetermined_enabled {
+                    sec.undetermined_children.iter().map(|c| c.kind).collect()
+                } else {
+                    Vec::new()
+                };
+                compute_sector_geometry(center, radius_max, s_idx, &kinds)
+            });
 
-            let r_avatar = (radius_max * 0.165).clamp(30.0, 50.0);
-            let r_core = radius_max * 0.42;
-            let r_undet = radius_max * 0.42;
-            let r_s1 = radius_max * 0.65;
-            let r_s2 = radius_max * 0.80;
-            let r_med = radius_max * 0.93;
-            let r_child = radius_max * 0.72;
-
-            let sz_avatar = (radius_max * 0.088).clamp(18.0, 25.0);
-            let sz_core = (radius_max * 0.082).clamp(16.0, 23.0);
-            let sz_med = (radius_max * 0.064).clamp(13.0, 18.0);
-            let sz_small = (radius_max * 0.050).clamp(10.0, 14.5);
-
-            // Branch angle offsets relative to sector base_deg:
-            // Branch 0 (CCW): -38° -> -45° -> -35°
-            // Branch 1 (Mid):  -4° ->  +2° ->  +0° (or arc along outer ring)
-            // Branch 2 (CW):  +32° -> +43° -> +36°
-            let branch_angles: [[f32; 3]; 3] = [
-                [-36.0, -47.0, -34.0],
-                [-10.0, 0.0, 10.0],
-                [36.0, 47.0, 34.0],
-            ];
-
-            // Pass A: Draw connecting lines first so nodes sit cleanly on top
+            // Pass A: Connecting lines (matching the in-game continuous U-arch + inner purple chain!)
             for (s_idx, sec) in board.sectors.iter().enumerate() {
-                let base = sector_base_degs[s_idx];
+                let g = &geoms[s_idx];
                 let has_pact = sec.pact_def().is_some();
                 let stroke = egui::Stroke::new(2.2_f32, if has_pact { line_bright } else { line_dim });
 
-                let p_avatar = polar(r_avatar, base);
-                let p_core = polar(r_core, base - 10.0);
-                let p_undet = polar(r_undet, base + 14.0);
-
-                // Avatar -> Core & Avatar -> Undetermined
-                painter.line_segment([p_avatar, p_core], stroke);
+                // Central Avatar -> Core & Core <-> Undetermined Root
+                painter.line_segment([g.avatar.0, g.core.0], stroke);
                 painter.line_segment(
-                    [p_core, p_undet],
+                    [g.core.0, g.undet_root.0],
                     egui::Stroke::new(
                         2.0_f32,
                         if sec.undetermined_enabled {
@@ -260,43 +349,45 @@ fn paint_constellation_board(
                     ),
                 );
 
-                // 3 branches from Core: s1 -> s2 -> med
-                for b in 0..3 {
-                    let p_s1 = polar(r_s1, base + branch_angles[b][0]);
-                    let p_s2 = polar(r_s2, base + branch_angles[b][1]);
-                    let p_m = polar(r_med, base + branch_angles[b][2]);
-                    painter.line_segment([p_core, p_s1], stroke);
-                    painter.line_segment([p_s1, p_s2], stroke);
-                    painter.line_segment([p_s2, p_m], stroke);
+                // Outer glowing arch connecting the 9 ring nodes smoothly (matching in-game screenshot!)
+                // Core -> ring[0] -> ring[1] -> ring[2] -> ring[3] -> ring[5] -> ring[4] -> ring[8] -> ring[7] -> ring[6] -> UndeterminedRoot
+                let arch_edges: [(egui::Pos2, egui::Pos2); 10] = [
+                    (g.core.0, g.rings[0].0),
+                    (g.rings[0].0, g.rings[1].0),
+                    (g.rings[1].0, g.rings[2].0),
+                    (g.rings[2].0, g.rings[3].0),
+                    (g.rings[3].0, g.rings[5].0),
+                    (g.rings[5].0, g.rings[4].0),
+                    (g.rings[4].0, g.rings[8].0),
+                    (g.rings[8].0, g.rings[7].0),
+                    (g.rings[7].0, g.rings[6].0),
+                    (g.rings[6].0, g.undet_root.0),
+                ];
+                for (a, b) in arch_edges {
+                    painter.line_segment([a, b], stroke);
                 }
 
-                // Undetermined Fate expanded child chain (1..=5 nodes arcing outward!)
-                if sec.undetermined_enabled && !sec.undetermined_children.is_empty() {
-                    let n = sec.undetermined_children.len().min(MAX_UNDETERMINED_CHILD_SLOTS);
-                    let mut prev = p_undet;
-                    for c in 0..n {
-                        let frac = if n == 1 {
-                            0.5_f32
-                        } else {
-                            c as f32 / (n - 1) as f32
-                        };
-                        let ang = base + 12.0 + (frac - 0.5) * 38.0;
-                        let rr = r_child + (if c % 2 == 1 { 16.0 } else { -4.0 });
-                        let pt = polar(rr, ang);
-                        painter.line_segment([prev, pt], egui::Stroke::new(2.4_f32, line_purple));
+                // Undetermined Fate expanded child chain in the dedicated inner-middle arc!
+                if sec.undetermined_enabled && !g.undet_children.is_empty() {
+                    let p_stroke = egui::Stroke::new(2.4_f32, line_purple);
+                    // Connect from UndeterminedRoot to the rightmost (closest) child, then chain across the inner arc
+                    let mut prev = g.undet_root.0;
+                    for &(pt, _) in g.undet_children.iter().rev() {
+                        painter.line_segment([prev, pt], p_stroke);
                         prev = pt;
                     }
                 }
             }
 
-            // Pass B: Draw all nodes & register click hitboxes
+            // Pass B: Draw all nodes & collect click hitboxes
+            let mut clickable_nodes: Vec<(PactNodeRef, egui::Pos2, f32, String, bool)> = Vec::new();
             for (s_idx, sec) in board.sectors.iter().enumerate() {
-                let base = sector_base_degs[s_idx];
+                let g = &geoms[s_idx];
                 let pact_opt = sec.pact_def();
                 let sec_selected = state.selected_sector() == s_idx;
 
-                // B1. Pactspirit Portrait on central triangle vertex
-                let p_avatar = polar(r_avatar, base);
+                // B1. Central Triangle Avatar (clicking opens the Pactspirit Picker Modal!)
+                let (p_avatar, sz_avatar) = g.avatar;
                 let avatar_selected = state.selected_node == PactNodeRef::Core(s_idx);
                 let border_col = if avatar_selected {
                     EMBER_GOLD
@@ -319,39 +410,37 @@ fn paint_constellation_board(
                     avatar_selected,
                     egui::Color32::from_rgb(20, 26, 40),
                 );
-
-                // Level badge + Name label under portrait
                 if let Some(pact) = pact_opt {
                     let badge_pos = egui::pos2(p_avatar.x - sz_avatar * 0.72, p_avatar.y - sz_avatar * 0.72);
-                    painter.circle_filled(badge_pos, 9.0, egui::Color32::from_rgb(26, 20, 12));
-                    painter.circle_stroke(badge_pos, 9.0, egui::Stroke::new(1.2_f32, EMBER_GOLD));
+                    painter.circle_filled(badge_pos, 8.5, egui::Color32::from_rgb(26, 20, 12));
+                    painter.circle_stroke(badge_pos, 8.5, egui::Stroke::new(1.2_f32, EMBER_GOLD));
                     painter.text(
                         badge_pos,
                         egui::Align2::CENTER_CENTER,
                         format!("{}", sec.level.clamp(1, 6)),
-                        egui::FontId::proportional(10.5),
+                        egui::FontId::proportional(10.0),
                         EMBER_GOLD,
                     );
                     painter.text(
-                        egui::pos2(p_avatar.x, p_avatar.y + sz_avatar + 9.0),
+                        egui::pos2(p_avatar.x, p_avatar.y + sz_avatar + 8.0),
                         egui::Align2::CENTER_CENTER,
                         pact.name,
-                        egui::FontId::proportional(10.5),
+                        egui::FontId::proportional(10.0),
                         TEXT_LIGHT,
                     );
                 } else {
                     painter.text(
-                        egui::pos2(p_avatar.x, p_avatar.y + sz_avatar + 9.0),
+                        egui::pos2(p_avatar.x, p_avatar.y + sz_avatar + 8.0),
                         egui::Align2::CENTER_CENTER,
                         format!("契靈 {}", s_idx + 1),
-                        egui::FontId::proportional(10.0),
+                        egui::FontId::proportional(9.5),
                         TEXT_MUTED,
                     );
                 }
                 let tip_av = pact_opt
                     .map(|p| {
                         format!(
-                            "【{}】Lv.{} ({}·{})\n{}\n點擊切換契靈或調整等級",
+                            "【{}】Lv.{} ({}·{})\n{}\n點擊開啟契靈圖鑑選擇彈窗",
                             p.name,
                             sec.level.clamp(1, 6),
                             p.rarity,
@@ -359,12 +448,11 @@ fn paint_constellation_board(
                             p.overview
                         )
                     })
-                    .unwrap_or_else(|| format!("扇區 {}：點擊選擇契靈", s_idx + 1));
-                clickable_nodes.push((PactNodeRef::Core(s_idx), p_avatar, sz_avatar + 3.0, tip_av));
+                    .unwrap_or_else(|| format!("扇區 {}：點擊開啟契靈圖鑑選擇彈窗", s_idx + 1));
+                clickable_nodes.push((PactNodeRef::Core(s_idx), p_avatar, sz_avatar + 3.0, tip_av, true));
 
                 // B2. Core Large Node
-                let p_core = polar(r_core, base - 10.0);
-                let core_selected = state.selected_node == PactNodeRef::Core(s_idx);
+                let (p_core, sz_core) = g.core;
                 draw_round_node(
                     ui,
                     &painter,
@@ -373,14 +461,14 @@ fn paint_constellation_board(
                     sz_core,
                     pact_opt.map(|p| p.core_icon_url).unwrap_or(""),
                     "核",
-                    if core_selected {
+                    if avatar_selected {
                         EMBER_GOLD
                     } else if pact_opt.is_some() {
                         EMBER_ORANGE
                     } else {
                         STEEL_DARK
                     },
-                    core_selected,
+                    avatar_selected,
                     egui::Color32::from_rgb(36, 26, 14),
                 );
                 let tip_core = pact_opt
@@ -393,18 +481,18 @@ fn paint_constellation_board(
                             p.core_levels[(lv - 1) as usize]
                         )
                     })
-                    .unwrap_or_else(|| "核心天賦節點（請先選擇契靈）".into());
-                clickable_nodes.push((PactNodeRef::Core(s_idx), p_core, sz_core + 3.0, tip_core));
+                    .unwrap_or_else(|| "核心天賦節點（點擊開啟契靈選擇）".into());
+                clickable_nodes.push((PactNodeRef::Core(s_idx), p_core, sz_core + 3.0, tip_core, false));
 
                 // B3. Undetermined Fate Root Node
-                let p_undet = polar(r_undet, base + 14.0);
+                let (p_undet, sz_undet) = g.undet_root;
                 let undet_sel = state.selected_node == PactNodeRef::UndeterminedRoot(s_idx);
                 draw_round_node(
                     ui,
                     &painter,
                     icon_cache,
                     p_undet,
-                    sz_med * 0.92,
+                    sz_undet,
                     UNDETERMINED_FATE_ICON_URL,
                     "未",
                     if undet_sel {
@@ -431,132 +519,117 @@ fn paint_constellation_board(
                 clickable_nodes.push((
                     PactNodeRef::UndeterminedRoot(s_idx),
                     p_undet,
-                    sz_med + 2.0,
+                    sz_undet + 2.5,
                     tip_undet,
+                    false,
                 ));
 
-                // B4. 9 Ring Nodes (3 branches × [s1, s2, med])
-                for b in 0..3 {
-                    let ring_idxs = [b * 3, b * 3 + 1, b * 3 + 2];
-                    let radii = [r_s1, r_s2, r_med];
-                    for step in 0..3 {
-                        let r_idx = ring_idxs[step];
-                        let is_med = is_ring_slot_medium(r_idx);
-                        let pt = polar(radii[step], base + branch_angles[b][step]);
-                        let nr = if is_med { sz_med } else { sz_small };
-                        let node_ref = PactNodeRef::Ring(s_idx, r_idx);
-                        let is_sel = state.selected_node == node_ref;
+                // B4. 9 Outer Arch Ring Nodes
+                for r_idx in 0..9 {
+                    let is_med = is_ring_slot_medium(r_idx);
+                    let (pt, nr) = g.rings[r_idx];
+                    let node_ref = PactNodeRef::Ring(s_idx, r_idx);
+                    let is_sel = state.selected_node == node_ref;
 
-                        let ov_def = sec.ring_overrides[r_idx]
-                            .as_deref()
-                            .and_then(find_destiny);
-                        let dual_st = eval
-                            .dual_status_by_node
-                            .get(&(s_idx, r_idx, false))
-                            .copied()
-                            .unwrap_or(DualKismetStatus::NotDual);
+                    let ov_def = sec.ring_overrides[r_idx]
+                        .as_deref()
+                        .and_then(find_destiny);
+                    let dual_st = eval
+                        .dual_status_by_node
+                        .get(&(s_idx, r_idx, false))
+                        .copied()
+                        .unwrap_or(DualKismetStatus::NotDual);
 
-                        let (icon_url, fallback, border_c, fill_c, tip) = if let Some(d) = ov_def {
-                            let bc = if is_sel {
-                                EMBER_GOLD
-                            } else {
-                                match dual_st {
-                                    DualKismetStatus::ActivePaired => GREEN_UP,
-                                    DualKismetStatus::Unpaired => egui::Color32::from_rgb(245, 195, 65),
-                                    DualKismetStatus::OverLimit => RED_DOWN,
-                                    DualKismetStatus::NotDual => {
-                                        if is_med {
-                                            RARITY_PRECIOUS
-                                        } else {
-                                            ARCANE_CYAN
-                                        }
+                    let (icon_url, fallback, border_c, fill_c, tip) = if let Some(d) = ov_def {
+                        let bc = if is_sel {
+                            EMBER_GOLD
+                        } else {
+                            match dual_st {
+                                DualKismetStatus::ActivePaired => GREEN_UP,
+                                DualKismetStatus::Unpaired => egui::Color32::from_rgb(245, 195, 65),
+                                DualKismetStatus::OverLimit => RED_DOWN,
+                                DualKismetStatus::NotDual => {
+                                    if is_med {
+                                        RARITY_PRECIOUS
+                                    } else {
+                                        ARCANE_CYAN
                                     }
                                 }
-                            };
-                            let dual_note = match dual_st {
-                                DualKismetStatus::ActivePaired => "\n✅ 雙生天命已配對生效",
-                                DualKismetStatus::Unpaired => "\n⚠ 雙生天命尚未配對（需裝滿 2 個）",
-                                DualKismetStatus::OverLimit => "\n⛔ 雙生天命超過 2 個上限（未生效）",
-                                DualKismetStatus::NotDual => "",
-                            };
-                            (
-                                d.icon_url,
-                                if is_med { "中" } else { "小" },
-                                bc,
-                                egui::Color32::from_rgb(38, 26, 56),
-                                format!(
-                                    "【已覆蓋 · {}】{}\n{}{}\n點擊更換或恢復默認天賦",
-                                    d.destiny_type.label_zh(),
-                                    d.name,
-                                    d.affix_text,
-                                    dual_note
-                                ),
-                            )
-                        } else if let Some(pact) = pact_opt {
-                            let rdef = ring_node_def_for(pact, r_idx);
-                            (
-                                rdef.icon_url,
-                                if is_med { "中" } else { "小" },
-                                if is_sel {
-                                    EMBER_GOLD
-                                } else if is_med {
-                                    BRONZE_BORDER
-                                } else {
-                                    egui::Color32::from_rgb(90, 130, 180)
-                                },
-                                egui::Color32::from_rgb(18, 30, 48),
-                                format!(
-                                    "【默認契靈天賦 · {}】{}\n{}\n點擊使用{}命運覆蓋",
-                                    if is_med { "中型" } else { "小型" },
-                                    rdef.name,
-                                    rdef.affix_text,
-                                    if is_med { "中型/天命/雙生" } else { "小型" }
-                                ),
-                            )
-                        } else {
-                            (
-                                "",
-                                if is_med { "中" } else { "小" },
-                                if is_sel { EMBER_GOLD } else { STEEL_DARK },
-                                egui::Color32::from_rgb(16, 22, 34),
-                                format!(
-                                    "{}節點（點擊可預先覆蓋命運或先選擇契靈）",
-                                    if is_med { "中型" } else { "小型" }
-                                ),
-                            )
+                            }
                         };
+                        let dual_note = match dual_st {
+                            DualKismetStatus::ActivePaired => "\n✅ 雙生天命已配對生效",
+                            DualKismetStatus::Unpaired => "\n⚠ 雙生天命尚未配對（需裝滿 2 個）",
+                            DualKismetStatus::OverLimit => "\n⛔ 雙生天命超過 2 個上限（未生效）",
+                            DualKismetStatus::NotDual => "",
+                        };
+                        (
+                            d.icon_url,
+                            if is_med { "中" } else { "小" },
+                            bc,
+                            egui::Color32::from_rgb(38, 26, 56),
+                            format!(
+                                "【已覆蓋 · {}】{}\n{}{}\n點擊更換或恢復默認天賦",
+                                d.destiny_type.label_zh(),
+                                d.name,
+                                d.affix_text,
+                                dual_note
+                            ),
+                        )
+                    } else if let Some(pact) = pact_opt {
+                        let rdef = ring_node_def_for(pact, r_idx);
+                        (
+                            rdef.icon_url,
+                            if is_med { "中" } else { "小" },
+                            if is_sel {
+                                EMBER_GOLD
+                            } else if is_med {
+                                BRONZE_BORDER
+                            } else {
+                                egui::Color32::from_rgb(90, 130, 180)
+                            },
+                            egui::Color32::from_rgb(18, 30, 48),
+                            format!(
+                                "【默認契靈天賦 · {}】{}\n{}\n點擊使用{}命運覆蓋",
+                                if is_med { "中型" } else { "小型" },
+                                rdef.name,
+                                rdef.affix_text,
+                                if is_med { "中型/天命/雙生" } else { "小型" }
+                            ),
+                        )
+                    } else {
+                        (
+                            "",
+                            if is_med { "中" } else { "小" },
+                            if is_sel { EMBER_GOLD } else { STEEL_DARK },
+                            egui::Color32::from_rgb(16, 22, 34),
+                            format!(
+                                "{}節點（點擊可預先覆蓋命運或先選擇契靈）",
+                                if is_med { "中型" } else { "小型" }
+                            ),
+                        )
+                    };
 
-                        draw_round_node(
-                            ui,
-                            &painter,
-                            icon_cache,
-                            pt,
-                            nr,
-                            icon_url,
-                            fallback,
-                            border_c,
-                            is_sel,
-                            fill_c,
-                        );
-                        clickable_nodes.push((node_ref, pt, nr + 2.5, tip));
-                    }
+                    draw_round_node(
+                        ui,
+                        &painter,
+                        icon_cache,
+                        pt,
+                        nr,
+                        icon_url,
+                        fallback,
+                        border_c,
+                        is_sel,
+                        fill_c,
+                    );
+                    clickable_nodes.push((node_ref, pt, nr + 2.5, tip, false));
                 }
 
-                // B5. Undetermined Fate Expanded Child Nodes
-                if sec.undetermined_enabled && !sec.undetermined_children.is_empty() {
-                    let n = sec.undetermined_children.len().min(MAX_UNDETERMINED_CHILD_SLOTS);
-                    for c in 0..n {
+                // B5. Undetermined Fate Expanded Child Nodes (dedicated inner-middle arc — zero overlap!)
+                if sec.undetermined_enabled {
+                    for (c, &(pt, nr)) in g.undet_children.iter().enumerate() {
                         let ch = &sec.undetermined_children[c];
                         let is_med = ch.kind.is_medium();
-                        let frac = if n == 1 {
-                            0.5_f32
-                        } else {
-                            c as f32 / (n - 1) as f32
-                        };
-                        let ang = base + 12.0 + (frac - 0.5) * 38.0;
-                        let rr = r_child + (if c % 2 == 1 { 16.0 } else { -4.0 });
-                        let pt = polar(rr, ang);
-                        let nr = if is_med { sz_med * 0.92 } else { sz_small * 0.96 };
                         let node_ref = PactNodeRef::UndeterminedChild(s_idx, c);
                         let is_sel = state.selected_node == node_ref;
 
@@ -605,30 +678,38 @@ fn paint_constellation_board(
                             is_sel,
                             egui::Color32::from_rgb(36, 18, 60),
                         );
-                        clickable_nodes.push((node_ref, pt, nr + 2.5, tip));
+                        clickable_nodes.push((node_ref, pt, nr + 2.5, tip, false));
                     }
                 }
             }
 
-            // Pass C: Interactive click & hover handling on every node
-            for (node_ref, pt, hit_r, tip) in clickable_nodes {
+            // Pass C: Interactive click & hover handling
+            for (node_ref, pt, hit_r, tip, opens_modal) in clickable_nodes {
                 let hit_rect = egui::Rect::from_center_size(pt, egui::vec2(hit_r * 2.0, hit_r * 2.0));
                 let resp = ui.interact(
                     hit_rect,
-                    ui.make_persistent_id(("pact_node", format!("{:?}", node_ref))),
+                    ui.make_persistent_id(("pact_node_v2", format!("{:?}_{}", node_ref, opens_modal))),
                     egui::Sense::click(),
                 );
                 if resp.hovered() {
                     painter.circle_stroke(
                         pt,
                         hit_r + 1.5,
-                        egui::Stroke::new(1.5_f32, egui::Color32::from_rgba_unmultiplied(255, 225, 140, 180)),
+                        egui::Stroke::new(
+                            1.5_f32,
+                            egui::Color32::from_rgba_unmultiplied(255, 225, 140, 185),
+                        ),
                     );
                 }
                 if resp.on_hover_text(tip).clicked() {
                     state.selected_node = node_ref;
                     state.right_tab = PactRightTab::Editor;
                     state.status_msg = None;
+                    if opens_modal {
+                        if let PactNodeRef::Core(s) = node_ref {
+                            state.open_pact_modal(s);
+                        }
+                    }
                 }
             }
 
@@ -643,12 +724,12 @@ fn paint_constellation_board(
             painter.text(
                 egui::pos2(rect.left() + 14.0, rect.top() + 36.0),
                 egui::Align2::LEFT_TOP,
-                "點擊中央契靈或任意節點覆蓋命運",
+                "點擊中央契靈開啟圖鑑彈窗 · 點擊節點覆蓋命運",
                 egui::FontId::proportional(10.5),
                 TEXT_MUTED,
             );
 
-            // 4. Top-Right "安裝限制" HUD (matching in-game screenshot!)
+            // 4. Top-Right "安裝限制" HUD
             let hud_w = 152.0_f32;
             let hud_h = 84.0_f32;
             let hud_rect = egui::Rect::from_min_size(
@@ -726,7 +807,7 @@ fn paint_constellation_board(
                 RARITY_PRECIOUS,
             );
 
-            // 5. Bottom-Right Quick Buttons (總覽 / 重置命運 — matching in-game bottom-right!)
+            // 5. Bottom-Right Quick Buttons
             let btn_area = egui::Rect::from_min_size(
                 egui::pos2(rect.right() - 108.0, rect.bottom() - 68.0),
                 egui::vec2(98.0, 58.0),
@@ -770,6 +851,431 @@ fn paint_constellation_board(
     changed
 }
 
+/// 🐾 契靈圖鑑選擇彈窗（分類標籤快選 + 稀有度快選 + 真實頭像圖片卡片 + Lv.1~6 等級選擇）
+fn render_pact_picker_modal(
+    ctx: &egui::Context,
+    board: &mut PactBoard,
+    state: &mut PactUiState,
+    icon_cache: &mut IconCache,
+) -> bool {
+    let mut changed = false;
+    let mut close = false;
+
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        state.pact_modal_open = false;
+        return false;
+    }
+
+    let screen = ctx.screen_rect();
+    // Translucent click-outside backdrop
+    egui::Area::new(egui::Id::new("pact_picker_modal_backdrop"))
+        .order(egui::Order::Middle)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let (rect, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+            ui.painter().rect_filled(
+                rect,
+                egui::Rounding::ZERO,
+                egui::Color32::from_rgba_unmultiplied(6, 9, 15, 175),
+            );
+            if resp.clicked() {
+                close = true;
+            }
+        });
+
+    let win_w = 920.0_f32.min((screen.width() - 60.0).max(620.0));
+    let win_h = 680.0_f32.min((screen.height() - 60.0).max(460.0));
+
+    egui::Window::new("🐾 契靈圖鑑與等級選擇（點擊外部或 Esc 關閉）")
+        .order(egui::Order::Foreground)
+        .collapsible(false)
+        .resizable(false)
+        .fixed_size([win_w, win_h])
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            let s_idx = state.pact_modal_sector.min(2);
+            let inner_w = (win_w - 24.0).max(580.0);
+
+            // ── Row 1: 獨立 3 欄等寬「目標扇區」分頁 Tab Bar（絕不跟按鈕混排！）──
+            let tab_gap = 8.0_f32;
+            let tab_w = ((inner_w - tab_gap * 2.0) / 3.0).max(160.0);
+            let tab_h = 44.0_f32;
+            let sector_titles = ["① 左上扇區", "② 右上扇區", "③ 正下扇區"];
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = tab_gap;
+                for (i, title) in sector_titles.iter().enumerate() {
+                    let is_active = s_idx == i;
+                    let (trect, tresp) =
+                        ui.allocate_exact_size(egui::vec2(tab_w, tab_h), egui::Sense::click());
+                    let hovered = tresp.hovered();
+                    let fill = if is_active {
+                        egui::Color32::from_rgb(30, 44, 68)
+                    } else if hovered {
+                        egui::Color32::from_rgb(22, 30, 46)
+                    } else {
+                        egui::Color32::from_rgb(16, 20, 30)
+                    };
+                    let stroke_col = if is_active {
+                        EMBER_GOLD
+                    } else if hovered {
+                        ARCANE_CYAN
+                    } else {
+                        STEEL_DARK
+                    };
+                    ui.painter().rect(
+                        trect,
+                        egui::Rounding {
+                            nw: 7.0,
+                            ne: 7.0,
+                            sw: 2.0,
+                            se: 2.0,
+                        },
+                        fill,
+                        egui::Stroke::new(if is_active { 1.8_f32 } else { 1.0_f32 }, stroke_col),
+                    );
+                    // Active bottom gold indicator bar
+                    if is_active {
+                        let bar = egui::Rect::from_min_max(
+                            egui::pos2(trect.left() + 6.0, trect.bottom() - 3.0),
+                            egui::pos2(trect.right() - 6.0, trect.bottom()),
+                        );
+                        ui.painter().rect_filled(bar, egui::Rounding::same(1.5), EMBER_GOLD);
+                    }
+
+                    let sub_text = board.sectors[i]
+                        .pact_def()
+                        .map(|p| format!("{} · Lv.{}", p.name, board.sectors[i].level.clamp(1, 6)))
+                        .unwrap_or_else(|| "（尚未裝備契靈）".to_string());
+                    ui.painter().text(
+                        egui::pos2(trect.center().x, trect.top() + 13.0),
+                        egui::Align2::CENTER_CENTER,
+                        *title,
+                        egui::FontId::proportional(11.5),
+                        if is_active { EMBER_GOLD } else { TEXT_MUTED },
+                    );
+                    ui.painter().text(
+                        egui::pos2(trect.center().x, trect.top() + 30.0),
+                        egui::Align2::CENTER_CENTER,
+                        sub_text,
+                        egui::FontId::proportional(12.0),
+                        if is_active { TEXT_LIGHT } else { TEXT_MUTED },
+                    );
+
+                    if tresp.clicked() {
+                        state.pact_modal_sector = i;
+                        state.selected_node = PactNodeRef::Core(i);
+                    }
+                }
+            });
+
+            ui.add_space(6.0);
+
+            // ── Row 2: 當前扇區控制列（左：等級 Lv.1~6 與目前裝備資訊；右：獨立不換行操作按鈕）──
+            let s_idx = state.pact_modal_sector.min(2);
+            egui::Frame::none()
+                .fill(BG_INNER_CARD)
+                .stroke(egui::Stroke::new(1.0_f32, BRONZE_BORDER))
+                .rounding(egui::Rounding::same(6.0))
+                .inner_margin(egui::Margin::symmetric(10.0, 7.0))
+                .show(ui, |ui| {
+                    ui.set_width((inner_w - 20.0).max(540.0));
+                    ui.horizontal(|ui| {
+                        // Left side: Level selector + equipped summary
+                        ui.colored_label(ARCANE_CYAN, egui::RichText::new("等級:").strong());
+                        for lv in 1u8..=6 {
+                            if ui
+                                .selectable_label(
+                                    board.sectors[s_idx].level == lv,
+                                    format!("Lv.{}", lv),
+                                )
+                                .clicked()
+                            {
+                                board.sectors[s_idx].level = lv;
+                                changed = true;
+                            }
+                        }
+                        ui.separator();
+                        let info_text = if let Some(p) = board.sectors[s_idx].pact_def() {
+                            format!("{} ({}·{})", p.name, p.rarity, p.category)
+                        } else {
+                            "未裝備契靈".to_string()
+                        };
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(info_text).color(EMBER_GOLD).strong(),
+                            )
+                            .truncate(),
+                        );
+
+                        // Right side: fixed-width non-wrapping action buttons
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add_sized(
+                                    [92.0, 24.0],
+                                    egui::Button::new(
+                                        egui::RichText::new("✔ 完成關閉").color(TEXT_LIGHT),
+                                    )
+                                    .fill(egui::Color32::from_rgb(30, 58, 84)),
+                                )
+                                .clicked()
+                            {
+                                close = true;
+                            }
+                            if board.sectors[s_idx].pact_slug.is_some()
+                                && ui
+                                    .add_sized(
+                                        [92.0, 24.0],
+                                        egui::Button::new(
+                                            egui::RichText::new("✖ 卸下契靈").color(RED_DOWN),
+                                        ),
+                                    )
+                                    .clicked()
+                            {
+                                board.sectors[s_idx].set_pact(None);
+                                changed = true;
+                            }
+                        });
+                    });
+                });
+
+            ui.add_space(6.0);
+
+            // Row 3: Quick-Filter Tags (Rarity + Category + Search)
+            ui.horizontal_wrapped(|ui| {
+                ui.weak("稀有度:");
+                for (r_idx, r_lbl) in ["全部", "傳奇", "稀有", "魔法"].iter().enumerate() {
+                    if ui
+                        .selectable_label(state.pact_rarity_filter == r_idx, *r_lbl)
+                        .clicked()
+                    {
+                        state.pact_rarity_filter = r_idx;
+                    }
+                }
+                ui.separator();
+                ui.label("🔍");
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.pact_search)
+                        .hint_text("搜尋名稱／效果／核心天賦...")
+                        .desired_width(210.0),
+                );
+                if !state.pact_search.is_empty() && ui.small_button("清除").clicked() {
+                    state.pact_search.clear();
+                }
+            });
+
+            ui.add_space(3.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.weak("類型快選:");
+                let cat_tags = [
+                    "全部", "攻擊", "法術", "持續", "召喚", "生存", "火焰", "冰冷", "閃電", "腐蝕", "其他",
+                ];
+                for tag in cat_tags {
+                    if ui
+                        .selectable_label(state.pact_cat_filter == tag, tag)
+                        .clicked()
+                    {
+                        state.pact_cat_filter = tag.to_string();
+                    }
+                }
+            });
+
+            ui.separator();
+
+            // Filtered Pactspirit List
+            let q = state.pact_search.trim().to_lowercase();
+            let filtered: Vec<_> = PACTSPIRIT_DEFS
+                .iter()
+                .filter(|p| {
+                    let rarity_ok = match state.pact_rarity_filter {
+                        1 => p.rarity == "傳奇",
+                        2 => p.rarity == "稀有",
+                        3 => p.rarity == "魔法",
+                        _ => true,
+                    };
+                    if !rarity_ok {
+                        return false;
+                    }
+                    let cat_ok = match state.pact_cat_filter.as_str() {
+                        "全部" => true,
+                        "其他" => !matches!(
+                            p.category,
+                            "攻擊" | "法術" | "持續" | "召喚" | "生存" | "火焰" | "冰冷" | "閃電" | "腐蝕"
+                        ),
+                        tag => p.category == tag,
+                    };
+                    if !cat_ok {
+                        return false;
+                    }
+                    if !q.is_empty() {
+                        return p.name.to_lowercase().contains(&q)
+                            || p.overview.to_lowercase().contains(&q)
+                            || p.category.to_lowercase().contains(&q)
+                            || p.core_name.to_lowercase().contains(&q)
+                            || p.core_levels[5].to_lowercase().contains(&q);
+                    }
+                    true
+                })
+                .collect();
+
+            ui.weak(format!("符合條件：{} / {} 隻戰鬥契靈（懸停卡片可預覽 Lv.6 核心天賦）", filtered.len(), PACTSPIRIT_DEFS.len()));
+            ui.add_space(4.0);
+
+            // Row 4: Visual Image Card Grid
+            let grid_h = (ui.available_height() - 4.0).max(200.0);
+            let cols = ((win_w - 40.0) / 172.0).floor().clamp(3.0, 5.0) as usize;
+            let card_w = ((win_w - 48.0 - (cols as f32 - 1.0) * 8.0) / cols as f32).max(148.0);
+            let card_h = 132.0_f32;
+            let cur_slug = board.sectors[s_idx].pact_slug.clone();
+
+            egui::ScrollArea::vertical()
+                .id_salt("pact_picker_card_grid_scroll")
+                .max_height(grid_h)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let mut picked_slug: Option<String> = None;
+                    for chunk in filtered.chunks(cols) {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            for p in chunk {
+                                let is_equipped = cur_slug.as_deref() == Some(p.slug);
+                                let rarity_col = match p.rarity {
+                                    "傳奇" => RARITY_LEGENDARY,
+                                    "稀有" => RARITY_PRECIOUS,
+                                    _ => ARCANE_BLUE,
+                                };
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    egui::vec2(card_w, card_h),
+                                    egui::Sense::click(),
+                                );
+                                let hovered = resp.hovered();
+                                let border = if is_equipped {
+                                    EMBER_GOLD
+                                } else if hovered {
+                                    ARCANE_CYAN
+                                } else {
+                                    rarity_col.gamma_multiply(0.75)
+                                };
+                                let fill = if is_equipped {
+                                    egui::Color32::from_rgb(38, 30, 18)
+                                } else if hovered {
+                                    egui::Color32::from_rgb(24, 34, 52)
+                                } else {
+                                    BG_INNER_CARD
+                                };
+                                ui.painter().rect(
+                                    rect,
+                                    egui::Rounding::same(7.0),
+                                    fill,
+                                    egui::Stroke::new(if is_equipped || hovered { 2.0_f32 } else { 1.1_f32 }, border),
+                                );
+
+                                // Portrait image
+                                let img_center = egui::pos2(rect.center().x, rect.top() + 36.0);
+                                let img_r = 26.0_f32;
+                                ui.painter().circle_filled(
+                                    img_center,
+                                    img_r + 2.0,
+                                    egui::Color32::from_rgb(14, 18, 28),
+                                );
+                                if let Some(tex) = icon_cache.get_or_request(ui.ctx(), p.portrait_url) {
+                                    let img_rect = egui::Rect::from_center_size(
+                                        img_center,
+                                        egui::vec2(img_r * 2.0, img_r * 2.0),
+                                    );
+                                    ui.painter().image(
+                                        tex.id(),
+                                        img_rect,
+                                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                                        egui::Color32::WHITE,
+                                    );
+                                } else {
+                                    ui.painter().text(
+                                        img_center,
+                                        egui::Align2::CENTER_CENTER,
+                                        p.name.chars().take(2).collect::<String>(),
+                                        egui::FontId::proportional(12.0),
+                                        TEXT_LIGHT,
+                                    );
+                                }
+                                ui.painter().circle_stroke(
+                                    img_center,
+                                    img_r + 2.0,
+                                    egui::Stroke::new(1.5_f32, rarity_col),
+                                );
+
+                                // Equipped badge top-right
+                                if is_equipped {
+                                    ui.painter().text(
+                                        egui::pos2(rect.right() - 6.0, rect.top() + 6.0),
+                                        egui::Align2::RIGHT_TOP,
+                                        "✔ 已裝備",
+                                        egui::FontId::proportional(10.0),
+                                        EMBER_GOLD,
+                                    );
+                                }
+                                // Category tag top-left
+                                ui.painter().text(
+                                    egui::pos2(rect.left() + 6.0, rect.top() + 6.0),
+                                    egui::Align2::LEFT_TOP,
+                                    p.category,
+                                    egui::FontId::proportional(10.0),
+                                    rarity_col,
+                                );
+
+                                // Name & Overview
+                                ui.painter().text(
+                                    egui::pos2(rect.center().x, rect.top() + 76.0),
+                                    egui::Align2::CENTER_CENTER,
+                                    p.name,
+                                    egui::FontId::proportional(12.5),
+                                    if is_equipped { EMBER_GOLD } else { TEXT_LIGHT },
+                                );
+                                let short_ov: String = p.overview.chars().take(15).collect();
+                                ui.painter().text(
+                                    egui::pos2(rect.center().x, rect.top() + 97.0),
+                                    egui::Align2::CENTER_CENTER,
+                                    short_ov,
+                                    egui::FontId::proportional(10.0),
+                                    TEXT_MUTED,
+                                );
+                                ui.painter().text(
+                                    egui::pos2(rect.center().x, rect.bottom() - 13.0),
+                                    egui::Align2::CENTER_CENTER,
+                                    format!("核心：{}", p.core_name),
+                                    egui::FontId::proportional(10.0),
+                                    RARITY_RARE,
+                                );
+
+                                let tip = format!(
+                                    "【{}】{} · {}\n定位：{}\n\n⭐ 核心天賦（{} Lv.6）：\n{}",
+                                    p.name,
+                                    p.rarity,
+                                    p.category,
+                                    p.overview,
+                                    p.core_name,
+                                    p.core_levels[5]
+                                );
+                                if resp.on_hover_text(tip).clicked() {
+                                    picked_slug = Some(p.slug.to_string());
+                                }
+                            }
+                        });
+                        ui.add_space(8.0);
+                    }
+                    if let Some(slug) = picked_slug {
+                        board.sectors[s_idx].set_pact(Some(slug));
+                        changed = true;
+                    }
+                });
+        });
+
+    if close {
+        state.pact_modal_open = false;
+    }
+
+    changed
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_round_node(
     ui: &egui::Ui,
@@ -784,7 +1290,7 @@ fn draw_round_node(
     fill_col: egui::Color32,
 ) {
     if selected {
-        painter.circle_filled(center, radius + 5.0, EMBER_GOLD.gamma_multiply(0.24));
+        painter.circle_filled(center, radius + 4.5, EMBER_GOLD.gamma_multiply(0.24));
     }
     painter.circle_filled(center, radius, fill_col);
 
@@ -803,7 +1309,7 @@ fn draw_round_node(
                 center,
                 egui::Align2::CENTER_CENTER,
                 fallback_text.chars().take(2).collect::<String>(),
-                egui::FontId::proportional((radius * 0.72).clamp(9.0, 13.0)),
+                egui::FontId::proportional((radius * 0.72).clamp(8.5, 12.5)),
                 TEXT_LIGHT,
             );
         }
@@ -812,7 +1318,7 @@ fn draw_round_node(
             center,
             egui::Align2::CENTER_CENTER,
             fallback_text.chars().take(2).collect::<String>(),
-            egui::FontId::proportional((radius * 0.72).clamp(9.0, 13.0)),
+            egui::FontId::proportional((radius * 0.72).clamp(8.5, 12.5)),
             TEXT_MUTED,
         );
     }
@@ -902,7 +1408,7 @@ fn render_editor_tab(
     let mut changed = false;
     let s_idx = state.selected_sector();
 
-    // 1. Sector Switcher (① 左上 / ② 右上 / ③ 正下)
+    // 1. Sector Switcher
     ui.horizontal_wrapped(|ui| {
         let labels = ["① 左上扇區", "② 右上扇區", "③ 正下扇區"];
         for (i, lbl) in labels.iter().enumerate() {
@@ -913,7 +1419,7 @@ fn render_editor_tab(
     });
     ui.add_space(6.0);
 
-    // 2. Pactspirit Picker Card (with IN-DROPDOWN search!)
+    // 2. Pactspirit Summary Card + Modal Trigger Button
     egui::Frame::none()
         .fill(BG_INNER_CARD)
         .stroke(egui::Stroke::new(1.0_f32, STEEL_DARK))
@@ -922,65 +1428,44 @@ fn render_editor_tab(
         .show(ui, |ui| {
             ui.set_width((inner_w - 16.0).max(200.0));
             let cur_pact = board.sectors[s_idx].pact_def();
-            let cur_label = cur_pact
-                .map(|p| format!("[{}] {} ({})", p.rarity, p.name, p.category))
-                .unwrap_or_else(|| "（未選擇契靈 — 點擊展開搜尋）".to_string());
 
             ui.horizontal(|ui| {
                 if let Some(p) = cur_pact {
                     if let Some(tex) = icon_cache.get_or_request(ui.ctx(), p.portrait_url) {
-                        ui.image(egui::load::SizedTexture::new(tex.id(), egui::vec2(32.0, 32.0)));
+                        ui.image(egui::load::SizedTexture::new(tex.id(), egui::vec2(42.0, 42.0)));
                     }
+                    ui.vertical(|ui| {
+                        ui.colored_label(
+                            EMBER_GOLD,
+                            egui::RichText::new(format!("{} (Lv.{})", p.name, board.sectors[s_idx].level))
+                                .strong(),
+                        );
+                        ui.colored_label(TEXT_MUTED, format!("{} · {}", p.rarity, p.category));
+                    });
+                } else {
+                    ui.vertical(|ui| {
+                        ui.colored_label(TEXT_MUTED, "尚未選擇契靈");
+                        ui.weak("點擊下方開啟圖片圖鑑快選");
+                    });
                 }
-                ui.vertical(|ui| {
-                    ui.colored_label(EMBER_GOLD, egui::RichText::new("契靈選擇 (109 戰鬥契靈)").strong());
-                    egui::ComboBox::from_id_salt(("pact_picker_combo", s_idx))
-                        .width((inner_w - 72.0).max(150.0))
-                        .selected_text(cur_label)
-                        .show_ui(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut state.pact_search)
-                                        .hint_text("🔍 搜尋契靈名／類型／效果...")
-                                        .desired_width(180.0),
-                                );
-                                if !state.pact_search.is_empty() && ui.small_button("✖").clicked() {
-                                    state.pact_search.clear();
-                                }
-                            });
-                            ui.separator();
-                            if ui
-                                .selectable_label(board.sectors[s_idx].pact_slug.is_none(), "（卸下契靈）")
-                                .clicked()
-                            {
-                                board.sectors[s_idx].set_pact(None);
-                                changed = true;
-                            }
-                            let q = state.pact_search.trim().to_lowercase();
-                            for p in PACTSPIRIT_DEFS {
-                                if !q.is_empty()
-                                    && !p.name.to_lowercase().contains(&q)
-                                    && !p.category.to_lowercase().contains(&q)
-                                    && !p.rarity.to_lowercase().contains(&q)
-                                    && !p.overview.to_lowercase().contains(&q)
-                                {
-                                    continue;
-                                }
-                                let sel = board.sectors[s_idx].pact_slug.as_deref() == Some(p.slug);
-                                let text = format!("[{}] {} · {} ({})", p.rarity, p.name, p.category, p.overview);
-                                if ui.selectable_label(sel, text).clicked() {
-                                    board.sectors[s_idx].set_pact(Some(p.slug.to_string()));
-                                    changed = true;
-                                }
-                            }
-                        });
-                });
             });
 
+            ui.add_space(6.0);
+            let open_btn = egui::Button::new(
+                egui::RichText::new("🖼 開啟契靈圖鑑選擇（彈窗快選）")
+                    .color(TEXT_LIGHT)
+                    .strong(),
+            )
+            .fill(egui::Color32::from_rgb(30, 56, 86))
+            .stroke(egui::Stroke::new(1.2_f32, ARCANE_CYAN));
+            if ui.add_sized([(inner_w - 24.0).max(180.0), 28.0], open_btn).clicked() {
+                state.open_pact_modal(s_idx);
+            }
+
             if let Some(p) = board.sectors[s_idx].pact_def() {
-                ui.add_space(4.0);
+                ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
-                    ui.weak("契靈等級:");
+                    ui.weak("等級:");
                     for lv in 1u8..=6 {
                         if ui
                             .selectable_label(board.sectors[s_idx].level == lv, format!("Lv.{}", lv))
@@ -1016,9 +1501,9 @@ fn render_editor_tab(
                         ui.add_space(4.0);
                         ui.colored_label(TEXT_LIGHT, p.core_levels[(lv - 1) as usize]);
                         ui.add_space(6.0);
-                        ui.weak("提示：核心節點不可被命運覆蓋。點擊星盤上的小型／中型節點即可覆蓋命運，或點擊紫色「未定宿命」展開額外子槽位。");
+                        ui.weak("提示：點擊星盤上的小型／中型節點即可覆蓋命運，或點擊紫色「未定宿命」展開額外子槽位。");
                     } else {
-                        ui.weak("請先在上方選擇一隻戰鬥契靈，或直接點擊星盤節點配置命運。");
+                        ui.weak("請點擊星盤中央契靈頭像或上方「開啟契靈圖鑑選擇」按鈕挑選契靈。");
                     }
                 });
         }
@@ -1045,7 +1530,6 @@ fn render_editor_tab(
                     );
                     ui.add_space(4.0);
 
-                    // Show default pactspirit talent
                     if let Some(p) = board.sectors[s].pact_def() {
                         let rdef = ring_node_def_for(p, r_idx);
                         let is_overridden = board.sectors[s].ring_overrides[r_idx].is_some();
@@ -1115,7 +1599,6 @@ fn render_editor_tab(
                     ui.weak("未展開時提供默認：+6% 傷害 / +6% 召喚物傷害。\n展開後最多可擴充 5 個小型或中型子槽位，並同步提高全局 9小/4中 上限！");
                     ui.add_space(6.0);
 
-                    // Quick layout presets (from 91TOB)
                     ui.weak("快速配置版型:");
                     ui.horizontal_wrapped(|ui| {
                         let presets: &[(&str, &[UndeterminedChildKind])] = &[
@@ -1281,7 +1764,6 @@ fn render_editor_tab(
 }
 
 /// 下拉式命運選擇器（搜尋框與分類篩選直接內嵌在下拉選單內！）
-/// 回傳 `Some(Option<String>)` 表示使用者有做出新選擇（`Some(None)` 代表清空）
 fn render_destiny_dropdown(
     ui: &mut egui::Ui,
     id_salt: impl std::hash::Hash,
@@ -1312,7 +1794,6 @@ fn render_destiny_dropdown(
         .width(combo_w.max(180.0))
         .selected_text(cur_label)
         .show_ui(ui, |ui| {
-            // In-dropdown search bar
             ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut state.destiny_search)
@@ -1424,7 +1905,7 @@ fn render_overview_tab(ui: &mut egui::Ui, eval: &crate::pacts::PactBoardEval) {
 
     ui.add_space(8.0);
     if eval.effects.is_empty() {
-        ui.weak("尚未選擇契靈或安裝命運。請先在左側星盤點擊契靈頭像開始配置。");
+        ui.weak("尚未選擇契靈或安裝命運。請先在左側星盤點擊契靈頭像開啟圖鑑選擇。");
         return;
     }
 

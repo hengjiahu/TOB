@@ -38,6 +38,7 @@ fn test_ui_regression_all_pages_multi_resolution_and_font_scales_no_overflow() {
     let mut app = TliDesktopApp::new_for_ctx(&ctx);
 
     // Populate Divinity Slate board with multiple slates + long TLIDB core/legendary talents
+    app.sandbox_bd_mut().slate_board = tli_assistant::slates::SlateBoard::default();
     let sq_uid = app
         .sandbox_bd_mut()
         .slate_board
@@ -138,6 +139,7 @@ fn test_ui_regression_slates_page_full_bleed_utilization_and_in_dropdown_search(
     let ctx = egui::Context::default();
     let mut app = TliDesktopApp::new_for_ctx(&ctx);
     app.set_nav_page(NavPage::Slates);
+    app.sandbox_bd_mut().slate_board = tli_assistant::slates::SlateBoard::default();
 
     let uid = app
         .sandbox_bd_mut()
