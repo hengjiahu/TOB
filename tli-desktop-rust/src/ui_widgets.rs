@@ -900,17 +900,17 @@ pub fn paint_support_hex_slot(
 
     if let Some(g) = gem {
         let more_label = if g.more_pct.abs() < 0.05 {
-            "功能/詞綴".to_string()
+            format!("Lv.{}", g.level)
         } else if (g.more_pct - g.more_pct.round()).abs() < 0.05 {
             if g.more_pct > 0.0 {
-                format!("+{:.0}%", g.more_pct)
+                format!("Lv.{} · +{:.0}%", g.level, g.more_pct)
             } else {
-                format!("{:.0}%", g.more_pct)
+                format!("Lv.{} · {:.0}%", g.level, g.more_pct)
             }
         } else if g.more_pct > 0.0 {
-            format!("+{:.1}%", g.more_pct)
+            format!("Lv.{} · +{:.1}%", g.level, g.more_pct)
         } else {
-            format!("{:.1}%", g.more_pct)
+            format!("Lv.{} · {:.1}%", g.level, g.more_pct)
         };
         let img_rect =
             egui::Rect::from_center_size(hex_center, egui::vec2(radius * 1.26, radius * 1.26));

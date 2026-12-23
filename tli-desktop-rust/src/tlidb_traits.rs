@@ -178,9 +178,9 @@ pub const HERO_TRAIT_SPECS: &[HeroTraitSpec] = &[
     HeroTraitSpec {
         hero_name: "逃脫者 賓",
         trait_name: "創想鬼才",
-        lv1: TraitNodeEntry { name: "創想鬼才", desc: "法術迸發上限 +1；獲得雙靈感機（奇思素每秒恢復 20 點、滿 100 造法傷施放奇思爆破並施加奇思訊號；妙想素滿 100 點擊特性施放妙想超載）；除基礎外每階可額外多選 1 個特性點；額外 +20% 法術傷害（人造月亮：+1 非基礎英雄特性等級）", calc_mod_text: "額外 +20% 傷害", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/HeroTraits/Bing/UI_Bin201.webp" },
+        lv1: TraitNodeEntry { name: "創想鬼才", desc: "法術迸發上限 +1；獲得雙靈感機（奇思素每秒恢復 20 點、滿 100 造法傷施放奇思爆破並施加奇思訊號；妙想素滿 100 點擊特性施放妙想超載）；除基礎外每階可額外多選 1 個特性點；額外 +20% 法術傷害（人造月亮：+1 非基礎英雄特性等級）", calc_mod_text: "法術迸發上限 +1\n額外 +20% 法術傷害", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/HeroTraits/Bing/UI_Bin201.webp" },
         lv45: &[
-            TraitNodeEntry { name: "靈感狂潮", desc: "啟動法術迸發立即恢復 5 點奇思素，每消耗 2 層充能額外恢復 6 點（間隔 1 秒）；法術迸發釋放技能額外 +30% 擊中傷害；進關卡或復活恢復 80 點妙想素", calc_mod_text: "額外 +30% 傷害", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/HeroTraits/Bing/UI_Bin211.webp" },
+            TraitNodeEntry { name: "靈感狂潮", desc: "啟動法術迸發立即恢復 5 點奇思素，每消耗 2 層充能額外恢復 6 點（間隔 1 秒）；法術迸發釋放技能額外 +30% 擊中傷害；進關卡或復活恢復 80 點妙想素", calc_mod_text: "法術迸發釋放的技能額外 +30% 擊中傷害", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/HeroTraits/Bing/UI_Bin211.webp" },
             TraitNodeEntry { name: "超音速協議", desc: "施放妙想超載時 +80% 移動速度（4 秒內衰減至 0）", calc_mod_text: "", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/HeroTraits/Bing/UI_Bin212.webp" },
             TraitNodeEntry { name: "超防護模組", desc: "施放妙想超載時額外 -60% 受到的傷害（持續 1 秒）", calc_mod_text: "", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/HeroTraits/Bing/UI_Bin213.webp" },
         ],

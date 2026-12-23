@@ -6,7 +6,8 @@ use crate::assets::{
 };
 use crate::gear_ui::{show_gear_editor_modal, GearEditorState, GearModalAction};
 use crate::calculator::{
-    calculate_marginal_gains, compare_builds, BucketSourceItem, BuildDiff, MarginalGainEntry,
+    calculate_marginal_gains, compare_builds, support_level_seal_and_aura_summary,
+    BucketSourceItem, BuildDiff, MarginalGainEntry,
 };
 use crate::capture::{capture_clipboard_image_base64, capture_primary_screen_base64};
 use crate::llm::{
@@ -96,14 +97,12 @@ enum ActiveModal {
     ConfirmReset,
 }
 
-/// 火炬之光：無限 訓練木樁「無敵二號」等級與對應基礎抗性
-const DUMMY_LEVEL_PRESETS: &[(u8, &str, f64)] = &[
-    (60, "Lv.60 木樁（抗性 10%）", 10.0),
-    (75, "Lv.75 木樁（抗性 20%）", 20.0),
-    (80, "Lv.80 木樁（抗性 25%）", 25.0),
-    (85, "Lv.85 無敵二號 · 首領（抗性 30%）", 30.0),
-    (90, "Lv.90 刻8首領木樁（抗性 40%）", 40.0),
-    (100, "Lv.100 幽邃首領木樁（抗性 50%）", 50.0),
+/// 火炬之光：無限 訓練木樁「無敵二號」4 檔等級（抗性% / 護甲減傷%，非物理護甲有效率預設 60%）
+const DUMMY_LEVEL_PRESETS: &[(u8, &str, f64, f64)] = &[
+    (40, "Lv.40 木樁（抗性 0% · 護甲 20%）", 0.0, 20.0),
+    (60, "Lv.60 木樁（抗性 20% · 護甲 40%）", 20.0, 40.0),
+    (75, "Lv.75 木樁（抗性 40% · 護甲 60%）", 40.0, 60.0),
+    (85, "Lv.85 木樁（抗性 60% · 護甲 80%）", 60.0, 80.0),
 ];
 
 #[derive(Debug, Clone)]
@@ -1355,9 +1354,14 @@ fn item_rarity_color(item: Option<&EquipmentItem>) -> egui::Color32 {
 }
 
 fn format_dps_human(dps: f64) -> String {
-    if dps >= 1_000_000.0 {
+    let abs = dps.abs();
+    if abs >= 1_000_000_000_000.0 {
+        format!("{:.2}T", dps / 1_000_000_000_000.0)
+    } else if abs >= 1_000_000_000.0 {
+        format!("{:.2}B", dps / 1_000_000_000.0)
+    } else if abs >= 1_000_000.0 {
         format!("{:.2}M", dps / 1_000_000.0)
-    } else if dps >= 10_000.0 {
+    } else if abs >= 10_000.0 {
         format!("{:.1}K", dps / 1_000.0)
     } else {
         format!("{:.2}", dps)
@@ -1520,9 +1524,10 @@ impl TliDesktopApp {
                                 .clicked()
                             {
                                 self.trigger_recalculate_now();
-                                // Sync dummy level to current enemy resistance if it matches a preset
-                                if let Some(&(lv, _, _)) = DUMMY_LEVEL_PRESETS.iter().find(|&&(_, _, r)| {
+                                // Sync dummy level to current enemy resistance & armor if it matches a preset
+                                if let Some(&(lv, _, _, _)) = DUMMY_LEVEL_PRESETS.iter().find(|&&(_, _, r, a)| {
                                     (self.sandbox_bd.baseline.enemy_resistance_pct - r).abs() < 0.5
+                                        && (self.sandbox_bd.baseline.enemy_armor_mit_pct - a).abs() < 0.5
                                 }) {
                                     self.dummy_sim.dummy_level = lv;
                                 }
@@ -2543,9 +2548,57 @@ impl TliDesktopApp {
             .map(|s| s.level)
             .unwrap_or(20);
         let mut new_lv = cur_lv;
-        ui.horizontal(|ui| {
+        let eff_lv_badge: Option<(String, String)> = match self.selected_skill {
+            SkillSlotRef::Active(0) => {
+                let sh = &self.cached_diff.sandbox_result.sheet;
+                let bonus = sh.skill_level_bonus;
+                let label = if bonus != 0 {
+                    format!("→ 實際 Lv.{} ({:+})", sh.main_skill_effective_level, bonus)
+                } else {
+                    format!("→ 實際 Lv.{}", sh.main_skill_effective_level)
+                };
+                let tip = if sh.three_saints_blocked_elem_levels != 0 {
+                    format!(
+                        "基礎 Lv.{} + 有效詞綴 {:+} 等\n（三聖已將 {:+} 等冰/雷/火元素技能等級轉化為元素法術額外傷害，法術/核心/全部等其餘等級仍正常生效）",
+                        sh.main_skill_base_level, bonus, sh.three_saints_blocked_elem_levels
+                    )
+                } else {
+                    format!(
+                        "基礎 Lv.{} + 詞綴 {:+} 等（含法術/核心/全部/主動/元素等符合標籤的等級詞綴）",
+                        sh.main_skill_base_level, bonus
+                    )
+                };
+                Some((label, tip))
+            }
+            SkillSlotRef::Passive(i) => self
+                .sandbox_bd
+                .passive_skills
+                .get(i)
+                .and_then(|slot| {
+                    self.cached_diff
+                        .sandbox_result
+                        .sheet
+                        .aura_statuses
+                        .iter()
+                        .find(|a| a.name == slot.name)
+                })
+                .map(|a| {
+                    let label = if a.level_bonus != 0 {
+                        format!("→ 實際 Lv.{} ({:+})", a.effective_level, a.level_bonus)
+                    } else {
+                        format!("→ 實際 Lv.{}", a.effective_level)
+                    };
+                    let tip = format!(
+                        "基礎 Lv.{} + 詞綴 {:+} 等（全部/被動及符合此光環標籤的技能等級詞綴）",
+                        a.base_level, a.level_bonus
+                    );
+                    (label, tip)
+                }),
+            _ => None,
+        };
+        ui.horizontal_wrapped(|ui| {
             ui.weak("技能等級:");
-            ui.spacing_mut().slider_width = 140.0;
+            ui.spacing_mut().slider_width = 120.0;
             ui.add(egui::Slider::new(&mut new_lv, 1..=30).text("級"));
             for preset_lv in [20u32, 25, 30] {
                 if ui
@@ -2554,6 +2607,9 @@ impl TliDesktopApp {
                 {
                     new_lv = preset_lv;
                 }
+            }
+            if let Some((badge, tip)) = eff_lv_badge {
+                ui.colored_label(GREEN_UP, badge).on_hover_text(tip);
             }
         });
         if new_lv != cur_lv {
@@ -2660,13 +2716,18 @@ impl TliDesktopApp {
                                     } else {
                                         "開啟中"
                                     };
+                                    let lv_str = if a.level_bonus != 0 {
+                                        format!("Lv.{} ({:+})", a.effective_level, a.level_bonus)
+                                    } else {
+                                        format!("Lv.{}", a.effective_level)
+                                    };
                                     if a.base_seal_pct > 0.0 {
                                         format!(
-                                            "\n狀態：{}｜{}: {:.1}%（基礎 {:.0}%）｜光環效果 ×{:.2}",
-                                            state, kind, a.actual_seal_pct, a.base_seal_pct, a.aura_effect_mult
+                                            "\n等級：{}｜狀態：{}｜{}: {:.1}%（基礎 {:.0}%）｜光環效果 ×{:.2}",
+                                            lv_str, state, kind, a.actual_seal_pct, a.base_seal_pct, a.aura_effect_mult
                                         )
                                     } else {
-                                        format!("\n狀態：{}｜光環效果 ×{:.2}", state, a.aura_effect_mult)
+                                        format!("\n等級：{}｜狀態：{}｜光環效果 ×{:.2}", lv_str, state, a.aura_effect_mult)
                                     }
                                 })
                                 .unwrap_or_default();
@@ -2879,10 +2940,13 @@ impl TliDesktopApp {
                             } else {
                                 format!("{:+.1}%", g.more_pct)
                             };
+                            let seal_line = support_level_seal_and_aura_summary(&g.name, g.level, &g.desc)
+                                .map(|s| format!("\n{}", s))
+                                .unwrap_or_default();
                             if g.desc.is_empty() {
-                                format!("{} ({})\n{}\n點擊更換或清空", g.name, more_txt, slot_rule_hint)
+                                format!("{} Lv.{} ({}){}\n{}\n點擊調整等級、更換或清空", g.name, g.level, more_txt, seal_line, slot_rule_hint)
                             } else {
-                                format!("{} ({})\n{}\n\n{}\n點擊更換或清空", g.name, more_txt, g.desc, slot_rule_hint)
+                                format!("{} Lv.{} ({}){}\n{}\n\n{}\n點擊調整等級、更換或清空", g.name, g.level, more_txt, seal_line, g.desc, slot_rule_hint)
                             }
                         } else {
                             format!("{}\n點擊一鍵選擇輔助技能", slot_rule_hint)
@@ -3195,6 +3259,9 @@ impl TliDesktopApp {
                 "施法速度" | "攻擊速度" | "主手攻擊速度" | "施法速度加成 (Inc)" | "攻擊速度加成 (Inc)" | "施法速度額外加成 (More)" | "攻擊速度額外加成 (More)" => {
                     res.sources.speed.as_slice()
                 }
+                "法術迸發充能時間" | "法術迸發觸發頻率" => {
+                    res.stat_sources.get("法術迸發充能恢復速度").map(|v| v.as_slice()).unwrap_or(&[])
+                }
                 "火焰穿透" | "冰冷穿透" | "閃電穿透" | "腐蝕穿透" | "護甲減傷穿透" => {
                     res.sources.penetration.as_slice()
                 }
@@ -3409,6 +3476,32 @@ impl TliDesktopApp {
                 if sh.main_attr_more_pct > 0.0 { GREEN_UP } else { TEXT_MUTED },
                 "編年史官方規則：每 1 點主屬性額外 +0.5% 傷害（多主屬性先疊加後計算一次額外）",
             );
+            let lv_val_str = if sh.skill_level_bonus != 0 {
+                format!(
+                    "Lv.{} (基礎 {} {:+})",
+                    sh.main_skill_effective_level, sh.main_skill_base_level, sh.skill_level_bonus
+                )
+            } else {
+                format!("Lv.{}", sh.main_skill_effective_level)
+            };
+            let lv_tip = if sh.three_saints_blocked_elem_levels != 0 {
+                format!(
+                    "主技能有效等級：Lv.{}（基礎 Lv.{} + 詞綴 {:+} 等）\n三聖例外：冰/雷/火元素技能等級 ({:+}) 已轉為元素法術額外傷害，不計入技能等級；法術/核心/全部/主動等其餘等級詞綴照常生效（點擊展開來源）",
+                    sh.main_skill_effective_level, sh.main_skill_base_level, sh.skill_level_bonus, sh.three_saints_blocked_elem_levels
+                )
+            } else {
+                format!(
+                    "主技能有效等級：Lv.{}（基礎 Lv.{} + 詞綴 {:+} 等；點擊展開各來源明細）",
+                    sh.main_skill_effective_level, sh.main_skill_base_level, sh.skill_level_bonus
+                )
+            };
+            render_attr_row(
+                ui,
+                "技能等級",
+                &lv_val_str,
+                if sh.skill_level_bonus > 0 { GREEN_UP } else { TEXT_LIGHT },
+                &lv_tip,
+            );
         });
 
         // 2. 基礎
@@ -3588,6 +3681,52 @@ impl TliDesktopApp {
                 TEXT_LIGHT,
                 "",
             );
+            if sh.is_spell || sh.spell_burst_max > 0 || sh.has_play_safe || sh.has_insatiable_greed {
+                render_attr_row(
+                    ui,
+                    "法術迸發上限",
+                    &format!("{} 層", sh.spell_burst_max),
+                    if sh.spell_burst_max > 0 { ARCANE_CYAN } else { TEXT_MUTED },
+                    "編年史官方規則：法術迸發上限初始為 0，至少需 1 層上限才會啟動法術迸發充能與釋放",
+                );
+                render_attr_row(
+                    ui,
+                    "法術迸發充能速度 (Inc)",
+                    &format!("{:+.1}%", sh.spell_burst_charge_inc_pct),
+                    TEXT_LIGHT,
+                    "含直接充能速度詞綴；裝備【穩紮穩打】會將 100% 施法速度加成納入；裝備【慾求無厭】會將 150% 攻擊速度加成納入",
+                );
+                render_attr_row(
+                    ui,
+                    "法術迸發充能速度 (More)",
+                    &format!("{:+.1}%", sh.spell_burst_charge_more_pct),
+                    TEXT_LIGHT,
+                    "所有「額外法術迸發充能速度」詞綴疊乘（含【穩紮穩打】100% 額外施法速度與 額外 -33%）",
+                );
+                render_attr_row(
+                    ui,
+                    "法術迸發充能恢復速度",
+                    &format!("{:.1}%", sh.spell_burst_charge_speed_pct),
+                    if sh.spell_burst_charge_speed_pct >= 230.0 { EMBER_GOLD } else { ARCANE_CYAN },
+                    "編年史官方公式：充能恢復速度 = (1 + 充能速度 Inc%) × Π(1 + 充能速度 More%) × 100%（基礎 100%）",
+                );
+                render_attr_row(
+                    ui,
+                    "法術迸發充能時間",
+                    &format!("{:.2} 秒", sh.spell_burst_charge_time_sec),
+                    TEXT_LIGHT,
+                    "編年史官方公式：充能時間 = 2.0 秒 ÷ 充能恢復速度倍率（從 0 充能至上限所需時間）",
+                );
+                if sh.spell_burst_max > 0 {
+                    render_attr_row(
+                        ui,
+                        "法術迸發觸發頻率",
+                        &format!("{:.2} 次/秒", sh.spell_burst_casts_per_sec),
+                        EMBER_GOLD,
+                        "法術迸發上限 ÷ 充能時間（滿充能時單次連續釋放次數的平均每秒施放次數）",
+                    );
+                }
+            }
             render_attr_row(
                 ui,
                 if sh.is_spell { "法術暴擊率" } else { "主手攻擊暴擊率" },
@@ -3780,17 +3919,28 @@ impl TliDesktopApp {
                 });
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
-                    ui.weak("敵人抗性:");
+                    ui.weak("抗性:");
                     ui.add(
                         egui::DragValue::new(&mut self.sandbox_bd.baseline.enemy_resistance_pct)
                             .speed(1.0)
                             .range(-50.0..=90.0)
                             .suffix("%"),
                     );
-                    for (lbl, val) in [("木樁 0%", 0.0_f64), ("刻7 40%", 40.0), ("刻8 60%", 60.0)] {
-                        let cur = (self.sandbox_bd.baseline.enemy_resistance_pct - val).abs() < 0.1;
-                        if ui.selectable_label(cur, lbl).clicked() {
-                            self.sandbox_bd.baseline.enemy_resistance_pct = val;
+                    ui.weak("護甲:");
+                    ui.add(
+                        egui::DragValue::new(&mut self.sandbox_bd.baseline.enemy_armor_mit_pct)
+                            .speed(1.0)
+                            .range(0.0..=90.0)
+                            .suffix("%"),
+                    );
+                    for &(lv, _, res_v, arm_v) in DUMMY_LEVEL_PRESETS {
+                        let cur = (self.sandbox_bd.baseline.enemy_resistance_pct - res_v).abs() < 0.1
+                            && (self.sandbox_bd.baseline.enemy_armor_mit_pct - arm_v).abs() < 0.1;
+                        if ui.selectable_label(cur, format!("Lv.{}", lv)).clicked() {
+                            self.sandbox_bd.baseline.enemy_resistance_pct = res_v;
+                            self.sandbox_bd.baseline.enemy_armor_mit_pct = arm_v;
+                            self.sandbox_bd.baseline.enemy_non_phys_armor_eff = 0.6;
+                            self.dummy_sim.dummy_level = lv;
                         }
                     }
                 });
@@ -4060,10 +4210,12 @@ impl TliDesktopApp {
             &res.sources.double_dmg,
         );
 
+        let non_phys_arm_mit =
+            self.sandbox_bd.baseline.enemy_armor_mit_pct * self.sandbox_bd.baseline.enemy_non_phys_armor_eff;
         render_bucket_node(
             ui,
             "calc_node_res",
-            "7. 抗性與穿透 (Res)",
+            "7. 抗性、護甲與穿透 (Res/Armor)",
             format!("×{:.3}", b.resistance_factor),
             ARCANE_BLUE,
             diff.res_delta_pct,
@@ -4071,6 +4223,11 @@ impl TliDesktopApp {
                 ("敵人基礎抗性", format!("{:.0}%", self.sandbox_bd.baseline.enemy_resistance_pct)),
                 ("總抗性穿透", format!("-{:.1}%", b.total_penetration_pct)),
                 ("敵人有效抗性", format!("{:.1}%", b.effective_enemy_res_pct)),
+                ("敵人物理護甲減傷", format!("{:.0}%", self.sandbox_bd.baseline.enemy_armor_mit_pct)),
+                (
+                    "非物理護甲減傷 (有效率 60%)",
+                    format!("{:.1}% ({:.0}% × 0.6)", non_phys_arm_mit, self.sandbox_bd.baseline.enemy_armor_mit_pct),
+                ),
             ],
             &res.sources.penetration,
         );
@@ -5671,15 +5828,33 @@ impl TliDesktopApp {
                             });
                         });
 
-                        // Row 2: 當前已裝備輔助與 More 微調（若有裝備才顯示）
+                        // Row 2: 當前已裝備輔助、輔助等級調整（1..=30）與 More 微調（若有裝備才顯示）
                         let mut sync_main_after_more = false;
                         if let Some(Some(gem)) = self
                             .get_skill_slot_mut(skill)
                             .and_then(|s| s.supports.get_mut(support_idx))
                         {
+                            let base_lv20_more = FULL_SUPPORT_SKILLS
+                                .iter()
+                                .find(|e| e.name == gem.name)
+                                .map(|e| e.default_more_pct)
+                                .unwrap_or(0.0);
+                            let prev_lv = gem.level;
                             ui.horizontal_wrapped(|ui| {
                                 ui.weak("已裝備輔助:");
                                 ui.colored_label(EMBER_GOLD, &gem.name);
+                                ui.separator();
+                                ui.label("等級:");
+                                ui.spacing_mut().slider_width = 96.0;
+                                ui.add(egui::Slider::new(&mut gem.level, 1..=30).text("級"));
+                                for preset_lv in [1u32, 20, 21, 25, 30] {
+                                    if ui
+                                        .selectable_label(gem.level == preset_lv, format!("Lv.{}", preset_lv))
+                                        .clicked()
+                                    {
+                                        gem.level = preset_lv;
+                                    }
+                                }
                                 ui.separator();
                                 ui.label("More:");
                                 if ui
@@ -5689,6 +5864,17 @@ impl TliDesktopApp {
                                     sync_main_after_more = true;
                                 }
                             });
+                            if gem.level != prev_lv {
+                                if base_lv20_more.abs() > 0.05 {
+                                    gem.more_pct = SupportGem::scale_more_pct_for_level(base_lv20_more, gem.level);
+                                }
+                                sync_main_after_more = true;
+                            }
+                            if let Some(summary) = support_level_seal_and_aura_summary(&gem.name, gem.level, &gem.desc) {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.colored_label(ARCANE_CYAN, format!("⚡ {}", summary));
+                                });
+                            }
                         }
                         if sync_main_after_more && matches!(skill, SkillSlotRef::Active(0)) {
                             self.sandbox_bd.sync_main_skill_from_active_slot0();
@@ -5894,6 +6080,7 @@ impl TliDesktopApp {
                                                         name: p.name.to_string(),
                                                         icon_url: p.icon_url.to_string(),
                                                         more_pct: p.default_more_pct,
+                                                        level: 20,
                                                         category: p.category,
                                                         desc: p.desc.to_string(),
                                                     });
@@ -6178,9 +6365,12 @@ impl TliDesktopApp {
                             ui.colored_label(
                                 ARCANE_CYAN,
                                 egui::RichText::new(format!(
-                                    "木樁 Lv.{} · 抗性 {:.0}%",
+                                    "木樁 Lv.{} · 抗性 {:.0}% · 護甲 {:.0}%（非物 {:.0}%）",
                                     self.dummy_sim.dummy_level,
-                                    self.sandbox_bd.baseline.enemy_resistance_pct
+                                    self.sandbox_bd.baseline.enemy_resistance_pct,
+                                    self.sandbox_bd.baseline.enemy_armor_mit_pct,
+                                    self.sandbox_bd.baseline.enemy_armor_mit_pct
+                                        * self.sandbox_bd.baseline.enemy_non_phys_armor_eff,
                                 ))
                                 .size(scaled_size(ui, 11.5)),
                             );
@@ -6631,32 +6821,37 @@ impl TliDesktopApp {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let cur_label = DUMMY_LEVEL_PRESETS
                             .iter()
-                            .find(|&&(lv, _, _)| lv == self.dummy_sim.dummy_level)
-                            .map(|&(_, lbl, _)| lbl)
-                            .unwrap_or("Lv.85 無敵二號 · 首領（抗性 30%）");
+                            .find(|&&(lv, _, _, _)| lv == self.dummy_sim.dummy_level)
+                            .map(|&(_, lbl, _, _)| lbl)
+                            .unwrap_or("Lv.85 木樁（抗性 60% · 護甲 80%）");
 
-                        let mut selected_preset: Option<(u8, f64)> = None;
+                        let mut selected_preset: Option<(u8, f64, f64)> = None;
                         egui::ComboBox::from_id_salt("dummy_level_selector")
-                            .width(235.0)
+                            .width(245.0)
                             .selected_text(cur_label)
                             .show_ui(ui, |ui| {
-                                for &(lv, lbl, res_pct) in DUMMY_LEVEL_PRESETS {
+                                for &(lv, lbl, res_pct, armor_pct) in DUMMY_LEVEL_PRESETS {
                                     let is_sel = self.dummy_sim.dummy_level == lv;
                                     if ui.selectable_label(is_sel, lbl).clicked() {
-                                        selected_preset = Some((lv, res_pct));
+                                        selected_preset = Some((lv, res_pct, armor_pct));
                                     }
                                 }
                             });
                         ui.colored_label(TEXT_MUTED, "木樁等級:");
 
-                        if let Some((lv, res_pct)) = selected_preset {
+                        if let Some((lv, res_pct, armor_pct)) = selected_preset {
                             self.dummy_sim.dummy_level = lv;
                             self.sandbox_bd.baseline.enemy_resistance_pct = res_pct;
+                            self.sandbox_bd.baseline.enemy_armor_mit_pct = armor_pct;
+                            self.sandbox_bd.baseline.enemy_non_phys_armor_eff = 0.6;
                             self.trigger_recalculate_now();
                             self.dummy_sim.reset();
                             self.status_message = format!(
-                                "已切換至 Lv.{} 訓練木樁（基礎抗性 {:.0}%）並同步重算 DPS。",
-                                lv, res_pct
+                                "已切換至 Lv.{} 木樁（抗性 {:.0}% · 護甲 {:.0}% · 非物理護甲減傷 {:.0}%）並同步重算 DPS。",
+                                lv,
+                                res_pct,
+                                armor_pct,
+                                armor_pct * 0.6
                             );
                         }
                     });

@@ -450,7 +450,7 @@ pub const SLATE_TALENTS: &[SlateTalentDef] = &[
     SlateTalentDef { id: "core_new_wall", tier: TalentTier::Core, god: Some(GodKind::Machines), text: "【新神】高城覆：新神正在吞噬機械的恩澤 — 額外 +28% 傷害，+30% 暴擊傷害 （神格生效上限：1）", calc_mod: "額外 +28% 傷害\n+30% 暴擊傷害", unique_limit: true },
     SlateTalentDef { id: "core_might_resolve", tier: TalentTier::Core, god: Some(GodKind::Might), text: "【巨力】勢大力沉：額外 +20% 攻擊傷害，+10% 雙倍傷害機率 （神格生效上限：1）", calc_mod: "額外 +20% 攻擊傷害\n+10% 雙倍傷害機率", unique_limit: true },
     SlateTalentDef { id: "core_hunt_gale", tier: TalentTier::Core, god: Some(GodKind::Hunting), text: "【狩獵】行色匆匆：額外 +18% 傷害，+20% 攻擊與施法速度 （神格生效上限：1）", calc_mod: "額外 +18% 傷害\n+20% 攻擊與施法速度", unique_limit: true },
-    SlateTalentDef { id: "core_know_beacon", tier: TalentTier::Core, god: Some(GodKind::Knowledge), text: "【知識】燈塔：額外 +22% 法術傷害，+10% 元素抗性穿透 （神格生效上限：1）", calc_mod: "額外 +22% 法術傷害\n+10% 元素抗性穿透", unique_limit: true },
+    SlateTalentDef { id: "core_know_beacon", tier: TalentTier::Core, god: Some(GodKind::Knowledge), text: "【知識】燈塔：法術迸發上限 +2 （神格生效上限：1）", calc_mod: "法術迸發上限 +2", unique_limit: true },
     SlateTalentDef { id: "core_war_blood", tier: TalentTier::Core, god: Some(GodKind::War), text: "【征戰】以戰養戰：額外 +20% 傷害，+50% 暴擊傷害 （神格生效上限：1）", calc_mod: "額外 +20% 傷害\n+50% 暴擊傷害", unique_limit: true },
     SlateTalentDef { id: "core_decep_dirty", tier: TalentTier::Core, god: Some(GodKind::Deception), text: "【欺詐】卑劣手段：敵人承受 +18% 傷害 （神格生效上限：1）", calc_mod: "敵人承受 +18% 傷害", unique_limit: true },
     SlateTalentDef { id: "core_mach_overclock", tier: TalentTier::Core, god: Some(GodKind::Machines), text: "【機械】超頻運作：額外 +20% 傷害，+15% 攻擊與施法速度 （神格生效上限：1）", calc_mod: "額外 +20% 傷害\n+15% 攻擊與施法速度", unique_limit: true },

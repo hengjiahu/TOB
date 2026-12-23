@@ -10,7 +10,7 @@ use crate::tlidb_crafted::{
     CraftAffixFamily, TlidbCraftBase, TLIDB_BELT_BLENDING,
 };
 use crate::tlidb_gear::{legendaries_for_slot, TlidbLegendaryGear, TLIDB_LEGENDARY_GEAR};
-use crate::tlidb_legendary_randoms::{legendary_random_pool, LegendaryRandomPool};
+use crate::tlidb_legendary_randoms::{legendary_random_pool, LegendaryRandomPool, TLIDB_LEGENDARY_RANDOM_POOLS};
 use crate::ui_widgets::{
     paint_image_contain, scaled_size, ui_font_scale, ARCANE_BLUE, ARCANE_CYAN, BG_INNER_CARD,
     BG_PANEL_DARK, BRONZE_DARK, EMBER_GOLD, EMBER_ORANGE, GREEN_UP, RARITY_LEGENDARY,
@@ -1370,7 +1370,15 @@ fn show_legendary_affix_editor(ui: &mut egui::Ui, state: &mut GearEditorState) {
                 let maybe_pool = if placeholder_key.starts_with('<') && placeholder_key.ends_with('>') {
                     legendary_random_pool(&item_name, &placeholder_key)
                 } else {
-                    None
+                    let cur_norm = state.entries[idx].normal_template.trim();
+                    let matched = TLIDB_LEGENDARY_RANDOM_POOLS.iter().find(|p| {
+                        p.item_name == item_name
+                            && p.options.iter().any(|o| o.normal == cur_norm || o.corroded == cur_norm)
+                    });
+                    if let Some(p) = matched {
+                        state.entries[idx].lib = p.placeholder.to_string();
+                    }
+                    matched
                 };
                 if let Some(pool) = maybe_pool {
                     if show_legendary_random_entry_row(ui, &mut state.entries[idx], idx, pool) {
