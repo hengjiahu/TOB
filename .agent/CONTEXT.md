@@ -1,0 +1,95 @@
+# 專案精華記憶（CONTEXT.md）
+
+> 狀態：空白框架（待本機安裝 AI CLI Worker 後，由 `node scripts/dispatch.mjs --fast` 反向提煉現有專案填入）。
+> 維護規範：總長嚴格不超過 150 行；過時資訊直接覆寫刪除。
+
+## 1. 專案架構與目錄結構
+- （待 Worker 掃描填入）
+
+## 2. 核心型別與資料結構
+- （待 Worker 掃描填入）
+
+## 3. 傷害與防禦計算公式約定
+- （待 Worker 掃描填入）
+
+## 4. 已完成模組與近期進度
+- （待 Worker 掃描填入）
+
+## 5. 已知注意事項與待辦
+- **Git 分支與自動化發布規範**：
+  - 分支角色：`temp/*`（臨時實驗，禁合 `main`/`release`）、`feature/*` / `fix/*`（從 `main` 切出，完成後合回 `main` 並刪除）、`main`（可編譯主幹，不觸發發布）、`release`（對外發布分支，僅由 `main` 合併觸發 `.github/workflows/release.yml`）。
+  - Commit 一律採 Conventional Commits（`feat:`、`fix:`、`chore:`、`docs:`、`refactor:`），由 `semantic-release` 自動算版、打 Tag、產 Changelog、編譯純 Rust (`egui`/`eframe`) Windows `.exe` 並上傳 GitHub Release。
+  - **Agent 禁令**：嚴禁直推或破壞性修改 `main`/`release`；開工前若在 `main`/`release`，須先提醒或切出 `feature/*` 或 `temp/*`。
+
+---
+
+## 交接筆記：神格石板（蛾火複製）與契約天命盤（2026-12-23）
+### 1. 已確認但尚未寫進程式碼的遊戲規則／公式約定
+- **條件式石板詞條計算**：`tlidb_slates.rs` 中 878 筆條件／機制類詞條（如新神秩序值、混亂值等）目前 `calc_mod` 為空，尚未串接右側「條件頁」變數做動態 DPS 換算。
+- **語義化版本同步**：需依改動規模同步 `Cargo.toml` 版本號、建立 `vX.Y.Z` annotated tag，並確保視窗標題／狀態列版本與 Git Tag 一致。
+### 2. 本次討論踩過的關鍵坑或避雷點
+- **星盤 51 節點重疊**：9 環節點與 5 格未定宿命擴充格必須分層（外拱環 `r=0.68..0.96` vs 內中弧 `r=0.67`），已由 `test_pact_constellation_geometry_zero_overlap_all_51_nodes` 鎖定防回歸。
+- **彈窗頂欄擠壓破版**：目標扇區與按鈕不可同排 `horizontal_wrapped`（會擠成直排字），須拆為「第 1 排等寬 Tab Bar ＋ 第 2 排等級與固定寬度按鈕」。
+- **UI 測試受本地存檔污染**：`new_for_ctx` 會載入真實 `last_session.json`，UI 測試開頭務必重置 `slate_board = SlateBoard::default()`，避免觸發「神之譜系限 1」panic。
+- **環境與平行開發**：PowerShell 5.1 禁用 `&&`；Release `.exe` 產於 `scratch/.../target/release` 須覆寫到 `dist/tli-assistant.exe`；工作區有平行改動，提交務必逐檔 `git add`。
+### 3. 還沒做完的待辦清單
+- 執行 `tli-assistant.exe --verify-ui` 擷取真實畫面，肉眼確認「契靈圖鑑 Tab 彈窗」、「外環星盤」與「蛾火複製詞條面板／角標」零跑版。
+- 更新 `Cargo.toml` 版本號並補打本地 Git Tag（最新 commit `642f297`，尚未 `git push`）。
+- （可選）將天命選擇器升級為視覺彈窗，以及串接條件式石板詞條（如秩序／混亂值）的動態 DPS 計算。
+
+
+## 交接紀要：v1.4.2 編年史公式校準與 91TOB 10 分區屬性面板
+### 1. 已確認但尚未寫進程式碼的遊戲規則／公式約定
+- **技能 Lv.21–30 精準縮放**：編年史規定 21–30 級每級「額外 +10% 傷害（疊乘）」、31+ 級每級「額外 +8% 傷害（疊乘）」且基礎點傷不變；現行 `SkillSetup::apply_skill_level_scaling` 為相容舊單元測試仍沿用 `1.105^n` / `1.06^n`。
+- **攻擊雙持輪流機制**：雙持時基礎點傷／暴擊值取當前攻擊武器、攻速取兩把武器平均；現行尚未接入真實武器基底數值與雙持輪流計算。
+- **詞綴內部疊加 vs 疊乘**：未標「疊乘」的單條詞綴內部多層為加算，標「疊乘」才逐層相乘；冰焰吉瑪「冰火融合」的傷害加成轉化在轉化鏈中至多生效一次。
+- **抗性上限基準**：編年史 `Help` 基礎上限 60%（最高 90%），舊版養成頁為 75%（最高 95%）；目前固定 75% 起跳、上限 90%，未做成可切換選項。
+
+### 2. 本次討論踩過的關鍵坑或避雷點
+- **效能卡頓根因**：切勿每幀重編譯 `Regex::new()`、重複呼叫 `apply_font_scale`、即時重算 DPS 或每張圖示開獨立 thread（已改 `OnceLock` + 6-worker 執行緒池 + 手動 F5 計算）。
+- **Rust `regex` 不支援前瞻斷言**：嚴禁使用 `(?!%)`，百分比規則放於定值規則之前即可自然避開衝突。
+- **詞條誤判防護**：`IncreasedDamage` 規則必須置底並顯式排除含「額外／受到／承受／減免／反射／轉化」的詞條，且須支援負數 `[+-]?`。
+- **Windows 字型缺字 & 單檔交付**：`msyh.ttc` 缺少 `🧮`（改用 `⚡`/`▶`）；編譯產物一律覆蓋 `tli-desktop-rust/dist/tli-assistant.exe`，禁止堆疊多個 EXE。
+
+### 3. 還沒做完的待辦清單
+- **真實畫面視覺驗證**：依規範執行 `dist/tli-assistant.exe --verify-ui` 擷取並肉眼確認新版 91TOB 10 分區右側屬性面板無裁切／溢位。
+- **升級裝備編輯器對齊 91TOB**：補齊自製裝（基礎詞綴 0/2＋未侵蝕、夢語 0/1、高塔序列 0/1、前後綴 1–3）、傳奇裝（侵蝕基底＋滑桿微調）、渴血裝與右側即時預覽卡。
+- **清理編譯警告與推遠端**：清除 `assets.rs` / `ui_widgets.rs` / `tlidb_revival.rs` 等 31 條未使用／`f32` 型別警告，並在本機執行 `git push origin main --tags` 同步 `v1.1.0`–`v1.4.2`。
+
+## 交接紀錄：91TOB 追憶外觀、全特性圖示與編年史全量詞庫（2026-12-23）
+- **已完成編年史全量對齊**：
+  - 追憶固有詞綴（77 筆，T1–T3）與隨機詞綴（144 筆，T0–T3）已收錄於 `tlidb_memory_affixes.rs`（來源：`tlidb.com/tw/Hero_Memories`），本源／守己／奮進共用；支援即時搜尋、階級徽章著色、定值/範圍/負數/雙數值格式化與 Lv.1 額外槽位懲罰縮放。
+  - 追憶復甦詞綴 83 條已收錄於 `tlidb_revival.rs`；角色限裝 1 枚已復甦追憶、可解鎖 Lv.1 額外追憶槽（基礎與隨機詞綴 `-33%/-58%/-60%`，固有詞綴不扣）。
+- **待補公式／細節**：
+  - 「曜升」（提升固有詞綴階級）、復甦詞數值滑桿、人造月亮滿級額外詞綴與英雄專屬月相的完整 DPS 公式串接。
+
+## AI 客戶端接入、模型清單與權限鎖定交接（2026-12-23）
+
+### 1. 已確認規則與產品約定
+- 採 BYOK（用戶自帶 API Key）＋本機 Ollama 直連；網頁月費訂閱（ChatGPT Plus / Claude Pro / Gemini 進階版）與 API Key 分開計費不可通用，設定頁已明文說明。
+- 「截圖 OCR」與右側「分析」頁皆須連接 AI 才可使用（未連線時截圖按鈕鎖定停用、分析頁遮罩鎖定）；截圖 OCR 另須多模態模型（`supports_vision`）。
+- 預設清單已更新至 2026 年底最新世代（Gemini 3.8/4、OpenAI GPT-5.6/6、Anthropic Claude 5.5/5.6 原生直連、DeepSeek V4.1 Flash/V4 Pro、OpenRouter、Ollama），並支援全服務商即時拉取 `/models`（或 `/api/tags`）與篩選。
+
+### 2. 關鍵避雷點
+- 勿硬寫死過時模型 ID（`gpt-4.1`、`o4-mini`、`gemini-2.5-flash`、`deepseek-chat` 已陸續棄用），應以即時拉取 `/models` 為準。
+- DeepSeek 官方模型不支援圖片 OCR，須於發請求前以 `supports_vision()` 擋下；OCR 與連線測試須走背景執行緒防 UI 凍結。
+- `tli-assistant.exe` 為 Windows GUI 程式，跑 `--verify-ui` 須以 `Start-Process ... -Wait` 等待截圖完成；產物統一放 `tli-desktop-rust/dist/tli-assistant.exe`。
+
+### 3. 待辦清單
+- 尚未以真實 API Key（Gemini / OpenAI / Anthropic / DeepSeek / Ollama）進行端對端實機連線與截圖 OCR 驗證。
+- 提交 `ca21421` 位於 `v1.6.2` 標籤之後且未推送遠端，下次發版可補升 `Cargo.toml` 至 `1.6.3`、建立對應 Tag 並視需求 `git push`。
+
+---
+### 交接紀錄：91TOB 裝備編輯器、腰帶調香、傳奇隨機詞綴與視覺驗證（v1.5.0 → v1.7.0）
+1. **已確認但尚未寫入程式碼的規則／約定**：
+   - 自製裝備的「夢語（Dream，0/1 正負詞條成對）」分區尚未實作（91TOB 有此分區，待需求提出時再補）。
+   - 生存與抗性一律由裝備／技能／石板／契靈詞條自動計算，不可讓使用者手動填寫（已移除左側「詞條生存」分頁）。
+2. **關鍵踩坑與避雷點**：
+   - **Cargo `target-dir`**：實際建置輸出在 `C:/Users/JC/.gemini/antigravity/scratch/tli-desktop-rust/target/release/tli-assistant.exe`，不可誤複製專案根目錄的舊 `target/`，且最終一律覆寫到 `tli-desktop-rust/dist/tli-assistant.exe`。
+   - **`egui` 多欄排版雷區**：在 `ui.horizontal` / `ui.horizontal_top` 內直接放 `Frame::show` 或 `ScrollArea` 會繼承橫向排版導致擠壓或撐爆；多欄一律須包 `allocate_ui_with_layout(..., Layout::top_down(Align::Min), ...)`。
+   - **TLIDB 爬蟲兩大坑**：`/tw/Belt` 第一個分頁是「調香秘儀」而非腰帶底材；Node v16 抓取網頁須用 `Buffer.concat(chunks).toString('utf8')`，禁止直接 `data += chunk` 避免 UTF-8 跨封包斷字亂碼（`\uFFFD`）。
+   - **傳奇侵蝕詞條對齊**：編年史「已侵蝕」列表會略過 `<隨機...>` 佔位行，配對時不可用原始索引直接對齊；24 件含 `<...>` 傳奇的隨機詞池已收錄於 `tlidb_legendary_randoms.rs`。
+   - **UI 強制視覺驗證**：凡修改介面除跑 `cargo test` 外，須跑 `dist\tli-assistant.exe --verify-ui <dir>` 並逐張肉眼檢視真實 PNG 截圖（詳見 `GEMINI.md`）。
+3. **尚未完成／可選待辦**：
+   - `tlidb_crafted.rs` 中腰帶以外的其他部位詞綴池仍殘留少量先前 `data += chunk` 產生的 `\uFFFD` 亂碼，後續可用 `Buffer.concat` 重抓清理。
+   - 視需求決定是否補上自製裝備「夢語」分區、補打早期 7 個無 Tag 的歷史 Commit、或執行 `git push --follow-tags`。

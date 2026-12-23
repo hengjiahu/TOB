@@ -1,0 +1,59 @@
+name: Release Windows Executable
+
+on:
+  push:
+    branches:
+      - release
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Semantic Release & Build Windows EXE
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Setup Rust toolchain (Rustup)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tli-desktop-rust
+
+      - name: Install semantic-release and plugins
+        shell: pwsh
+        run: |
+          npm install -g `
+            semantic-release@24 `
+            @semantic-release/commit-analyzer@13 `
+            @semantic-release/release-notes-generator@14 `
+            @semantic-release/exec@6 `
+            @semantic-release/github@11 `
+            conventional-changelog-conventionalcommits@8
+
+      - name: Run semantic-release (Version, Build .exe, Tag & GitHub Release)
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $env:NODE_PATH = (npm root -g).Trim()
+          semantic-release
