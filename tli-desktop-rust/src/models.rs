@@ -1100,6 +1100,8 @@ pub struct BuildContext {
     pub pactspirits: Vec<PactspiritSlot>,
     #[serde(default)]
     pub pact_board: crate::pacts::PactBoard,
+    #[serde(default)]
+    pub talent_board: crate::talents::TalentBoard,
     #[serde(default = "default_conditions")]
     pub conditions: Vec<ConditionBuff>,
     #[serde(default)]
@@ -1158,6 +1160,7 @@ impl BuildContext {
             slate_board: crate::slates::SlateBoard::default(),
             pactspirits: default_pactspirits(),
             pact_board: crate::pacts::PactBoard::default(),
+            talent_board: crate::talents::TalentBoard::default(),
             conditions: default_conditions(),
             custom_mods_text: String::new(),
         }
@@ -1200,6 +1203,7 @@ impl Default for BuildContext {
             slate_board: crate::slates::SlateBoard::default(),
             pactspirits: default_pactspirits(),
             pact_board: crate::pacts::PactBoard::default(),
+            talent_board: crate::talents::TalentBoard::default(),
             conditions: default_conditions(),
             custom_mods_text: String::new(),
         }
