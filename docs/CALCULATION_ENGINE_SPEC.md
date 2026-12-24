@@ -75,8 +75,10 @@
    - 預設上限 `100` 點；支援固定覆寫（如 `[萬夫之勇]` 固定 `130` 點、`破曉` `60–70`、`幻造奇美拉` `80–90`）。
    - 每 `1` 點戰意提供 `+2%` 攻擊和法術暴擊值，乘以 `(1 + fervor_effect_pct / 100)`。
    - 支援 `每擁有 X 點戰意值，...` 動態縮放詞條。
-3. **攻擊激進 / 法術激進**：
-   - 基礎 `+10%` 攻速/施速與 `+10%` 攻擊/法術傷害（Inc），乘以 `(1 + 對應激進效果%)`（含冥王至臻烙印 `pluto_brand_sup_1188` / `1189` `+30%`）。
+3. **攻擊激進 / 法術激進 / 迅捷（均為額外 More 疊乘，依編年史官方原文）**：
+   - **攻擊激進**（`Attack_Aggression`）：攻擊速度和攻擊傷害**額外提高 5%**（More），移動速度提高 `10%`（Inc），乘以 `(1 + 攻擊激進效果%)`（含冥王至臻烙印 `pluto_brand_sup_1188` `+30%`）。
+   - **法術激進**（`Spell_Aggression`）：施法速度和法術傷害**額外提高 7%**（More），位移技能冷卻恢復速度提高 `7%`，乘以 `(1 + 法術激進效果%)`（含冥王至臻烙印 `pluto_brand_sup_1189` `+30%`）。
+   - **迅捷**（`Quickness`）：**額外提高 8%** 攻擊、施法和移動速度、位移技能冷卻恢復時間（皆為 More，乘以 `1 + 迅捷效果%`）。
 4. **自動觸發詛咒（含冥王至臻烙印 `1184` / `1185`）**：
    - `觸發 N 級膽怯詛咒`：`taken_pct += 10.0 + (N - 1) * 0.5`，寫入 `enemy_debuffs`。
    - `觸發 N 級苦痛糾纏詛咒`：`dot_curse_taken_pct += 10.0 + (N - 1) * 0.5`，供 DoT 子引擎使用並寫入 `enemy_debuffs`。
@@ -109,8 +111,11 @@
 - **主擊中 DPS**：
   ```text
   avg_hit = pre_global_hit_sum * taken_factor * crit_factor * double_damage_factor * lucky_damage_factor
-  estimated_dps = avg_hit * effective_speed * hit_count_per_cast.max(1)
+  sb_casts_per_sec = (spell_burst_max + 1) / (2.0 / sb_charge_mult)   // 觸發本體 1 發 + 消耗 N 層 = N+1 發
+  dps_effective_speed = if auto_spell_burst_active { sb_casts_per_sec } else { effective_speed }
+  estimated_dps = avg_hit * dps_effective_speed * hit_count_per_cast.max(1)
   ```
+  - 當裝備「凝河」（達充能恢復速度門檻 `>= 230–250%`）或具「法術迸發充能達到上限時觸發核心技能」（如放逐：迸發／效果：迸發）時，`auto_spell_burst_active = true`，總 DPS 直接以 `sb_casts_per_sec` 取代手動施法速度。
   - 暴擊值公式：法術基礎 `500`、攻擊取主手武器（含本地詞綴）；`final_crit_rating = (base + flat) * (1 + crit_rating_pct%) * Π(1 + more_crit_rating%)`；`crit_chance = (final_crit_rating / 100).clamp(0, 100)`（幸運暴擊：`1 - (1 - c)^2`）。
 
 ### Phase D2：獨立子引擎（DoT 與 召喚物/哨衛）

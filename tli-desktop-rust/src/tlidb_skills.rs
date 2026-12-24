@@ -250,24 +250,24 @@ pub const FULL_ACTIVE_SKILLS: &[ActiveSkillEntry] = &[
     ActiveSkillEntry { name: "靜滯天穹", tags: "範圍, 持續, 法術, 激發", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_jingzhitianqiong_Icon_128.webp", is_spell: true, lv20_flat_min: 540.0, lv20_flat_max: 810.0, lv20_effectiveness: 1.35, base_speed: 1.45, base_crit_pct: 5.0 },
     ActiveSkillEntry { name: "至高降臨", tags: "範圍, 持續, 法術, 位移", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_zhigaojianglin_Icon_128.webp", is_spell: true, lv20_flat_min: 540.0, lv20_flat_max: 810.0, lv20_effectiveness: 1.35, base_speed: 1.45, base_crit_pct: 5.0 },
     ActiveSkillEntry { name: "諸我之我", tags: "持續, 法術, 激發", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_zhuwozhiwo_Icon_128.webp", is_spell: true, lv20_flat_min: 540.0, lv20_flat_max: 810.0, lv20_effectiveness: 1.35, base_speed: 1.45, base_crit_pct: 5.0 },
-    ActiveSkillEntry { name: "模組：哥布林祭司", tags: "法術, 召喚, 持續, 冰冷, 火焰, 智械, 力量, 智慧", icon_url: "", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
-    ActiveSkillEntry { name: "模組：地魔二將軍", tags: "法術, 召喚, 持續, 物理, 智械, 力量, 智慧", icon_url: "", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
-    ActiveSkillEntry { name: "模組：矮人機甲", tags: "法術, 召喚, 持續, 物理, 火焰, 智械, 力量, 智慧", icon_url: "", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
-    ActiveSkillEntry { name: "模組：地魔法師", tags: "法術, 召喚, 持續, 物理, 智械, 智慧", icon_url: "", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
-    ActiveSkillEntry { name: "模組：哥布林元素大祭司", tags: "法術, 召喚, 持續, 閃電, 智械, 智慧", icon_url: "", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
-    ActiveSkillEntry { name: "模組：中型灰燼機甲", tags: "法術, 召喚, 持續, 物理, 智械, 力量, 智慧", icon_url: "", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
-    ActiveSkillEntry { name: "模組：巨型灰燼機甲", tags: "法術, 召喚, 持續, 物理, 火焰, 智械, 力量, 智慧", icon_url: "", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
-    ActiveSkillEntry { name: "模組：樹精大長老", tags: "法術, 召喚, 持續, 腐蝕, 智械, 智慧", icon_url: "", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
-    ActiveSkillEntry { name: "模組：鼠人強襲隊長", tags: "法術, 召喚, 持續, 物理, 火焰, 智械, 力量, 智慧", icon_url: "", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
-    ActiveSkillEntry { name: "模組：首席機械師", tags: "法術, 召喚, 持續, 火焰, 智械, 智慧", icon_url: "", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
-    ActiveSkillEntry { name: "模組：萊安幻影", tags: "法術, 召喚, 持續, 物理, 腐蝕, 智械, 敏捷, 智慧", icon_url: "", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
-    ActiveSkillEntry { name: "模組：劍神", tags: "法術, 召喚, 持續, 物理, 智械, 敏捷, 智慧", icon_url: "", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
-    ActiveSkillEntry { name: "模組：暴虐者", tags: "法術, 召喚, 持續, 物理, 智械, 力量, 智慧", icon_url: "", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
-    ActiveSkillEntry { name: "模組：伊吉狂風", tags: "法術, 召喚, 持續, 物理, 智械, 敏捷, 智慧", icon_url: "", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
-    ActiveSkillEntry { name: "模組：沙巨人", tags: "法術, 召喚, 持續, 物理, 智械, 力量, 智慧", icon_url: "", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
-    ActiveSkillEntry { name: "模組：英靈大賢者", tags: "法術, 召喚, 持續, 閃電, 智械, 智慧", icon_url: "", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
-    ActiveSkillEntry { name: "模組：災燼翼獸", tags: "法術, 召喚, 持續, 物理, 冰冷, 智械, 敏捷, 智慧", icon_url: "", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
-    ActiveSkillEntry { name: "模組：懲罰者", tags: "法術, 召喚, 持續, 物理, 智械, 力量, 智慧", icon_url: "", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
+    ActiveSkillEntry { name: "模組：哥布林祭司", tags: "模組化, 法術, 召喚, 持續, 冰冷, 火焰, 智械, 力量, 智慧", icon_url: "UI_Skill_ModularGeBuLinJiSi_Icon_128.webp", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
+    ActiveSkillEntry { name: "模組：地魔二將軍", tags: "模組化, 法術, 召喚, 持續, 物理, 智械, 力量, 智慧", icon_url: "UI_Skill_ModularDiMoErJiangJun_Icon_128.webp", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
+    ActiveSkillEntry { name: "模組：矮人機甲", tags: "模組化, 法術, 召喚, 持續, 物理, 火焰, 智械, 力量, 智慧", icon_url: "UI_Skill_ModularAiRenJiJia_Icon_128.webp", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
+    ActiveSkillEntry { name: "模組：地魔法師", tags: "模組化, 法術, 召喚, 持續, 物理, 智械, 智慧", icon_url: "UI_Skill_ModularDiMoFaShi_Icon_128.webp", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
+    ActiveSkillEntry { name: "模組：哥布林元素大祭司", tags: "模組化, 法術, 召喚, 持續, 閃電, 智械, 智慧", icon_url: "UI_Skill_ModularGeBuLinYuanSuDaZhangLao_Icon_128.webp", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
+    ActiveSkillEntry { name: "模組：中型灰燼機甲", tags: "模組化, 法術, 召喚, 持續, 物理, 智械, 力量, 智慧", icon_url: "UI_Skill_ModularZhongXingHuiJinJiJia_Icon_128.webp", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
+    ActiveSkillEntry { name: "模組：巨型灰燼機甲", tags: "模組化, 法術, 召喚, 持續, 物理, 火焰, 智械, 力量, 智慧", icon_url: "UI_Skill_ModularJuXingHuiJinJiJia_Icon_128.webp", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
+    ActiveSkillEntry { name: "模組：樹精大長老", tags: "模組化, 法術, 召喚, 持續, 腐蝕, 智械, 智慧", icon_url: "UI_Skill_ModularShuJingDaZhangLao_Icon_128.webp", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
+    ActiveSkillEntry { name: "模組：鼠人強襲隊長", tags: "模組化, 法術, 召喚, 持續, 物理, 火焰, 智械, 力量, 智慧", icon_url: "UI_Skill_ModularShuRenQiangXiDuiZhang_Icon_128.webp", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
+    ActiveSkillEntry { name: "模組：首席機械師", tags: "模組化, 法術, 召喚, 持續, 火焰, 智械, 智慧", icon_url: "UI_Skill_ModularShouXiJiXieShi_Icon_128.webp", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
+    ActiveSkillEntry { name: "模組：萊安幻影", tags: "模組化, 法術, 召喚, 持續, 物理, 腐蝕, 智械, 敏捷, 智慧", icon_url: "UI_Skill_ModularLaiAnHuanYing_Icon_128.webp", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
+    ActiveSkillEntry { name: "模組：劍神", tags: "模組化, 法術, 召喚, 持續, 物理, 智械, 敏捷, 智慧", icon_url: "UI_Skill_ModularJianShen_Icon_128.webp", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
+    ActiveSkillEntry { name: "模組：暴虐者", tags: "模組化, 法術, 召喚, 持續, 物理, 智械, 力量, 智慧", icon_url: "UI_Skill_ModularBaoNueZhe_Icon_128.webp", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
+    ActiveSkillEntry { name: "模組：伊吉狂風", tags: "模組化, 法術, 召喚, 持續, 物理, 智械, 敏捷, 智慧", icon_url: "UI_Skill_ModularYiJiKuangFeng_Icon_128.webp", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
+    ActiveSkillEntry { name: "模組：沙巨人", tags: "模組化, 法術, 召喚, 持續, 物理, 智械, 力量, 智慧", icon_url: "UI_Skill_ModularShaJuRen_Icon_128.webp", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
+    ActiveSkillEntry { name: "模組：英靈大賢者", tags: "模組化, 法術, 召喚, 持續, 閃電, 智械, 智慧", icon_url: "UI_Skill_ModularYingLingDaXianZhe_Icon_128.webp", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
+    ActiveSkillEntry { name: "模組：災燼翼獸", tags: "模組化, 法術, 召喚, 持續, 物理, 冰冷, 智械, 敏捷, 智慧", icon_url: "UI_Skill_ModularZaiJinYiShou_Icon_128.webp", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
+    ActiveSkillEntry { name: "模組：懲罰者", tags: "模組化, 法術, 召喚, 持續, 物理, 智械, 力量, 智慧", icon_url: "UI_Skill_ModularChengFaZhe_Icon_128.webp", is_spell: true, lv20_flat_min: 0.0, lv20_flat_max: 0.0, lv20_effectiveness: 1.00, base_speed: 1.00, base_crit_pct: 5.0 },
 ];
 
 pub const FULL_PASSIVE_SKILLS: &[PassiveSkillEntry] = &[
@@ -643,9 +643,9 @@ pub const FULL_SUPPORT_SKILLS: &[FullSupportEntry] = &[
     FullSupportEntry { name: "疾風裂地斬：強橫（華貴）", tags: "華貴", target_skill: "疾風裂地斬", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_WindSlash_support02_Icon_128.webp", category: SupportCategory::Noble, for_active: true, for_passive: false, default_more_pct: 33.2, desc: "輔助疾風裂地斬技能。；該技能只能安裝在每個主動技能的第 3 個輔助技能欄位。；被輔助技能額外 +20% 傷害；被輔助技能的連攜起手技爆擊時，獲得 2 點連攜點；每次技能僅能觸發 1 次該效果；被輔助技能額外 +(9–11)% 傷害" },
     FullSupportEntry { name: "分身靈爆斬：引爆（華貴）", tags: "華貴", target_skill: "分身靈爆斬", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_PhantomSlash_support01_Icon_128.webp", category: SupportCategory::Noble, for_active: true, for_passive: false, default_more_pct: 48.8, desc: "輔助分身靈爆斬技能。；該技能只能安裝在每個主動技能的第 3 個輔助技能欄位。；被輔助技能額外 +20% 傷害；被輔助技能的分身擊敗敵人時，有 50% 機率產生一次爆炸，造成 80% 的擊中傷害；被輔助技能額外 +(22–24)% 傷害" },
     FullSupportEntry { name: "五彩魔矢：逐光（華貴）", tags: "華貴", target_skill: "五彩魔矢", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_Prismaticbolt_support01_Icon_128.webp", category: SupportCategory::Noble, for_active: true, for_passive: false, default_more_pct: 4.4, desc: "輔助五彩魔矢技能。；該技能只能安裝在每個主動技能的第 3 個輔助技能欄位。；被輔助技能額外 +20% 傷害；被輔助技能的主屬性提供的額外傷害比例 +25%；被輔助技能額外 +30% 投射物速度；被輔助技能的追蹤能力加強，且受投射物速度影響；被輔助技能額外 (-14–-13)% 傷害" },
-    FullSupportEntry { name: "模組化：分擔（華貴）", tags: "華貴", target_skill: "模組化", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_Modular_support01_Icon_128.webp", category: SupportCategory::Noble, for_active: true, for_passive: false, default_more_pct: 20.0, desc: "輔助模組化召喚物技能。；該技能只能安裝在每個主動技能的第 3 個輔助技能欄位。；被輔助技能召喚的召喚物額外 +20% 傷害；被輔助技能召喚的召喚物至少存在一個時， (4.0–4.5)% 受到的傷害轉移至被輔助技能召喚的召喚物" },
-    FullSupportEntry { name: "模組化：同頻（華貴）", tags: "華貴", target_skill: "模組化", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_Modular_support02_Icon_128.webp", category: SupportCategory::Noble, for_active: true, for_passive: false, default_more_pct: 92.0, desc: "輔助模組化召喚物技能。；該技能只能安裝在每個主動技能的第 3 個輔助技能欄位。；被輔助技能召喚的召喚物額外 +20% 傷害；+25% 每秒統御值回歸速度；每擁有 1 點統御值，被輔助技能召喚的召喚物額外 +(1.40–1.50)% 傷害，最多額外 +60%" },
-    FullSupportEntry { name: "模組化：集群（華貴）", tags: "華貴", target_skill: "模組化", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_Modular_support03_Icon_128.webp", category: SupportCategory::Noble, for_active: true, for_passive: false, default_more_pct: 20.0, desc: "輔助模組化召喚物技能。；該技能只能安裝在每個主動技能的第 3 個輔助技能欄位。；被輔助技能召喚的召喚物額外 +20% 傷害；每存在 1 個被輔助技能召喚的召喚物， 召喚者額外 +(4.4–4.7)% 召喚物傷害" },
+    FullSupportEntry { name: "模組化：分擔（華貴）", tags: "華貴", target_skill: "模組化", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_Modular_support01_Icon_128.webp", category: SupportCategory::Noble, for_active: true, for_passive: false, default_more_pct: 4.5, desc: "輔助模組化召喚物技能（僅限第 3 輔助格）。；5★基礎：被輔助技能召喚的召喚物額外 +20% 傷害（每星 +4%）；召喚物至少存在 1 個時，受到的傷害轉移至該召喚物：T2 (3.0–3.5)%｜T1 (4.0–4.5)%｜T0 (5.0–6.0)%" },
+    FullSupportEntry { name: "模組化：同頻（華貴）", tags: "華貴", target_skill: "模組化", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_Modular_support02_Icon_128.webp", category: SupportCategory::Noble, for_active: true, for_passive: false, default_more_pct: 60.0, desc: "輔助模組化召喚物技能（僅限第 3 輔助格）。；5★基礎：被輔助技能召喚的召喚物額外 +20% 傷害（每星 +4%）；+25% 每秒統御值回歸速度；每 1 點統御值使召喚物額外傷害：T2 +(1.30–1.35)% (上限+54%)｜T1 +(1.40–1.50)% (上限+60%)｜T0 +(1.60–1.70)% (上限+68%)" },
+    FullSupportEntry { name: "模組化：集群（華貴）", tags: "華貴", target_skill: "模組化", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_Modular_support03_Icon_128.webp", category: SupportCategory::Noble, for_active: true, for_passive: false, default_more_pct: 4.7, desc: "輔助模組化召喚物技能（僅限第 3 輔助格）。；5★基礎：被輔助技能召喚的召喚物額外 +20% 傷害（每星 +4%）；每存在 1 個該技能召喚的召喚物，召喚者額外召喚物傷害：T2 +(4.0–4.2)%｜T1 +(4.4–4.7)%｜T0 +(5.0–6.0)%" },
     FullSupportEntry { name: "荊棘之域：獻祭（華貴）", tags: "華貴", target_skill: "荊棘之域", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_PhysicalLastGround_support01_Icon_128.webp", category: SupportCategory::Noble, for_active: true, for_passive: false, default_more_pct: 27.2, desc: "輔助荊棘之域技能。；該技能只能安裝在每個主動技能的第 3 個輔助技能欄位。；被輔助技能額外 +20% 傷害；每受到 20% 最大生命的傷害，獲得 1 層增益；收割被輔助技能產生的地面內的勁敵時，有 10% 機率獲得 1 層增益；增益持續 5 秒，上限 10 層；每層增益使被輔助技能額外 +2% 傷害（疊乘）；每層增益 +1% 生命恢復速度；每受到 20% 最大生命的傷害，獲得 1 層增益\\n收割被輔助技能產生的地面內的勁敵時，有 10% 機率獲得 1 層增益\\n增益持續 5 秒，上限 10 層；被輔助技能額外 +(4–6)% 傷害" },
     FullSupportEntry { name: "潮汐之泉：飛瀑（華貴）", tags: "華貴", target_skill: "潮汐之泉", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_Torrent_support01_Icon_128.webp", category: SupportCategory::Noble, for_active: true, for_passive: false, default_more_pct: 56.0, desc: "輔助潮汐之泉技能。；該技能只能安裝在每個主動技能的第 3 個輔助技能欄位。；被輔助技能額外 +20% 傷害；被輔助技能噴發洪流時，若法術迸發達到滿層，可以消耗法術迸發；每消耗 1 層，本次洪流額外 +100% 擊中傷害；被輔助技能額外 +(28–30)% 傷害" },
     FullSupportEntry { name: "惡煞纏身：肆虐（華貴）", tags: "華貴", target_skill: "惡煞纏身", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_Doom_support04_Icon_128.webp", category: SupportCategory::Noble, for_active: true, for_passive: false, default_more_pct: 56.0, desc: "輔助惡煞纏身技能。；該技能只能安裝在每個主動技能的第 3 個輔助技能欄位。；被輔助技能額外 +20% 傷害；被輔助技能產生範圍傷害時，若法術迸發達到滿層，可以消耗法術迸發；每消耗 1 層，本次範圍傷害額外 +100% 擊中傷害；被輔助技能額外 +(28–30)% 傷害" },
@@ -801,10 +801,10 @@ pub const FULL_SUPPORT_SKILLS: &[FullSupportEntry] = &[
     FullSupportEntry { name: "分身靈爆斬：群英（崇高）", tags: "崇高", target_skill: "分身靈爆斬", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_PhantomSlash_support02_Icon_128.webp", category: SupportCategory::Sublime, for_active: true, for_passive: false, default_more_pct: 20.0, desc: "輔助分身靈爆斬技能。；該技能只能安裝在每個主動技能的第 5 個輔助技能欄位。；被輔助技能額外 +20% 傷害；15 米內每有一個敵人，被輔助技能的連攜終結技額外生成 1 個分身，至多額外生成 5 個；被輔助技能額外 (-2–0)% 傷害" },
     FullSupportEntry { name: "分身靈爆斬：齊同（崇高）", tags: "崇高", target_skill: "分身靈爆斬", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_PhantomSlash_support03_Icon_128.webp", category: SupportCategory::Sublime, for_active: true, for_passive: false, default_more_pct: 194.5, desc: "輔助分身靈爆斬技能。；該技能只能安裝在每個主動技能的第 5 個輔助技能欄位。；被輔助技能額外 +20% 傷害；被輔助技能的連攜終結技改為在身邊生成 3 個分身。分身原地砸地並向前連續創建 3 次爆炸；被輔助技能的連攜終結技額外 +108% 擊中傷害；被輔助技能額外 +(16–18)% 傷害" },
     FullSupportEntry { name: "寒冰傳送：履冰（崇高）", tags: "崇高", target_skill: "寒冰傳送", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_IceBlink_support01_Icon_128.webp", category: SupportCategory::Sublime, for_active: true, for_passive: false, default_more_pct: 0.0, desc: "輔助寒冰傳送技能。；該技能只能安裝在每個主動技能的第 5 個輔助技能欄位。；被輔助技能 +300% 持續時間；被輔助技能的位移距離降低至 8 米；任意情況下造成冰凍時，刷新被輔助技能的冷卻時間，間隔 (0.7–1) 秒" },
-    FullSupportEntry { name: "模組化：超導（崇高）", tags: "崇高", target_skill: "模組化", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_Modular_support04_Icon_128.webp", category: SupportCategory::Sublime, for_active: true, for_passive: false, default_more_pct: 36.8, desc: "輔助模組化召喚物技能。；該技能只能安裝在每個主動技能的第 5 個輔助技能欄位。；被輔助技能召喚的召喚物額外 +20% 傷害；被輔助技能召喚的召喚物額外 +100% 冷卻恢復速度；被輔助技能召喚的召喚物額外 +(12–14)% 傷害" },
-    FullSupportEntry { name: "模組化：調校（崇高）", tags: "崇高", target_skill: "模組化", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_Modular_support05_Icon_128.webp", category: SupportCategory::Sublime, for_active: true, for_passive: false, default_more_pct: 86.0, desc: "輔助模組化召喚物技能。；該技能只能安裝在每個主動技能的第 5 個輔助技能欄位。；被輔助技能召喚的召喚物額外 +20% 傷害；最近 2 秒內召喚者每次擊中，使被輔助技能召喚的召喚物額外 +(5.0–5.5)% 傷害，最多疊加 15 層" },
-    FullSupportEntry { name: "模組化：壓縮（崇高）", tags: "崇高", target_skill: "模組化", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_Modular_support06_Icon_128.webp", category: SupportCategory::Sublime, for_active: true, for_passive: false, default_more_pct: 62.0, desc: "輔助模組化召喚物技能。；該技能只能安裝在每個主動技能的第 5 個輔助技能欄位。；被輔助技能召喚的召喚物額外 +20% 傷害；被輔助技能召喚的召喚物 -25% 體型；被輔助技能召喚的召喚物 +50% 侵略性；被輔助技能召喚的召喚物額外 +(33–35)% 傷害" },
-    FullSupportEntry { name: "模組化：解耦（崇高）", tags: "崇高", target_skill: "模組化", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_Modular_support07_Icon_128.webp", category: SupportCategory::Sublime, for_active: true, for_passive: false, default_more_pct: -98.8, desc: "輔助模組化召喚物技能。；該技能只能安裝在每個主動技能的第 5 個輔助技能欄位。；被輔助技能召喚的召喚物額外 +20% 傷害；被輔助技能召喚的召喚物免疫傷害；被輔助技能召喚的召喚物額外 -99% 傷害；被輔助技能召喚的召喚物至少存在一個時， 召喚者額外 +(1.0–3.0)% 傷害" },
+    FullSupportEntry { name: "模組化：超導（崇高）", tags: "崇高", target_skill: "模組化", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_Modular_support04_Icon_128.webp", category: SupportCategory::Sublime, for_active: true, for_passive: false, default_more_pct: 14.0, desc: "輔助模組化召喚物技能（僅限第 5 輔助格）。；5★基礎：被輔助技能召喚的召喚物額外 +20% 傷害（每星 +4%）；召喚物額外 +100% 冷卻恢復速度；召喚物額外傷害：T2 +(9–11)%｜T1 +(12–14)%｜T0 +(16–20)%" },
+    FullSupportEntry { name: "模組化：調校（崇高）", tags: "崇高", target_skill: "模組化", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_Modular_support05_Icon_128.webp", category: SupportCategory::Sublime, for_active: true, for_passive: false, default_more_pct: 82.5, desc: "輔助模組化召喚物技能（僅限第 5 輔助格）。；5★基礎：被輔助技能召喚的召喚物額外 +20% 傷害（每星 +4%）；最近 2 秒內召喚者每次擊中使召喚物額外傷害（上限 15 層）：T2 +(4.0–4.5)% (滿層+67.5%)｜T1 +(5.0–5.5)% (滿層+82.5%)｜T0 +(6.0–7.0)% (滿層+105%)" },
+    FullSupportEntry { name: "模組化：壓縮（崇高）", tags: "崇高", target_skill: "模組化", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_Modular_support06_Icon_128.webp", category: SupportCategory::Sublime, for_active: true, for_passive: false, default_more_pct: 35.0, desc: "輔助模組化召喚物技能（僅限第 5 輔助格）。；5★基礎：被輔助技能召喚的召喚物額外 +20% 傷害（每星 +4%）；召喚物 -25% 體型、+50% 侵略性；召喚物額外傷害：T2 +(29–31)%｜T1 +(33–35)%｜T0 +(37–41)%" },
+    FullSupportEntry { name: "模組化：解耦（崇高）", tags: "崇高", target_skill: "模組化", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_Modular_support07_Icon_128.webp", category: SupportCategory::Sublime, for_active: true, for_passive: false, default_more_pct: 3.0, desc: "輔助模組化召喚物技能（僅限第 5 輔助格）。；召喚物免疫傷害、召喚物額外 -99% 傷害（5★召喚物基礎+20%）；召喚物至少存在 1 個時，召喚者額外傷害：T2 (-6.0–-2.0)%｜T1 +(1.0–3.0)%｜T0 +(4.0–6.0)%" },
     FullSupportEntry { name: "荊棘之域：反噬（崇高）", tags: "崇高", target_skill: "荊棘之域", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_PhysicalLastGround_support02_Icon_128.webp", category: SupportCategory::Sublime, for_active: true, for_passive: false, default_more_pct: 104.6, desc: "輔助荊棘之域技能。；該技能只能安裝在每個主動技能的第 5 個輔助技能欄位。；被輔助技能額外 +20% 傷害；若自身處於被輔助技能技能的地面中，每秒受到 10% 最大生命和護盾的真實傷害；自身處於被輔助技能技能的地面中時，每隔 0.6 秒，被輔助技能額外 +(22.5–23.5)% 傷害，上限 3 層" },
     FullSupportEntry { name: "潮汐之泉：寒流（崇高）", tags: "崇高", target_skill: "潮汐之泉", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_Torrent_support02_Icon_128.webp", category: SupportCategory::Sublime, for_active: true, for_passive: false, default_more_pct: 11.0, desc: "輔助潮汐之泉技能。；該技能只能安裝在每個主動技能的第 5 個輔助技能欄位。；被輔助技能額外 +20% 傷害；每消耗 2 層地面蓄能，被輔助技能 +1 噴發的洪流數量，上限 +2；每消耗 1 層地面蓄能，被輔助技能擊中時， +20% 機率施加減速；被輔助技能額外 (-9–-7.5)% 傷害" },
     FullSupportEntry { name: "隕星：殲星（崇高）", tags: "崇高", target_skill: "隕星", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CoreTalentIcon/128/UI_Skill_cometGround_support01_Icon_128.webp", category: SupportCategory::Sublime, for_active: true, for_passive: false, default_more_pct: 168.8, desc: "輔助隕星技能。；該技能只能安裝在每個主動技能的第 5 個輔助技能欄位。；被輔助技能額外 +20% 傷害；被輔助技能擊中時，獲得 1 層充能，充能達到 50 層時，被輔助技能額外施放一波殲星；施放殲星時，該技能額外 +(112–124)% 擊中傷害" },
@@ -827,3 +827,170 @@ pub const FULL_SUPPORT_SKILLS: &[FullSupportEntry] = &[
     FullSupportEntry { name: "爆裂燧星：餘威（崇高）", tags: "崇高", target_skill: "爆裂燧星", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_StarExplosion_support02_Icon_128.webp", category: SupportCategory::Sublime, for_active: true, for_passive: false, default_more_pct: 3.2, desc: "輔助爆裂燧星技能。；該技能只能安裝在每個主動技能的第 5 個輔助技能欄位。；被輔助技能額外 +20% 傷害；餘燼可以被額外引爆 1 次；被輔助技能額外 (-15.0–-14.0)% 傷害" },
     FullSupportEntry { name: "爆裂燧星：燃爆（崇高）", tags: "崇高", target_skill: "爆裂燧星", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_StarExplosion_support03_Icon_128.webp", category: SupportCategory::Sublime, for_active: true, for_passive: false, default_more_pct: 18.8, desc: "輔助爆裂燧星技能。；該技能只能安裝在每個主動技能的第 5 個輔助技能欄位。；被輔助技能額外 +20% 傷害；被輔助技能每 +2 投射物數量，+1餘燼爆炸次數，上限 +2；餘燼造成的爆炸也會引爆餘燼；被輔助技能發射的投射物數量固定為 1；被輔助技能額外 (-3.0–-1.0)% 傷害" },
 ];
+
+/// 將相對技能圖示檔名補齊為完整官方 CDN 網址（已為 http(s) 或空字串則原樣回傳）
+pub fn resolve_skill_icon_url(raw: &str) -> String {
+    let s = raw.trim();
+    if s.is_empty() || s.starts_with("http://") || s.starts_with("https://") || s.starts_with("asset://") {
+        s.to_string()
+    } else {
+        let base = FULL_ACTIVE_SKILLS
+            .first()
+            .and_then(|e| e.icon_url.rsplit_once('/'))
+            .map(|(dir, _)| dir)
+            .unwrap_or("");
+        if base.is_empty() {
+            s.to_string()
+        } else {
+            format!("{}/{}", base, s)
+        }
+    }
+}
+
+/// 模組化技能隨機詞綴（程式 / 協定，TLIDB SS14 官方 27 項）
+#[derive(Debug, Clone, Copy)]
+pub struct ModularAffixDef {
+    pub name: &'static str,
+    /// true = 協定（含自身與友軍光環增益或功能協定）；false = 程式（召喚物強化）
+    pub is_protocol: bool,
+    /// TLIDB 官方完整敘述
+    pub desc: &'static str,
+    /// 對召喚者（玩家自身）直接生效的計算詞綴文字（空字串表示僅作用於召喚物或暫不計入玩家面板）
+    pub player_calc_mod: &'static str,
+}
+
+pub const MODULAR_AFFIX_POOL: &[ModularAffixDef] = &[
+    // === 協定（17 項，其中 9 項含「使自身和友軍」增益）===
+    ModularAffixDef { name: "生命協定", is_protocol: true, desc: "該技能召喚的召喚物使自身和友軍額外 +10% 最大生命", player_calc_mod: "額外 +10% 最大生命" },
+    ModularAffixDef { name: "護盾協定", is_protocol: true, desc: "該技能召喚的召喚物使自身和友軍額外 +10% 最大護盾", player_calc_mod: "額外 +10% 最大護盾" },
+    ModularAffixDef { name: "靈巧協定", is_protocol: true, desc: "該技能召喚的召喚物使自身和友軍 +30% 攻擊與施法速度", player_calc_mod: "+30% 攻擊與施法速度" },
+    ModularAffixDef { name: "急速協定", is_protocol: true, desc: "該技能召喚的召喚物 +20% 攻擊、施法和移動速度；使自身和友軍 +20% 移動速度", player_calc_mod: "+20% 移動速度" },
+    ModularAffixDef { name: "投射協定", is_protocol: true, desc: "該技能召喚的召喚物 +2 投射物數量、+2 直射投射物穿透次數；使自身和友軍 +45% 投射物速度", player_calc_mod: "+45% 投射物速度" },
+    ModularAffixDef { name: "範圍協定", is_protocol: true, desc: "該技能召喚的召喚物額外 +10% 範圍傷害；使自身和友軍 +60% 技能範圍", player_calc_mod: "+60% 技能範圍" },
+    ModularAffixDef { name: "抵抗協定", is_protocol: true, desc: "該技能召喚的召喚物額外 +12% 元素傷害；使自身和友軍 +10% 元素抗性", player_calc_mod: "+10% 元素抗性" },
+    ModularAffixDef { name: "異常協定", is_protocol: true, desc: "敵人每有一種異常狀態，召喚物額外 +3% 傷害；使自身和友軍額外 +12% 異常傷害", player_calc_mod: "額外 +12% 異常傷害" },
+    ModularAffixDef { name: "恢復協定", is_protocol: true, desc: "該技能召喚的召喚物 +10% 生命退還與護盾退還；使自身和友軍每秒自然恢復 3% 生命", player_calc_mod: "" },
+    ModularAffixDef { name: "冰冷協定", is_protocol: true, desc: "該技能召喚的召喚物造成冰冷傷害時，施加冰冷滲透", player_calc_mod: "" },
+    ModularAffixDef { name: "火焰協定", is_protocol: true, desc: "該技能召喚的召喚物造成火焰傷害時，施加火焰滲透", player_calc_mod: "" },
+    ModularAffixDef { name: "閃電協定", is_protocol: true, desc: "該技能召喚的召喚物造成閃電傷害時，施加閃電滲透", player_calc_mod: "" },
+    ModularAffixDef { name: "腐蝕協定", is_protocol: true, desc: "該技能召喚的召喚物 +30% 惡化機率", player_calc_mod: "" },
+    ModularAffixDef { name: "破甲協定", is_protocol: true, desc: "該技能召喚的召喚物 +12% 護甲減傷穿透", player_calc_mod: "" },
+    ModularAffixDef { name: "格擋協定", is_protocol: true, desc: "該技能召喚的召喚物 +100% 攻擊與法術格擋機率，並且格擋時嘲諷敵人", player_calc_mod: "" },
+    ModularAffixDef { name: "擊退協定", is_protocol: true, desc: "該技能召喚的召喚物 +100% 擊退機率，並且在擊退時施加癱瘓", player_calc_mod: "" },
+    ModularAffixDef { name: "元素協定", is_protocol: true, desc: "該技能召喚的召喚物附加 5% 物理傷害的隨機元素傷害，並且 +100% 元素異常機率", player_calc_mod: "" },
+    // === 程式（10 項，召喚物強化）===
+    ModularAffixDef { name: "增傷程式：物理", is_protocol: false, desc: "該技能召喚的召喚物額外 +15% 物理傷害", player_calc_mod: "" },
+    ModularAffixDef { name: "增傷程式：冰冷", is_protocol: false, desc: "該技能召喚的召喚物額外 +15% 冰冷傷害", player_calc_mod: "" },
+    ModularAffixDef { name: "增傷程式：火焰", is_protocol: false, desc: "該技能召喚的召喚物額外 +15% 火焰傷害", player_calc_mod: "" },
+    ModularAffixDef { name: "增傷程式：閃電", is_protocol: false, desc: "該技能召喚的召喚物額外 +15% 閃電傷害", player_calc_mod: "" },
+    ModularAffixDef { name: "增傷程式：腐蝕", is_protocol: false, desc: "該技能召喚的召喚物額外 +15% 腐蝕傷害", player_calc_mod: "" },
+    ModularAffixDef { name: "爆擊程式", is_protocol: false, desc: "該技能召喚的召喚物 +100% 爆擊值、+50% 爆擊傷害", player_calc_mod: "" },
+    ModularAffixDef { name: "無常程式", is_protocol: false, desc: "該技能召喚的召喚物額外 -20% 最小傷害、額外 +30% 最大傷害", player_calc_mod: "" },
+    ModularAffixDef { name: "狂怒程式", is_protocol: false, desc: "該技能召喚的召喚物生命瀕危時，額外提高傷害", player_calc_mod: "" },
+    ModularAffixDef { name: "法術程式", is_protocol: false, desc: "該技能召喚的召喚物法術迸發上限 +1，額外 +5% 法術傷害", player_calc_mod: "" },
+    ModularAffixDef { name: "狂猛程式", is_protocol: false, desc: "該技能召喚的召喚物額外 +10% 近戰傷害，+30% 近戰技能範圍", player_calc_mod: "" },
+];
+
+pub fn find_modular_affix(name: &str) -> Option<&'static ModularAffixDef> {
+    let target = name.trim();
+    MODULAR_AFFIX_POOL.iter().find(|d| d.name == target)
+}
+
+/// 模組化專屬華貴（3號位）／崇高（5號位）輔助的 TLIDB SS14 精確顯示與 T2/T1/T0 數值設定
+#[derive(Debug, Clone, Copy)]
+pub struct ModularSupportMeta {
+    /// 輔助選擇卡片第二行簡要說明（取代誤導性的單一百分比）
+    pub card_badge: &'static str,
+    /// 頂部已裝備列的數值微調標籤
+    pub value_label: &'static str,
+    pub t2_val: f64,
+    pub t1_val: f64,
+    pub t0_val: f64,
+    pub min_val: f64,
+    pub max_val: f64,
+    /// 裝備後顯示在頂部列的官方機制摘要
+    pub effect_summary: &'static str,
+}
+
+pub fn modular_support_meta(name: &str) -> Option<ModularSupportMeta> {
+    if name.contains("模組化：分擔") {
+        Some(ModularSupportMeta {
+            card_badge: "★華貴 · 承傷轉移 3~6%",
+            value_label: "承傷轉移",
+            t2_val: 3.5,
+            t1_val: 4.5,
+            t0_val: 6.0,
+            min_val: 3.0,
+            max_val: 6.0,
+            effect_summary: "召喚物存在時將玩家受到的 3.0~6.0% 傷害轉移至召喚物（直接計入玩家減傷/EHP）",
+        })
+    } else if name.contains("模組化：同頻") {
+        Some(ModularSupportMeta {
+            card_badge: "★華貴 · 統御增傷最高 +68%",
+            value_label: "統御上限",
+            t2_val: 54.0,
+            t1_val: 60.0,
+            t0_val: 68.0,
+            min_val: 0.0,
+            max_val: 68.0,
+            effect_summary: "+25% 統御回歸；每點統御使召喚物額外增傷（T2 上限+54% / T1 +60% / T0 +68%）",
+        })
+    } else if name.contains("模組化：集群") {
+        Some(ModularSupportMeta {
+            card_badge: "★華貴 · 每隻召喚物 +4~6%",
+            value_label: "每隻增傷",
+            t2_val: 4.2,
+            t1_val: 4.7,
+            t0_val: 6.0,
+            min_val: 4.0,
+            max_val: 6.0,
+            effect_summary: "每存在 1 個該技能召喚的召喚物，召喚者額外 +(4.0~6.0)% 召喚物傷害",
+        })
+    } else if name.contains("模組化：超導") {
+        Some(ModularSupportMeta {
+            card_badge: "★崇高 · 冷卻+100% / 召傷+9~20%",
+            value_label: "召喚物傷",
+            t2_val: 11.0,
+            t1_val: 14.0,
+            t0_val: 20.0,
+            min_val: 9.0,
+            max_val: 20.0,
+            effect_summary: "召喚物額外 +100% 冷卻恢復速度，且召喚物額外 +(9~20)% 傷害",
+        })
+    } else if name.contains("模組化：調校") {
+        Some(ModularSupportMeta {
+            card_badge: "★崇高 · 擊中15層 (滿層+67~105%)",
+            value_label: "15層滿額",
+            t2_val: 67.5,
+            t1_val: 82.5,
+            t0_val: 105.0,
+            min_val: 0.0,
+            max_val: 105.0,
+            effect_summary: "近 2 秒召喚者每次擊中使召喚物額外 +(4.0~7.0)% 傷害，最多 15 層",
+        })
+    } else if name.contains("模組化：壓縮") {
+        Some(ModularSupportMeta {
+            card_badge: "★崇高 · 召傷+29~41% / 侵略+50%",
+            value_label: "召喚物傷",
+            t2_val: 31.0,
+            t1_val: 35.0,
+            t0_val: 41.0,
+            min_val: 29.0,
+            max_val: 41.0,
+            effect_summary: "召喚物 -25% 體型、+50% 侵略性，且召喚物額外 +(29~41)% 傷害",
+        })
+    } else if name.contains("模組化：解耦") {
+        Some(ModularSupportMeta {
+            card_badge: "★崇高 · 免疫 / 召喚者 -6~+6%",
+            value_label: "召喚者傷",
+            t2_val: -2.0,
+            t1_val: 3.0,
+            t0_val: 6.0,
+            min_val: -6.0,
+            max_val: 6.0,
+            effect_summary: "召喚物免疫傷害且自身 -99% 傷；召喚物存在時召喚者額外傷害（T2 -6~-2% / T1 +1~3% / T0 +4~6%）",
+        })
+    } else {
+        None
+    }
+}

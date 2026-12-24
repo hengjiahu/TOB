@@ -825,11 +825,30 @@ fn test_llm_providers_presets_vision_prompt_and_ollama_url() {
         "http://127.0.0.1:11434/api/tags"
     );
 
-    // 4. Shared analysis prompt contains required sections and summary
-    let prompt = build_analysis_prompt("英雄: 冰焰吉瑪\nDPS: 123456");
+    // 4. Shared analysis prompt contains required sections and summary (all 4 focuses)
+    use tli_assistant::llm::{build_analysis_prompt_with_focus, AnalysisPromptFocus};
+    let sample = "英雄: 冰焰吉瑪\nDPS: 123456";
+    let prompt = build_analysis_prompt(sample);
     assert!(prompt.contains("火炬之光：無限"));
     assert!(prompt.contains("核心瓶頸診斷"));
+    assert!(prompt.contains("屬性溢出"));
+    assert!(prompt.contains("邊際效應遞減"));
     assert!(prompt.contains("冰焰吉瑪"));
+
+    for &focus in AnalysisPromptFocus::all() {
+        let p = build_analysis_prompt_with_focus(sample, focus);
+        assert!(p.contains("火炬之光：無限"));
+        assert!(p.contains("冰焰吉瑪"));
+        assert!(p.contains("問題類別｜現況數值｜建議調整｜優先級"));
+    }
+    assert!(
+        build_analysis_prompt_with_focus(sample, AnalysisPromptFocus::OverflowAudit)
+            .contains("已溢出屬性清單")
+    );
+    assert!(
+        build_analysis_prompt_with_focus(sample, AnalysisPromptFocus::SurvivalEhp)
+            .contains("暴斃短板診斷")
+    );
 
     // 5. Backward compatibility with existing saved JSON
     let legacy_json = r#"{"provider":"OpenAI","api_key":"sk-abc","model":"gpt-4o-mini","base_url":"https://api.openai.com/v1"}"#;
@@ -1621,9 +1640,19 @@ fn test_cr_fixes_scaling_dirge_swiftness_elixir_ocr() {
         "征戰之神的悼言「暴擊時」應套用 ×1.20 More，實際為 {}",
         dirge_res.buckets.more_factor
     );
-    assert!(dirge_res.sheet.move_speed_inc_pct >= 10.0);
-    assert!(dirge_res.stat_sources.contains_key("移動速度加成"));
-    assert!(dirge_res.stat_sources.contains_key("移動速度 (增加)"));
+    // 迅捷（TLIDB 官方 Quickness：額外 +8% 攻擊、施法、移動速度與位移技能冷卻恢復時間）
+    assert!(
+        (dirge_res.sheet.move_speed_more_pct - 8.0).abs() < 1e-3,
+        "迅捷應提供額外 +8% 移動速度 (More)，實際 {:.2}%",
+        dirge_res.sheet.move_speed_more_pct
+    );
+    assert!(
+        (dirge_res.buckets.effective_speed - dirge_ctx.main_skill.base_speed * 1.08).abs() < 1e-2,
+        "迅捷應提供額外 +8% 攻擊與施法速度 (More)，實際 {:.3}",
+        dirge_res.buckets.effective_speed
+    );
+    assert!(dirge_res.stat_sources.contains_key("移動速度 (額外)"));
+    assert!(dirge_res.stat_sources.contains_key("移動速度額外加成"));
 
     // 5. 人造月亮僅作用於甘草前調藥香瓶，不影響全域主動靈藥（如疾速滴露）
     let mut moon_ctx = BuildContext::blank();
@@ -1894,12 +1923,18 @@ fn test_skill_level_modifiers_and_three_saints_exception() {
     assert_eq!(res_no_saints.sheet.skill_level_bonus, 9);
     assert_eq!(res_no_saints.sheet.main_skill_effective_level, 29);
     assert_eq!(res_no_saints.sheet.three_saints_blocked_elem_levels, 0);
-    let expected_flat_9 = (100.0 * 1.105_f64.powi(9) * 100.0).round() / 100.0;
+    // 官方 TLIDB（Skill_Level）規則：超過 20 級基礎點傷不再變化，改計入 More（21–30 級每級 ×1.10）
     assert!(
-        (res_no_saints.buckets.skill_flat_avg - expected_flat_9).abs() < 0.05,
-        "主技能 +9 等應縮放基礎點傷至 {:.2}，實際 {:.2}",
-        expected_flat_9,
+        (res_no_saints.buckets.skill_flat_avg - 100.0).abs() < 0.05,
+        "超過 20 級基礎點傷應維持 Lv.20 原值 100.0，實際 {:.2}",
         res_no_saints.buckets.skill_flat_avg
+    );
+    let expected_more_9 = 1.10_f64.powi(9);
+    assert!(
+        (res_no_saints.buckets.more_factor - expected_more_9).abs() < 0.01,
+        "Lv.29 超 20 級 More 應為 1.10^9 = {:.3}，實際 {:.3}",
+        expected_more_9,
+        res_no_saints.buckets.more_factor
     );
     let aura_st = res_no_saints
         .sheet
@@ -1916,12 +1951,27 @@ fn test_skill_level_modifiers_and_three_saints_exception() {
     assert_eq!(res_saints.sheet.three_saints_blocked_elem_levels, 2);
     assert_eq!(res_saints.sheet.skill_level_bonus, 7);
     assert_eq!(res_saints.sheet.main_skill_effective_level, 27);
-    let expected_flat_7 = (100.0 * 1.105_f64.powi(7) * 100.0).round() / 100.0;
     assert!(
-        (res_saints.buckets.skill_flat_avg - expected_flat_7).abs() < 0.05,
-        "三聖僅阻斷閃電+2，法術/核心/全部+7 仍應生效至 {:.2}，實際 {:.2}",
-        expected_flat_7,
+        (res_saints.buckets.skill_flat_avg - 100.0).abs() < 0.05,
+        "三聖狀態下超 20 級基礎點傷仍維持 100.0，實際 {:.2}",
         res_saints.buckets.skill_flat_avg
+    );
+    // 驗證 31 級以上每級 +8% More（疊乘）：Lv.35 = 1.10^10 × 1.08^5
+    let mut lv35_ctx = BuildContext::blank();
+    lv35_ctx.main_skill.name = "閃電鏈".to_string();
+    lv35_ctx.main_skill.level = 20;
+    lv35_ctx.main_skill.base_flat_min = 100.0;
+    lv35_ctx.main_skill.base_flat_max = 100.0;
+    lv35_ctx.custom_mods_text = "+15 全部技能等級".to_string();
+    let res_35 = calculate_build_dps(&lv35_ctx, false);
+    assert_eq!(res_35.sheet.main_skill_effective_level, 35);
+    assert!((res_35.buckets.skill_flat_avg - 100.0).abs() < 0.05);
+    let expected_more_35 = 1.10_f64.powi(10) * 1.08_f64.powi(5);
+    assert!(
+        (res_35.buckets.more_factor - expected_more_35).abs() < 0.01,
+        "Lv.35 超 20 級 More 應為 1.10^10 × 1.08^5 = {:.3}，實際 {:.3}",
+        expected_more_35,
+        res_35.buckets.more_factor
     );
 }
 
@@ -2178,10 +2228,10 @@ fn test_pluto_trial_taint_exile_ss14_rules() {
 
     let trial_eval = evaluate_slate_board(&trial_board);
     assert!(trial_eval.trial_boosted_uids.contains(&2), "連線中間石板應受審判增幅");
-    // 星星蛾火非六神：40% + 5% (1197) = 45%
+    // 星星蛾火非六神：1197 在烙印槽位 (slot 2) 受自身烙印 -30% -> 40% + 5%×0.7 = 43.5%
     assert!(
-        (trial_eval.trial_boost_pct_by_uid[&2] - 45.0).abs() < 1e-4,
-        "審判基底 40% + 1197(+5%) 應為 45%，實際 {}",
+        (trial_eval.trial_boost_pct_by_uid[&2] - 43.5).abs() < 1e-4,
+        "審判基底 40% + 烙印位 1197(+5%×0.7) 應為 43.5%，實際 {}",
         trial_eval.trial_boost_pct_by_uid[&2]
     );
     // 審判自身烙印 slot 4 應為 scale_factor = 0.70 (-30%)
@@ -2299,6 +2349,33 @@ fn test_pluto_trial_taint_exile_ss14_rules() {
         dyn_armor.calc_mod.contains("12.55%"),
         "4 塊不相鄰應為 1.03^4 - 1 = 12.55%，實際：{}",
         dyn_armor.calc_mod
+    );
+
+    // 4. 確認冥王烙印槽位候選清單將「至臻冥王天賦點」置頂且涵蓋全部 55 條至臻烙印
+    let (_, brand_opts) = tli_assistant::slates::allowed_talents_for_slot(
+        SlateKind::PlutoTrial,
+        tli_assistant::slates::GodKind::Might,
+        0,
+        2,
+    );
+    assert!(
+        brand_opts.first().map(|t| t.id.starts_with("pluto_brand_")).unwrap_or(false),
+        "冥王烙印槽位第一筆應為至臻冥王天賦點 (pluto_brand_*)，避免被前 150 筆視窗截斷"
+    );
+    let sup_cnt = brand_opts.iter().filter(|t| t.id.starts_with("pluto_brand_")).count();
+    assert_eq!(sup_cnt, 55, "應完整收錄並顯示全部 55 條至臻冥王天賦點");
+    let (_, fixed_opts) = tli_assistant::slates::allowed_talents_for_slot(
+        SlateKind::PlutoTrial,
+        tli_assistant::slates::GodKind::Might,
+        0,
+        0,
+    );
+    assert!(
+        fixed_opts
+            .first()
+            .map(|t| t.id.starts_with("pluto_brand_") && t.text.contains("至臻冥王"))
+            .unwrap_or(false),
+        "冥王固定天賦槽位也應置頂並包含全部至臻冥王天賦點"
     );
 }
 
@@ -2472,16 +2549,21 @@ fn test_fervor_aggression_auto_curses_dirge_and_area_cap() {
         "130 戰意 +50% 效果應大幅提升有效暴擊值，實際 {}",
         res.sheet.effective_crit_rating
     );
-    // 法術激進 (+10% × 1.3 = +13% 施速與 +13% 法術傷害)
+    // 法術激進（TLIDB 官方：額外 +7% 施速與額外 +7% 法術傷害、+7% 位移冷卻；× 1.30 效果 = 額外 +9.1% More）
     assert!(
-        res.buckets.effective_speed > ctx.main_skill.base_speed * 1.12,
-        "法術激進 +30% 效果應提供 +13% 施速，實際 {:.3}",
+        (res.buckets.effective_speed - ctx.main_skill.base_speed * 1.091).abs() < 1e-2,
+        "法術激進 +30% 效果應提供額外 +9.1% 施速 (More)，實際 {:.3}",
         res.buckets.effective_speed
     );
-    // 技能範圍 300% × 60% = 180%，但受上限 +100% 裁切；加法術激進 +13% = +113% Inc
     assert!(
-        (res.buckets.total_inc_pct - 113.0).abs() < 1e-2,
-        "範圍上限(+100%) + 法術激進(+13%) 應為 +113% Inc，實際 {:.2}%",
+        (res.buckets.more_factor - 1.091).abs() < 1e-3,
+        "法術激進 +30% 效果應提供額外 +9.1% 法術傷害 (More)，實際 ×{:.4}",
+        res.buckets.more_factor
+    );
+    // 技能範圍 300% × 60% = 180%，受上限 +100% 裁切（法術激進為 More 不進 Inc 桶）
+    assert!(
+        (res.buckets.total_inc_pct - 100.0).abs() < 1e-2,
+        "範圍上限應為 +100% Inc，實際 {:.2}%",
         res.buckets.total_inc_pct
     );
     // 20 級膽怯詛咒 = 10 + 19*0.5 = +19.5% 承受傷害
@@ -2498,6 +2580,30 @@ fn test_fervor_aggression_auto_curses_dirge_and_area_cap() {
     assert!((res.sheet.fire_res_cap - 70.0).abs() < 1e-4);
     assert!((res.sheet.cold_res_cap - 70.0).abs() < 1e-4);
     assert!((res.sheet.lightning_res_cap - 70.0).abs() < 1e-4);
+
+    // 攻擊激進（TLIDB 官方：額外 +5% 攻速與額外 +5% 攻擊傷害、+10% 移動速度；× 1.30 效果 = 額外 +6.5% More、+13% 移速）
+    let mut atk_ctx = BuildContext::blank();
+    atk_ctx.main_skill.name = "旋風斬".to_string();
+    atk_ctx.main_skill.is_spell = false;
+    atk_ctx.main_skill.base_flat_min = 100.0;
+    atk_ctx.main_skill.base_flat_max = 100.0;
+    atk_ctx.custom_mods_text = "擁有攻擊激進\n+30% 攻擊激進效果".to_string();
+    let atk_res = calculate_build_dps(&atk_ctx, false);
+    assert!(
+        (atk_res.buckets.more_factor - 1.065).abs() < 1e-3,
+        "攻擊激進 +30% 效果應提供額外 +6.5% 攻擊傷害 (More)，實際 ×{:.4}",
+        atk_res.buckets.more_factor
+    );
+    assert!(
+        (atk_res.buckets.effective_speed - atk_ctx.main_skill.base_speed * 1.065).abs() < 1e-2,
+        "攻擊激進 +30% 效果應提供額外 +6.5% 攻擊速度 (More)，實際 {:.3}",
+        atk_res.buckets.effective_speed
+    );
+    assert!(
+        (atk_res.sheet.move_speed_inc_pct - 13.0).abs() < 1e-2,
+        "攻擊激進 +30% 效果應提供 +13% 移動速度，實際 {:.2}%",
+        atk_res.sheet.move_speed_inc_pct
+    );
 }
 
 #[test]
@@ -2561,5 +2667,641 @@ fn test_shotgunning_dot_affliction_true_flame_and_minion_sentry() {
         res_sentry.sheet.estimated_minion_dps > 0.0,
         "哨衛 + 同頻共振應輸出非零召喚物/哨衛 DPS 估算，實際 {}",
         res_sentry.sheet.estimated_minion_dps
+    );
+}
+
+#[test]
+fn test_solid_river_auto_spell_burst_n_plus_1_dps() {
+    // 1. 凝河達標（充能恢復速度 300% >= 250%）+ 迸發上限 5 => 單輪 5+1=6 發 / (2.0/3.0)s = 9.0 次/秒，直接取代手動施速算入總 DPS
+    let mut ctx = BuildContext::blank();
+    ctx.main_skill.name = "裂變火球".to_string();
+    ctx.main_skill.is_spell = true;
+    ctx.main_skill.base_flat_min = 100.0;
+    ctx.main_skill.base_flat_max = 100.0;
+    ctx.main_skill.base_speed = 1.5; // 手動施速 1.5/s
+    ctx.custom_mods_text = [
+        "法術迸發上限 +5",
+        "+200% 法術迸發充能速度",
+        "迸發充能恢復速度不低於基礎值的 250% 時，法術迸發充能達到上限對 25 米內最近的敵人觸發核心技能，並嘗試激活核心法術技能的法術迸發",
+    ]
+    .join("\n");
+
+    let res = calculate_build_dps(&ctx, false);
+    assert_eq!(res.sheet.spell_burst_max, 5);
+    assert!(
+        (res.sheet.spell_burst_casts_per_sec - 9.0).abs() < 1e-2,
+        "迸發 5（單輪 6 發）在 300% 充能速度（0.667s）下應為 9.0 次/秒，實際 {:.3}",
+        res.sheet.spell_burst_casts_per_sec
+    );
+    assert!(
+        (res.buckets.effective_speed - 9.0).abs() < 1e-2,
+        "凝河達標時有效施放頻率應取代手動施速成為 9.0 次/秒，實際 {:.3}",
+        res.buckets.effective_speed
+    );
+    assert!(
+        (res.estimated_dps - res.avg_hit * 9.0).abs() < 0.5,
+        "總 DPS 應等於 單發均傷 × 9.0，實際 {:.2} vs {:.2}",
+        res.estimated_dps,
+        res.avg_hit * 9.0
+    );
+
+    // 2. 充能速度提升至 +400%（總 500%，0.4s 回滿）=> 單輪 6 發 / 0.4s = 15.0 次/秒，DPS 成比例提升
+    let mut faster = ctx.clone();
+    faster.custom_mods_text = [
+        "法術迸發上限 +5",
+        "+400% 法術迸發充能速度",
+        "迸發充能恢復速度不低於基礎值的 250% 時，法術迸發充能達到上限對 25 米內最近的敵人觸發核心技能，並嘗試激活核心法術技能的法術迸發",
+    ]
+    .join("\n");
+    let res_fast = calculate_build_dps(&faster, false);
+    assert!(
+        (res_fast.buckets.effective_speed - 15.0).abs() < 1e-2,
+        "500% 充能速度應為 15.0 次/秒，實際 {:.3}",
+        res_fast.buckets.effective_speed
+    );
+    assert!(
+        res_fast.estimated_dps > res.estimated_dps * 1.65,
+        "充能越快總 DPS 應直接同比放大 (15/9 = 1.667x)，實際 {:.2} vs {:.2}",
+        res_fast.estimated_dps,
+        res.estimated_dps
+    );
+
+    // 3. 未達凝河 250% 門檻（僅 +100% = 200%）時，不啟動自動迸發，維持手動施速 1.5/s
+    let mut under = ctx.clone();
+    under.custom_mods_text = [
+        "法術迸發上限 +5",
+        "+100% 法術迸發充能速度",
+        "迸發充能恢復速度不低於基礎值的 250% 時，法術迸發充能達到上限對 25 米內最近的敵人觸發核心技能，並嘗試激活核心法術技能的法術迸發",
+    ]
+    .join("\n");
+    let res_under = calculate_build_dps(&under, false);
+    assert!(
+        (res_under.buckets.effective_speed - 1.5).abs() < 1e-2,
+        "未達 250% 門檻不應觸發凝河自動迸發，應維持手動施速 1.5/s，實際 {:.3}",
+        res_under.buckets.effective_speed
+    );
+}
+
+#[test]
+fn test_incoming_damage_conversion_erosion_to_elem_and_ehp() {
+    use tli_assistant::models::{GearItem, GearKind, GearSlot, ParsedAffix, VerificationStatus};
+
+    // 1. 驗證數值前置寫法與「隨機一種元素」解析
+    let p1 = parse_affix_line("60% 受到的腐蝕傷害轉化為冰冷傷害", 0.95, 0.85);
+    assert_eq!(p1.bucket, DamageBucket::IncomingDamageConversion);
+    assert_eq!(p1.stat_id.as_deref(), Some("inconv_erosion_to_cold"));
+    assert_eq!(p1.values, vec![60.0]);
+
+    let p2 = parse_affix_line("27% 受到的腐蝕傷害轉化為隨機一種元素傷害", 0.95, 0.85);
+    assert_eq!(p2.bucket, DamageBucket::IncomingDamageConversion);
+    assert_eq!(p2.stat_id.as_deref(), Some("inconv_erosion_to_elem"));
+    assert_eq!(p2.values, vec![27.0]);
+
+    // 2. 100% 腐蝕轉冰冷（含舊版存檔 Unclassified 即時重解析）=> 腐蝕 EHP 與最大承傷應等於冰冷（無視 0% 腐蝕抗性）
+    let mut ctx = BuildContext::blank();
+    ctx.defense.max_life = 5000.0;
+    ctx.defense.cold_res_pct = 75.0;
+    ctx.defense.erosion_res_pct = 0.0;
+    ctx.custom_mods_text = "+15% 冰冷抗性上限\n40% 受到的腐蝕傷害轉化為冰冷傷害".to_string();
+    // 模擬舊版 tli_build.json 快取為 Unclassified 的裝備詞條
+    let mut chest = GearItem {
+        slot: GearSlot::Chest,
+        name: "測試胸甲".to_string(),
+        kind: GearKind::Crafted,
+        ..Default::default()
+    };
+    chest.affixes.push(ParsedAffix {
+        raw_text: "60% 受到的腐蝕傷害轉化為冰冷傷害".to_string(),
+        stat_id: None,
+        bucket: DamageBucket::Unclassified,
+        values: vec![],
+        confidence: 0.95,
+        verification_status: VerificationStatus::Unverified,
+        notes: Some("legacy".to_string()),
+    });
+    ctx.gear.insert(GearSlot::Chest, chest);
+
+    let res = calculate_build_dps(&ctx, false);
+    assert!(
+        (res.survival.ehp_erosion - res.survival.ehp_cold).abs() < 1.0,
+        "100% 腐蝕轉冰冷後，腐蝕 EHP ({}) 應完全等於冰冷 EHP ({})",
+        res.survival.ehp_erosion,
+        res.survival.ehp_cold
+    );
+    assert!(
+        res.sheet.incoming_conv_summary.iter().any(|s| s.contains("腐蝕承傷轉化 100.0%")),
+        "EHP 面板摘要應顯示腐蝕承傷轉化 100.0%，實際：{:?}",
+        res.sheet.incoming_conv_summary
+    );
+}
+
+#[test]
+fn test_pluto_trial_skill_level_threshold_and_brand_penalty() {
+    use tli_assistant::slates::{evaluate_slate_board, PlacedSlate, SlateBoard, SlateKind};
+
+    // 案例 A：烙印位僅放 1235 (+10%×0.7 = +7%) => 總 +47.0% (<50%)，+1 法術技能等級維持 +1
+    let mut b_47 = SlateBoard::default();
+    let mut t1 = PlacedSlate::new(1, SlateKind::PlutoTrial, 1, 1);
+    t1.talent_ids[2] = Some("pluto_brand_sup_1235".to_string());
+    t1.talent_ids[3] = Some("pluto_brand_sup_1205".to_string());
+    t1.talent_ids[4] = Some("pluto_brand_sup_1206".to_string());
+    let mut s1 = PlacedSlate::new(2, SlateKind::CornerOfDivinity, 2, 1);
+    s1.talent_ids[0] = Some("leg_knowledge_436".to_string()); // +1 法術技能等級
+    b_47.slates.push(t1);
+    b_47.slates.push(s1);
+    let e47 = evaluate_slate_board(&b_47);
+    assert!((e47.trial_boost_pct_by_uid[&2] - 47.0).abs() < 1e-4);
+    let entry47 = e47.active_entries.iter().find(|e| e.source_slate_uid == 2).unwrap();
+    assert!(entry47.display_text.contains("實得 +1"), "47% 應實得 +1，實際：{}", entry47.display_text);
+
+    // 案例 B：烙印位放 1197 (+3.5%) + 1235 (+7%) => 總 +50.5% (>=50%)，+1 法術技能等級實得 +2
+    let mut b_505 = b_47.clone();
+    b_505.slates[0].talent_ids[3] = Some("pluto_brand_sup_1197".to_string());
+    let e505 = evaluate_slate_board(&b_505);
+    assert!((e505.trial_boost_pct_by_uid[&2] - 50.5).abs() < 1e-4);
+    let entry505 = e505.active_entries.iter().find(|e| e.source_slate_uid == 2).unwrap();
+    assert!(entry505.display_text.contains("實得 +2"), "50.5% 應實得 +2，實際：{}", entry505.display_text);
+}
+
+#[test]
+fn test_pluto_brand_1207_spell_level_crit_scaling_multi_clause_and_cap() {
+    use tli_assistant::slates::{PlacedSlate, SlateKind};
+
+    // 1. 放固定槽位 (slot 0, scale=1.0) + 12 級法術技能等級 => 最多疊加 10 層 => +50 基礎暴擊值 & +100% 暴擊值
+    let mut ctx = BuildContext::blank();
+    ctx.main_skill.name = "裂變火球".to_string();
+    ctx.main_skill.is_spell = true;
+    ctx.main_skill.base_flat_min = 100.0;
+    ctx.main_skill.base_flat_max = 100.0;
+    ctx.custom_mods_text = "+12 法術技能等級".to_string();
+    let base_res = calculate_build_dps(&ctx, false);
+
+    let mut trial = PlacedSlate::new(1, SlateKind::PlutoTrial, 1, 1);
+    trial.talent_ids[0] = Some("pluto_brand_sup_1207".to_string());
+    ctx.slate_board.slates.push(trial);
+    let fixed_res = calculate_build_dps(&ctx, false);
+
+    assert!(
+        ((fixed_res.buckets.base_crit_rating_sum - base_res.buckets.base_crit_rating_sum) - 50.0).abs() < 1e-2,
+        "固定位 pluto_brand_sup_1207 滿 10 層應增加 +50 基礎法術暴擊值，實際 +{:.2}",
+        fixed_res.buckets.base_crit_rating_sum - base_res.buckets.base_crit_rating_sum
+    );
+    assert!(
+        ((fixed_res.buckets.crit_rating_inc_pct - base_res.buckets.crit_rating_inc_pct) - 100.0).abs() < 1e-2,
+        "固定位 pluto_brand_sup_1207 滿 10 層應增加 +100% 法術暴擊值，實際 +{:.2}%",
+        fixed_res.buckets.crit_rating_inc_pct - base_res.buckets.crit_rating_inc_pct
+    );
+
+    // 2. 改放審判烙印位 (slot 2, scale=0.70) => 滿 10 層 × 0.70 => +35 基礎暴擊值 & +70% 暴擊值
+    ctx.slate_board.slates[0].talent_ids[0] = None;
+    ctx.slate_board.slates[0].talent_ids[2] = Some("pluto_brand_sup_1207".to_string());
+    let brand_res = calculate_build_dps(&ctx, false);
+    assert!(
+        ((brand_res.buckets.base_crit_rating_sum - base_res.buckets.base_crit_rating_sum) - 35.0).abs() < 1e-2,
+        "烙印位 pluto_brand_sup_1207 (-30%) 應增加 +35 基礎法術暴擊值，實際 +{:.2}",
+        brand_res.buckets.base_crit_rating_sum - base_res.buckets.base_crit_rating_sum
+    );
+    assert!(
+        ((brand_res.buckets.crit_rating_inc_pct - base_res.buckets.crit_rating_inc_pct) - 70.0).abs() < 1e-2,
+        "烙印位 pluto_brand_sup_1207 (-30%) 應增加 +70% 法術暴擊值，實際 +{:.2}%",
+        brand_res.buckets.crit_rating_inc_pct - base_res.buckets.crit_rating_inc_pct
+    );
+}
+
+#[test]
+fn test_enemy_res_and_compound_penetration_never_pollute_player_res() {
+    // 1. 「12米內敵人元素抗性 +20%」應作用於敵人（等效穿透 -20%），絕不可計入角色自身抗性
+    let enemy_plus = parse_affix_line("12米內敵人元素抗性 +20%", 1.0, 0.85);
+    assert_eq!(enemy_plus.bucket, DamageBucket::Penetration);
+    assert_eq!(enemy_plus.stat_id.as_deref(), Some("pen_elem"));
+    assert_eq!(enemy_plus.values, vec![-20.0]);
+
+    let enemy_minus = parse_affix_line("12米內敵人元素抗性 -20%", 1.0, 0.85);
+    assert_eq!(enemy_minus.bucket, DamageBucket::Penetration);
+    assert_eq!(enemy_minus.stat_id.as_deref(), Some("pen_elem"));
+    assert_eq!(enemy_minus.values, vec![20.0]);
+
+    // 2. 「+26% 元素和腐蝕抗性穿透」應解析為全元素+腐蝕穿透 (pen_all +26%)，絕不可變為角色自身抗性
+    let pen_both = parse_affix_line("+26% 元素和腐蝕抗性穿透", 1.0, 0.85);
+    assert_eq!(pen_both.bucket, DamageBucket::Penetration);
+    assert_eq!(pen_both.stat_id.as_deref(), Some("pen_all"));
+    assert_eq!(pen_both.values, vec![26.0]);
+
+    // 3. 實戰 DPS 與面板抗性驗證（包含舊存檔誤存為 Resistance 的相容導正）
+    let mut ctx = BuildContext::blank();
+    ctx.main_skill.name = "裂變火球".to_string();
+    ctx.main_skill.is_spell = true;
+    ctx.main_skill.base_flat_min = 100.0;
+    ctx.main_skill.base_flat_max = 100.0;
+    ctx.custom_mods_text = "12米內敵人元素抗性 +20%\n+26% 元素和腐蝕抗性穿透".to_string();
+    let res = calculate_build_dps(&ctx, false);
+
+    // 角色自身四抗必須完全不受這兩條詞綴影響（皆為 0%）
+    assert!(
+        res.sheet.fire_res_total.abs() < 1e-4
+            && res.sheet.cold_res_total.abs() < 1e-4
+            && res.sheet.lightning_res_total.abs() < 1e-4
+            && res.sheet.erosion_res_total.abs() < 1e-4,
+        "敵人抗性與抗性穿透絕不可計入角色自身抗性，實際 火/冰/電/蝕 = {:.1}/{:.1}/{:.1}/{:.1}",
+        res.sheet.fire_res_total,
+        res.sheet.cold_res_total,
+        res.sheet.lightning_res_total,
+        res.sheet.erosion_res_total
+    );
+    // 敵人抗性 +20% (-20% 穿透) + 26% 穿透 = 淨 +6% 穿透
+    assert!(
+        (res.buckets.effective_pen_pct - 6.0).abs() < 1e-2,
+        "敵抗 +20%(-20%穿透) 與 +26% 穿透應合計淨穿透 +6%，實際 {:.2}%",
+        res.buckets.effective_pen_pct
+    );
+
+    // 4. 韌性滴露（Lv.20 官方：+15% 物理轉隨機元素 + +4% 元素抗性上限，受靈藥效果縮放）
+    let mut dew_ctx = BuildContext::blank();
+    dew_ctx.main_skill.name = "裂變火球".to_string();
+    dew_ctx.main_skill.is_spell = true;
+    dew_ctx.defense.max_life = 5000.0;
+    dew_ctx.custom_mods_text = "+90% 元素抗性\n+100% 靈藥效果".to_string();
+    let mut dew_skill = SkillLinkSlot::empty(false);
+    dew_skill.name = "韌性滴露".to_string();
+    dew_skill.enabled = true;
+    dew_ctx.active_skills.push(dew_skill);
+    let dew_res = calculate_build_dps(&dew_ctx, false);
+    assert!(
+        dew_res
+            .sheet
+            .incoming_conv_summary
+            .iter()
+            .any(|s| s.contains("物理") && s.contains("30%")),
+        "韌性滴露 (+100% 靈藥效果) 應產生 30% 物理轉隨機元素，實際：{:?}",
+        dew_res.sheet.incoming_conv_summary
+    );
+}
+
+#[test]
+fn test_pactspirit_resistance_and_cjk_space_affixes() {
+    // 1. 驗證 TLIDB 爬取詞綴的中文字間多餘空白自動正規化（元素 抗性 / 元素 傷害 / 傷害穿透 X% 元素 抗性）
+    let p_res1 = parse_affix_line("+2.5% 元素 抗性", 0.96, 0.85);
+    assert_eq!(p_res1.bucket, DamageBucket::Resistance);
+    assert_eq!(p_res1.stat_id.as_deref(), Some("resistance_elem"));
+    assert_eq!(p_res1.values, vec![2.5]);
+
+    let p_res2 = parse_affix_line("+5% 元素 抗性", 0.96, 0.85);
+    assert_eq!(p_res2.bucket, DamageBucket::Resistance);
+    assert_eq!(p_res2.stat_id.as_deref(), Some("resistance_elem"));
+    assert_eq!(p_res2.values, vec![5.0]);
+
+    let p_pen = parse_affix_line("傷害穿透 4% 元素 抗性", 0.96, 0.85);
+    assert_eq!(p_pen.bucket, DamageBucket::Penetration);
+    assert_eq!(p_pen.stat_id.as_deref(), Some("pen_elem"));
+    assert_eq!(p_pen.values, vec![4.0]);
+
+    let p_inc = parse_affix_line("+12% 元素 傷害", 0.96, 0.85);
+    assert_eq!(p_inc.bucket, DamageBucket::IncreasedDamage);
+    assert_eq!(p_inc.values, vec![12.0]);
+
+    // 2. 實戰裝備「永恆維繫者」(Preserver_of_Eternity)：環節點含 2×「+2.5% 元素 抗性」+ 1×「+5% 元素 抗性」= +10% 元素抗性
+    let mut ctx = BuildContext::blank();
+    ctx.pact_board.sectors[0].pact_slug = Some("Preserver_of_Eternity".to_string());
+    ctx.pact_board.sectors[0].level = 6;
+    let res = calculate_build_dps(&ctx, false);
+    assert!(
+        (res.sheet.fire_res_total - 10.0).abs() < 1e-4
+            && (res.sheet.cold_res_total - 10.0).abs() < 1e-4
+            && (res.sheet.lightning_res_total - 10.0).abs() < 1e-4,
+        "永恆維繫者抗性天賦點應提供 +10% 火/冰/電抗性，實際 火/冰/電 = {:.1}/{:.1}/{:.1}",
+        res.sheet.fire_res_total,
+        res.sheet.cold_res_total,
+        res.sheet.lightning_res_total
+    );
+}
+
+#[test]
+fn test_lucky_and_thrice_lucky_exact_expected_value() {
+    let make_ctx = |mods: &str| {
+        let mut ctx = BuildContext::blank();
+        ctx.main_skill.name = "閃電鏈".to_string();
+        ctx.main_skill.is_spell = true;
+        ctx.main_skill.base_flat_min = 10.0;
+        ctx.main_skill.base_flat_max = 110.0; // 普通均傷 E1 = 60.0
+        ctx.custom_mods_text = mods.to_string();
+        ctx
+    };
+
+    let base = calculate_build_dps(&make_ctx(""), false);
+    assert!((base.sheet.lucky_damage_mult - 1.0).abs() < 1e-6);
+
+    // 1. 傷害幸運：E2 = (10 + 2*110) / 3 = 230/3 => mult = 230 / 180
+    let lucky = calculate_build_dps(&make_ctx("傷害幸運"), false);
+    let expected_lucky_mult = (2.0 * (10.0 + 2.0 * 110.0)) / (3.0 * (10.0 + 110.0));
+    assert!(lucky.sheet.lucky_damage && !lucky.sheet.very_lucky_damage);
+    assert!(
+        (lucky.sheet.lucky_damage_mult - expected_lucky_mult).abs() < 1e-5,
+        "傷害幸運精確倍率應為 {:.5}，實際 {:.5}",
+        expected_lucky_mult,
+        lucky.sheet.lucky_damage_mult
+    );
+    assert!((lucky.avg_hit - base.avg_hit * expected_lucky_mult).abs() < 1e-2);
+
+    // 2. [三生有幸] 傷害非常幸運：E3 = (10 + 3*110) / 4 = 85.0 => mult = 85 / 60
+    let very_lucky = calculate_build_dps(&make_ctx("[三生有幸] 傷害非常幸運"), false);
+    let expected_vl_mult = (10.0 + 3.0 * 110.0) / (2.0 * (10.0 + 110.0));
+    assert!(very_lucky.sheet.lucky_damage && very_lucky.sheet.very_lucky_damage);
+    assert!(
+        (very_lucky.sheet.lucky_damage_mult - expected_vl_mult).abs() < 1e-5,
+        "三生有幸精確倍率應為 {:.5}，實際 {:.5}",
+        expected_vl_mult,
+        very_lucky.sheet.lucky_damage_mult
+    );
+    assert!((very_lucky.avg_hit - base.avg_hit * expected_vl_mult).abs() < 1e-2);
+
+    // 3. 官方抵銷規則：非常幸運 + 不幸 → 幸運；幸運 + 不幸 → 普通
+    let vl_cancel = calculate_build_dps(&make_ctx("[三生有幸] 傷害非常幸運\n傷害不幸"), false);
+    assert!(vl_cancel.sheet.lucky_damage && !vl_cancel.sheet.very_lucky_damage);
+    assert!((vl_cancel.sheet.lucky_damage_mult - expected_lucky_mult).abs() < 1e-5);
+
+    let l_cancel = calculate_build_dps(&make_ctx("傷害幸運\n傷害不幸"), false);
+    assert!(!l_cancel.sheet.lucky_damage && !l_cancel.sheet.very_lucky_damage);
+    assert!((l_cancel.sheet.lucky_damage_mult - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn test_noble_and_sublime_star_tier_scaling() {
+    // 1. 純星級額外傷害（5★ = +20%）：1★~5★ 對應 +4% / +8% / +12% / +16% / +20%
+    for star in 1u32..=5 {
+        let expected = (star as f64) * 4.0;
+        let actual = SupportGem::scale_star_more_pct(20.0, star);
+        assert!(
+            (actual - expected).abs() < 1e-6,
+            "{}★ 應為 +{:.1}%，實際 {:.1}%",
+            star,
+            expected,
+            actual
+        );
+    }
+
+    // 2. 靈視飛彈：震盪（華貴）5★ = 1.20 × 1.24 = +48.8%；1★ = 1.04 × 1.24 = +29.0%
+    assert!((SupportGem::scale_star_more_pct(48.8, 5) - 48.8).abs() < 0.05);
+    assert!((SupportGem::scale_star_more_pct(48.8, 1) - 29.0).abs() < 0.05);
+
+    // 3. 靈視飛彈：放射（崇高）5★ = 1.20 × 0.745 = -10.6%；1★ = 1.04 × 0.745 = -22.5%
+    assert!((SupportGem::scale_star_more_pct(-10.6, 5) - (-10.6)).abs() < 0.05);
+    assert!((SupportGem::scale_star_more_pct(-10.6, 1) - (-22.5)).abs() < 0.05);
+
+    // 4. 舊版存檔 level=20 自動視為滿星 5★ 並顯示 5★ 標籤
+    let legacy_noble = SupportGem {
+        name: "靈視飛彈：震盪（華貴）".to_string(),
+        icon_url: String::new(),
+        level: 20,
+        more_pct: 48.8,
+        category: SupportCategory::Noble,
+        desc: String::new(),
+    };
+    assert!(legacy_noble.is_star_tier());
+    assert_eq!(legacy_noble.effective_stars(), 5);
+    assert_eq!(legacy_noble.tier_label(), "5★");
+}
+
+#[test]
+fn test_law_of_greed_cap_and_character_level_life_mana_energy() {
+    use tli_assistant::models::{EquipmentItem, GearKind, GearSlot, ParsedAffix, VerificationStatus};
+    use tli_assistant::ocr::parse_affix_block;
+
+    // 1. 不軌律「每有 1 層法術迸發上限， +60% 投射物速度，最多 +240%」不可被 expand_affix_lines 截斷
+    let parsed = parse_affix_block("每有 1 層法術迸發上限， +60% 投射物速度，最多 +240%", 1.0, 0.85);
+    assert_eq!(parsed.len(), 1, "不軌律上限詞綴不應被切分成兩條：{:?}", parsed);
+    assert!(parsed[0].raw_text.contains("最多 +240%"));
+
+    // 2. 5 層法術迸發上限下，60% × 5 = 300% 必須被裁切在上限 +240%（含舊版存檔已截斷的相容拼接）
+    let mut ctx = BuildContext::blank();
+    ctx.main_skill.name = "靈視飛彈".to_string();
+    ctx.main_skill.is_spell = true;
+    ctx.custom_mods_text = "法術迸發上限 +5".to_string();
+    ctx.equipped.insert(
+        GearSlot::Necklace,
+        EquipmentItem {
+            id: "test_law_of_greed".to_string(),
+            name: "不軌律".to_string(),
+            slot: GearSlot::Necklace,
+            icon_url: String::new(),
+            kind: GearKind::Legendary,
+            is_two_handed: false,
+            base_type: "項鍊".to_string(),
+            corroded: true,
+            req_level: 86,
+            base_stats: String::new(),
+            structured_affixes: vec![],
+            affixes: vec![
+                ParsedAffix {
+                    raw_text: "每有 1 層法術迸發上限， +60% 投射物速度，最多".to_string(),
+                    stat_id: None,
+                    bucket: DamageBucket::Unclassified,
+                    values: vec![],
+                    confidence: 1.0,
+                    verification_status: VerificationStatus::Verified,
+                    notes: None,
+                },
+                ParsedAffix {
+                    raw_text: "+240%".to_string(),
+                    stat_id: None,
+                    bucket: DamageBucket::Unclassified,
+                    values: vec![],
+                    confidence: 1.0,
+                    verification_status: VerificationStatus::Verified,
+                    notes: None,
+                },
+            ],
+        },
+    );
+    let res = calculate_build_dps(&ctx, false);
+    assert!(
+        (res.sheet.proj_speed_inc_pct - 240.0).abs() < 1e-3,
+        "不軌律 5 層應裁切在上限 +240%，實際 {:.1}%",
+        res.sheet.proj_speed_inc_pct
+    );
+
+    // 3. 角色等級預設 Lv.95：基礎生命 = 50 + 13×94 = 1272、基礎魔力 = 40 + 5×94 = 510、能量上限 = 526
+    assert_eq!(ctx.hero.effective_character_level(), 95);
+    assert!((res.sheet.max_life - 1272.0).abs() < 1.0, "Lv.95 基礎生命應為 1272，實際 {}", res.sheet.max_life);
+    assert!((res.sheet.max_mana - 510.0).abs() < 1.0, "Lv.95 基礎魔力應為 510，實際 {}", res.sheet.max_mana);
+    assert_eq!(res.sheet.energy_max, 526);
+
+    // 4. 調整角色等級至 Lv.100：基礎生命 = 1337、基礎魔力 = 535、能量上限 = 531
+    ctx.hero.character_level = 100;
+    let res100 = calculate_build_dps(&ctx, false);
+    assert!((res100.sheet.max_life - 1337.0).abs() < 1.0, "Lv.100 基礎生命應為 1337，實際 {}", res100.sheet.max_life);
+    assert!((res100.sheet.max_mana - 535.0).abs() < 1.0, "Lv.100 基礎魔力應為 535，實際 {}", res100.sheet.max_mana);
+    assert_eq!(res100.sheet.energy_max, 531);
+}
+
+#[test]
+fn test_energy_slot_costs_and_lich_fixed_mana_multiplier() {
+    let make_sup = |name: &str| {
+        Some(SupportGem {
+            name: name.to_string(),
+            icon_url: String::new(),
+            level: 20,
+            more_pct: 0.0,
+            category: SupportCategory::Normal,
+            desc: String::new(),
+        })
+    };
+
+    // 1. 能量消耗：技能本體 0，輔助格 1–5 依序 0 / 10 / 15 / 50 / 100
+    let mut ctx = BuildContext::blank();
+    ctx.hero.character_level = 100;
+    let mut act5 = SkillLinkSlot::empty(false);
+    act5.name = "靈視飛彈".to_string();
+    act5.supports = [
+        make_sup("A"),
+        make_sup("B"),
+        make_sup("C"),
+        make_sup("D"),
+        make_sup("E"),
+    ]; // 0+10+15+50+100 = 175
+    let mut act1 = SkillLinkSlot::empty(false);
+    act1.name = "蠍尾針凝萃".to_string();
+    act1.supports[0] = make_sup("A"); // 0
+    let mut act0 = SkillLinkSlot::empty(false);
+    act0.name = "模組：哥布林祭司".to_string(); // 0
+    ctx.active_skills = vec![act5, act1, act0];
+
+    let mut pas3 = SkillLinkSlot::empty(true);
+    pas3.name = "精密 元素抵抗".to_string(); // base_seal_pct = 50%
+    pas3.enabled = true;
+    pas3.supports = [make_sup("多則能成"), make_sup("律己"), make_sup("節流"), None, None]; // 0+10+15 = 25
+    ctx.passive_skills = vec![pas3];
+
+    let base_res = calculate_build_dps(&ctx, false);
+    assert_eq!(base_res.sheet.energy_max, 531);
+    assert_eq!(base_res.sheet.energy_used, 175 + 0 + 0 + 25);
+
+    // 2. 獨闢蹊徑（輔助技能魔力倍率固定為 95%）：3 顆輔助 => 實際魔力封印 × 0.95^3
+    let base_seal = base_res.sheet.aura_statuses[0].actual_seal_pct;
+    assert!(base_seal > 0.0);
+
+    let mut ctx_95 = ctx.clone();
+    ctx_95.custom_mods_text = "+4 輔助技能等級\n輔助技能魔力倍率固定為 95%".to_string();
+    let res_95 = calculate_build_dps(&ctx_95, false);
+    let expected_95 = base_seal * 0.95_f64.powi(3);
+    assert!(
+        (res_95.sheet.aura_statuses[0].actual_seal_pct - expected_95).abs() < 1e-3,
+        "獨闢蹊徑 95% × 3 輔助應為 {:.3}%，實際 {:.3}%",
+        expected_95,
+        res_95.sheet.aura_statuses[0].actual_seal_pct
+    );
+
+    // 3. 巫妖的悼言（輔助技能魔力倍率固定為 88%）：3 顆輔助 => 實際魔力封印 × 0.88^3
+    let mut ctx_88 = ctx.clone();
+    ctx_88.custom_mods_text = "巫妖的悼言：輔助技能魔力倍率固定為 88%".to_string();
+    let res_88 = calculate_build_dps(&ctx_88, false);
+    let expected_88 = base_seal * 0.88_f64.powi(3);
+    assert!(
+        (res_88.sheet.aura_statuses[0].actual_seal_pct - expected_88).abs() < 1e-3,
+        "巫妖的悼言 88% × 3 輔助應為 {:.3}%，實際 {:.3}%",
+        expected_88,
+        res_88.sheet.aura_statuses[0].actual_seal_pct
+    );
+
+    // 4. 蠍尾針凝萃 Lv.20 (+100% 靈藥效果 => m=2.0)：+72% 投射物速度、+40% 攻擊與施法速度、+30% 移動速度
+    let mut sc_ctx = BuildContext::blank();
+    sc_ctx.main_skill.name = "靈視飛彈".to_string();
+    sc_ctx.main_skill.is_spell = true;
+    sc_ctx.custom_mods_text = "+100% 靈藥效果".to_string();
+    let mut sc = SkillLinkSlot::empty(false);
+    sc.name = "蠍尾針凝萃".to_string();
+    sc.level = 20;
+    sc_ctx.active_skills.push(sc);
+    let sc_res = calculate_build_dps(&sc_ctx, false);
+    assert!(
+        (sc_res.sheet.proj_speed_inc_pct - 72.0).abs() < 1e-2,
+        "蠍尾針凝萃 Lv.20 ×2 應提供 +72% 投射物速度，實際 {:.1}%",
+        sc_res.sheet.proj_speed_inc_pct
+    );
+    assert!(
+        (sc_res.sheet.move_speed_pct - 30.0).abs() < 1e-2,
+        "蠍尾針凝萃 Lv.20 ×2 應提供 +30% 移動速度，實際 {:.1}%",
+        sc_res.sheet.move_speed_pct
+    );
+}
+
+#[test]
+fn test_modular_skills_tags_icons_affixes_and_supports() {
+    use tli_assistant::assets::SKILL_FILTER_TAGS;
+    use tli_assistant::tlidb_skills::{
+        find_modular_affix, resolve_skill_icon_url, FULL_ACTIVE_SKILLS, FULL_SUPPORT_SKILLS,
+        MODULAR_AFFIX_POOL,
+    };
+
+    // 1. 快選標籤清單包含「模組化」
+    assert!(SKILL_FILTER_TAGS.contains(&"模組化"));
+
+    // 2. 全部 18 個模組化技能皆有「模組化」標籤與有效官方圖示網址
+    let modular_skills: Vec<_> = FULL_ACTIVE_SKILLS
+        .iter()
+        .filter(|s| s.name.starts_with("模組："))
+        .collect();
+    assert_eq!(modular_skills.len(), 18, "應收錄全部 18 個模組化技能");
+    for s in &modular_skills {
+        assert!(s.tags.contains("模組化"), "{} 應具備模組化標籤", s.name);
+        let url = resolve_skill_icon_url(s.icon_url);
+        assert!(
+            url.starts_with("https://") && url.ends_with(".webp"),
+            "{} 圖示網址解析異常: {}",
+            s.name,
+            url
+        );
+    }
+
+    // 3. 隨機模組詞綴池共 27 項（17 協定 + 10 程式）且全部可查詢
+    assert_eq!(MODULAR_AFFIX_POOL.len(), 27);
+    assert!(find_modular_affix("投射協定").is_some());
+    assert!(find_modular_affix("靈巧協定").is_some());
+    assert!(find_modular_affix("增傷程式：物理").is_some());
+
+    // 4. 模組化專屬華貴（3）與崇高（4）輔助皆標記 target_skill = "模組化"
+    let mod_supports: Vec<_> = FULL_SUPPORT_SKILLS
+        .iter()
+        .filter(|s| s.target_skill == "模組化")
+        .collect();
+    assert_eq!(mod_supports.len(), 7, "應包含 3 華貴 + 4 崇高共 7 個模組化專屬輔助");
+
+    // 5. 模組化技能協定詞綴（投射協定 +45% 投速、抵抗協定 +10% 元抗、範圍協定 +60% 範圍）與解耦（崇高）計入玩家面板
+    let mut ctx = BuildContext::blank();
+    ctx.main_skill.name = "靈視飛彈".to_string();
+    ctx.main_skill.is_spell = true;
+    ctx.main_skill.base_flat_min = 100.0;
+    ctx.main_skill.base_flat_max = 100.0;
+    let mut mslot = SkillLinkSlot::empty(false);
+    mslot.name = "模組：哥布林祭司".to_string();
+    mslot.modular_affixes = vec![
+        "投射協定".to_string(),
+        "抵抗協定".to_string(),
+        "範圍協定".to_string(),
+    ];
+    mslot.supports[4] = Some(SupportGem {
+        name: "模組化：解耦（崇高）".to_string(),
+        icon_url: String::new(),
+        level: 5,
+        more_pct: -98.8,
+        category: SupportCategory::Sublime,
+        desc: String::new(),
+    });
+    ctx.active_skills.push(mslot);
+
+    let res = calculate_build_dps(&ctx, false);
+    assert!(
+        (res.sheet.proj_speed_inc_pct - 45.0).abs() < 1e-2,
+        "投射協定應提供玩家 +45% 投射物速度，實際 {:.1}%",
+        res.sheet.proj_speed_inc_pct
+    );
+    assert!(
+        (res.sheet.area_inc_pct - 60.0).abs() < 1e-2,
+        "範圍協定應提供玩家 +60% 技能範圍，實際 {:.1}%",
+        res.sheet.area_inc_pct
+    );
+    assert!(
+        res.buckets.more_factor > 1.029,
+        "模組化：解耦（崇高）應提供召喚者額外 +3% 傷害，實際 ×{:.4}",
+        res.buckets.more_factor
     );
 }

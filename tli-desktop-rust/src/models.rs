@@ -630,6 +630,9 @@ pub fn find_herb_def(herb_id: &str) -> Option<&'static HerbDef> {
 pub struct HeroConfig {
     pub hero_name: String,
     pub trait_name: String,
+    /// 角色等級（1–100，預設 95；影響官方基礎生命 50+13×(lv-1)、基礎魔力 40+5×(lv-1) 與等級能量）
+    #[serde(default = "default_character_level")]
+    pub character_level: u32,
     #[serde(default = "default_hero_icon_url")]
     pub icon_url: String,
     pub trait_raw_text: String,
@@ -645,11 +648,34 @@ pub struct HeroConfig {
     pub herb_choices: [Option<HerbSelection>; 3],
 }
 
+fn default_character_level() -> u32 {
+    95
+}
+
 fn default_selected_trait_nodes() -> [Option<usize>; 3] {
     [Some(0), Some(0), Some(0)]
 }
 
 impl HeroConfig {
+    /// 有效角色等級（1–100；相容舊存檔 0 時自動回退 95）
+    pub fn effective_character_level(&self) -> u32 {
+        if self.character_level == 0 {
+            95
+        } else {
+            self.character_level.clamp(1, 100)
+        }
+    }
+
+    /// 官方編年史基礎最大生命：Lv.1 初始 50 點，每升 1 級 +13 點（Lv.95 = 1272，Lv.100 = 1337）
+    pub fn base_max_life(&self) -> f64 {
+        50.0 + 13.0 * (self.effective_character_level() - 1) as f64
+    }
+
+    /// 官方編年史基礎最大魔力：Lv.1 初始 40 點，每升 1 級 +5 點（Lv.95 = 510，Lv.100 = 535）
+    pub fn base_max_mana(&self) -> f64 {
+        40.0 + 5.0 * (self.effective_character_level() - 1) as f64
+    }
+
     /// 檢查單一追憶槽是否已裝備且啟用
     pub fn is_memory_equipped(&self, idx: usize) -> bool {
         self.memories.get(idx).is_some_and(|m| {
@@ -724,6 +750,7 @@ impl HeroConfig {
         Self {
             hero_name: String::new(),
             trait_name: String::new(),
+            character_level: default_character_level(),
             icon_url: String::new(),
             trait_raw_text: String::new(),
             memories: vec![
@@ -779,6 +806,7 @@ impl Default for HeroConfig {
         Self {
             hero_name: "狂人 雷恩".to_string(),
             trait_name: "怒火".to_string(),
+            character_level: default_character_level(),
             icon_url: default_hero_icon_url(),
             trait_raw_text: String::new(),
             memories: vec![
@@ -923,6 +951,44 @@ pub struct SupportGem {
 }
 
 impl SupportGem {
+    /// 崇高／華貴輔助技能為星級制（1–5★，不隨技能等級縮放；每星提供額外 +4% 傷害，滿星 5★ = +20%）
+    pub fn is_star_tier(&self) -> bool {
+        matches!(self.category, SupportCategory::Noble | SupportCategory::Sublime)
+            || self.name.contains("（華貴）")
+            || self.name.contains("（崇高）")
+    }
+
+    /// 取得星級（1–5★）；相容舊版存檔預設 level=20 視為滿星 5★
+    pub fn effective_stars(&self) -> u32 {
+        if self.level == 0 {
+            1
+        } else if self.level > 5 {
+            5
+        } else {
+            self.level
+        }
+    }
+
+    /// 顯示用等級／星級標籤（一般輔助 `Lv.20`，華貴／崇高 `5★`）
+    pub fn tier_label(&self) -> String {
+        if self.is_star_tier() {
+            format!("{}★", self.effective_stars())
+        } else {
+            format!("Lv.{}", self.level)
+        }
+    }
+
+    /// 依崇高／華貴星級（1–5★）換算總 More%：
+    /// 資料庫基準值 `base_5star_more_pct` 已含滿星 5★ (+20%)，
+    /// 實際星級 `s` 提供額外 +(4×s)% 疊乘，故 `mult(s) = (1 + base_5star/100) × (1 + 0.04×s) / 1.20`。
+    pub fn scale_star_more_pct(base_5star_more_pct: f64, stars: u32) -> f64 {
+        let s = stars.clamp(1, 5) as f64;
+        let base_mult = (1.0 + base_5star_more_pct / 100.0).max(0.0);
+        let star_mult = (1.0 + 0.04 * s) / 1.20;
+        let combined_pct = (base_mult * star_mult - 1.0) * 100.0;
+        (combined_pct * 10.0).round() / 10.0
+    }
+
     /// 依輔助技能等級（1–30，以 Lv.20 為編年史基準）換算 More 增傷百分比
     pub fn scale_more_pct_for_level(base_lv20_more_pct: f64, level: u32) -> f64 {
         if base_lv20_more_pct.abs() < 1e-6 {
@@ -961,6 +1027,9 @@ pub struct SkillLinkSlot {
     /// Whether this passive/aura skill is toggled on
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// 模組化技能專屬隨機詞綴（程式／協定，最多選 3 條）
+    #[serde(default)]
+    pub modular_affixes: Vec<String>,
 }
 
 impl SkillLinkSlot {
@@ -973,7 +1042,12 @@ impl SkillLinkSlot {
             supports: [None, None, None, None, None],
             passive_raw_text: String::new(),
             enabled: true,
+            modular_affixes: Vec::new(),
         }
+    }
+
+    pub fn is_modular_skill(&self) -> bool {
+        self.name.trim().starts_with("模組：")
     }
 }
 
@@ -1014,6 +1088,7 @@ pub fn default_active_skills() -> Vec<SkillLinkSlot> {
             ],
             passive_raw_text: String::new(),
             enabled: true,
+            modular_affixes: Vec::new(),
         },
         SkillLinkSlot::empty(false),
         SkillLinkSlot::empty(false),
@@ -1032,6 +1107,7 @@ pub fn default_passive_skills() -> Vec<SkillLinkSlot> {
             supports: [None, None, None, None, None],
             passive_raw_text: "額外 +16.65% 法術傷害".to_string(),
             enabled: true,
+            modular_affixes: Vec::new(),
         },
         SkillLinkSlot {
             is_passive: true,
@@ -1041,6 +1117,7 @@ pub fn default_passive_skills() -> Vec<SkillLinkSlot> {
             supports: [None, None, None, None, None],
             passive_raw_text: String::new(),
             enabled: true,
+            modular_affixes: Vec::new(),
         },
         SkillLinkSlot::empty(true),
         SkillLinkSlot::empty(true),
