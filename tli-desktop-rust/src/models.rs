@@ -1411,6 +1411,8 @@ pub struct BuildContext {
     pub conditions: Vec<ConditionBuff>,
     #[serde(default)]
     pub custom_mods_text: String,
+    #[serde(default)]
+    pub follower: crate::tlidb_followers::FollowerSetup,
 }
 
 impl BuildContext {
@@ -1477,6 +1479,7 @@ impl BuildContext {
             talent_board: crate::talents::TalentBoard::default(),
             conditions: default_conditions(),
             custom_mods_text: String::new(),
+            follower: Default::default(),
         }
     }
 }
@@ -1520,6 +1523,7 @@ impl Default for BuildContext {
             talent_board: crate::talents::TalentBoard::default(),
             conditions: default_conditions(),
             custom_mods_text: String::new(),
+            follower: Default::default(),
         }
     }
 }

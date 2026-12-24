@@ -3798,3 +3798,143 @@ fn test_dual_kismet_wraith_and_audit() {
     println!("PARTIAL: {:?}", partially_parsed);
     println!("UNCLASSIFIED: {:?}", unclassified);
 }
+
+#[test]
+fn test_follower_rarity_slot_rules_and_catalog() {
+    use std::collections::HashSet;
+    use tli_assistant::tlidb_followers::{
+        FollowerArchetype, FollowerRarity, FollowerSetup, FOLLOWER_LETTERS,
+    };
+
+    // 確認稀有度槽位上限：普通 0 / 魔法 1 / 稀有・卓越・至臻 2（不含 1 格固有專屬技能）
+    assert_eq!(FollowerRarity::Normal.max_installable_slots(), 0);
+    assert_eq!(FollowerRarity::Magic.max_installable_slots(), 1);
+    assert_eq!(FollowerRarity::Rare.max_installable_slots(), 2);
+    assert_eq!(FollowerRarity::Exalted.max_installable_slots(), 2);
+    assert_eq!(FollowerRarity::Supreme.max_installable_slots(), 2);
+    assert_eq!(FollowerRarity::Exalted.label(), "卓越");
+
+    // 確認 4 基礎 + 12 至臻（每原型各 3 位）且 ID 唯一
+    let mut ids = HashSet::new();
+    for entry in FOLLOWER_LETTERS {
+        assert!(ids.insert(entry.id), "重複的引薦信 ID: {}", entry.id);
+    }
+    assert_eq!(FOLLOWER_LETTERS.iter().filter(|e| !e.is_supreme).count(), 4);
+    assert_eq!(FOLLOWER_LETTERS.iter().filter(|e| e.is_supreme).count(), 12);
+    for &arch in FollowerArchetype::all() {
+        let count = FOLLOWER_LETTERS
+            .iter()
+            .filter(|e| e.is_supreme && e.archetype == arch)
+            .count();
+        assert_eq!(count, 3, "原型 {:?} 至臻稱號應為 3 位", arch);
+    }
+
+    // 切換至基礎引薦信並降階為普通，槽位應正確鎖定為 0
+    let mut setup = FollowerSetup::default();
+    let base_wolf = FOLLOWER_LETTERS
+        .iter()
+        .find(|e| e.id == "base_lone_wolf")
+        .unwrap();
+    setup.apply_letter(base_wolf);
+    setup.rarity = FollowerRarity::Normal;
+    assert_eq!(setup.unlocked_installable_slots(), 0);
+    setup.rarity = FollowerRarity::Magic;
+    assert_eq!(setup.unlocked_installable_slots(), 1);
+}
+
+#[test]
+fn test_follower_affix_subject_isolation() {
+    use tli_assistant::tlidb_followers::{
+        audit_follower_affixes, classify_follower_affix, AffixScope, FollowerSetup,
+    };
+
+    assert_eq!(
+        classify_follower_affix("施放該技能後，繳械自身 6 秒；被繳械時，追隨者 +50% 施法速度"),
+        AffixScope::FollowerOnly
+    );
+    assert_eq!(
+        classify_follower_affix("該技能 +150% 技能範圍"),
+        AffixScope::FollowerOnly
+    );
+    assert_eq!(
+        classify_follower_affix("你和友軍擁有法術激進"),
+        AffixScope::PlayerOrAlly
+    );
+    assert_eq!(
+        classify_follower_affix("追隨者和玩家 +20% 戰吼技能的效果"),
+        AffixScope::PlayerOrAlly
+    );
+    assert_eq!(
+        classify_follower_affix("每隔 10 秒，對敵人施加狼爪印記，使其額外 +25% 受到的物理傷害"),
+        AffixScope::PlayerOrAlly
+    );
+
+    let mut setup = FollowerSetup::default();
+    setup.enabled = true;
+    setup.custom_affix_text = "追隨者 +100% 技能範圍\n玩家額外 +12% 傷害".to_string();
+    let audit = audit_follower_affixes(&setup);
+    assert!(audit
+        .blocked_follower_only
+        .iter()
+        .any(|l| l.contains("追隨者 +100% 技能範圍")));
+    assert!(audit
+        .allowed_for_player
+        .iter()
+        .any(|l| l.contains("玩家額外 +12% 傷害")));
+}
+
+#[test]
+fn test_build_context_deserializes_legacy_without_follower() {
+    let default_ctx = BuildContext::default();
+    let mut val = serde_json::to_value(&default_ctx).unwrap();
+    val.as_object_mut().unwrap().remove("follower");
+    let loaded: BuildContext = serde_json::from_value(val).expect("舊存檔不含 follower 欄位時應可正常還原");
+    assert!(!loaded.follower.enabled);
+    assert_eq!(loaded.follower.rarity, tli_assistant::tlidb_followers::FollowerRarity::Supreme);
+}
+
+#[test]
+fn test_follower_icons_and_tartarus_skill_catalogs() {
+    use std::collections::HashSet;
+    use tli_assistant::tlidb_followers::{
+        find_skill_icon_by_name, follower_icon_bytes, FollowerArchetype, ORIGIN_TARTARUS_SKILLS,
+        TARTARUS_SKILLS,
+    };
+
+    assert_eq!(TARTARUS_SKILLS.len(), 27, "塔羅斯主動技能應完整收錄 27 種");
+    assert_eq!(
+        ORIGIN_TARTARUS_SKILLS.len(),
+        18,
+        "始源塔羅斯主動技能應完整收錄 18 種"
+    );
+
+    let mut seen_icons = HashSet::new();
+    for &arch in FollowerArchetype::all() {
+        let icon = arch.icon_file();
+        assert!(
+            follower_icon_bytes(icon).is_some_and(|b| !b.is_empty()),
+            "原型 {:?} 頭像圖示 {} 缺失",
+            arch,
+            icon
+        );
+        seen_icons.insert(icon);
+    }
+    for entry in TARTARUS_SKILLS.iter().chain(ORIGIN_TARTARUS_SKILLS.iter()) {
+        assert!(
+            follower_icon_bytes(entry.icon_file).is_some_and(|b| !b.is_empty()),
+            "技能 {} 圖示 {} 缺失",
+            entry.name,
+            entry.icon_file
+        );
+        seen_icons.insert(entry.icon_file);
+    }
+    assert_eq!(seen_icons.len(), 49, "合計應內嵌 4 + 27 + 18 = 49 張官方圖示");
+    assert_eq!(
+        find_skill_icon_by_name("塔羅斯：狂猛戰吼Ⅲ"),
+        Some("UI_Skill_WildCry_mercenary_Icon_128.webp")
+    );
+    assert_eq!(
+        find_skill_icon_by_name("始源塔羅斯：秘法陣Ⅱ"),
+        Some("UI_Skill_SoulStealArea_mercenary_Fuwen_Icon_128.webp")
+    );
+}
