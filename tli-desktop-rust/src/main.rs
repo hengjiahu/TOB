@@ -27,11 +27,7 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        concat!(
-            "火炬之光：無限 BD 軍械庫模擬器 (TLI Assistant v",
-            env!("CARGO_PKG_VERSION"),
-            ")"
-        ),
+        &tli_assistant::season::window_title(),
         options,
         Box::new(move |cc| {
             cc.egui_ctx.set_theme(egui::Theme::Dark);

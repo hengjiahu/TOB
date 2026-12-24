@@ -31,6 +31,7 @@ pub struct PactUiState {
     pub pact_cat_filter: String,   // "全部" or category tag
     pub destiny_search: String,
     pub destiny_type_filter: usize, // 0=全部, 1=中型宿命, 2=天命, 3=雙生天命
+    pub destiny_tag_filter: String, // "全部" or 雙生天命細分標籤
     pub status_msg: Option<(String, bool)>,
 }
 
@@ -46,9 +47,81 @@ impl Default for PactUiState {
             pact_cat_filter: "全部".to_string(),
             destiny_search: String::new(),
             destiny_type_filter: 0,
+            destiny_tag_filter: "全部".to_string(),
             status_msg: None,
         }
     }
+}
+
+const DUAL_KISMET_FILTER_TAGS: &[&str] = &[
+    "全部",
+    "增傷/轉傷",
+    "攻擊/投射",
+    "近戰/連攜",
+    "法術/迸發",
+    "持續/異常",
+    "詛咒/惡兆",
+    "召喚/魔靈",
+    "光環/貫注",
+    "防禦/抗性",
+    "偏斜/機動",
+    "技能/觸發",
+];
+
+/// 依據雙生天命詞條內容產生多維度分類標籤，方便玩家快速篩選與辨識用途。
+fn dual_kismet_tags(d: &crate::tlidb_pacts::DestinyDef) -> Vec<&'static str> {
+    let txt = d.affix_text;
+    let mut tags: Vec<&'static str> = Vec::new();
+    let push_uniq = |tags: &mut Vec<&'static str>, tag: &'static str| {
+        if !tags.contains(&tag) {
+            tags.push(tag);
+        }
+    };
+
+    if txt.contains("附加") && txt.contains("傷害的")
+        || txt.contains("額外+") && txt.contains("傷害")
+        || txt.contains("額外傷害提高")
+        || txt.contains("真實傷害")
+        || txt.contains("耀陽")
+        || txt.contains("全部技能等級")
+        || txt.contains("暴擊")
+    {
+        push_uniq(&mut tags, "增傷/轉傷");
+    }
+    if txt.contains("投射物") || txt.contains("幻影") || txt.contains("影襲") {
+        push_uniq(&mut tags, "攻擊/投射");
+    }
+    if txt.contains("近戰") || txt.contains("連攜") || txt.contains("連携") || txt.contains("破擊") || txt.contains("雙持") {
+        push_uniq(&mut tags, "近戰/連攜");
+    }
+    if txt.contains("法術") || txt.contains("迸發") || txt.contains("糾纏") {
+        push_uniq(&mut tags, "法術/迸發");
+    }
+    if txt.contains("持續傷害") || txt.contains("異常") || txt.contains("點燃") || txt.contains("麻痺") || txt.contains("凋零") || txt.contains("創傷") || txt.contains("冰結") || txt.contains("收割") {
+        push_uniq(&mut tags, "持續/異常");
+    }
+    if txt.contains("詛咒") || txt.contains("惡兆") || txt.contains("控制類") || txt.contains("邪惡侵蝕") {
+        push_uniq(&mut tags, "詛咒/惡兆");
+    }
+    if txt.contains("魔靈") || txt.contains("智械") {
+        push_uniq(&mut tags, "召喚/魔靈");
+    }
+    if txt.contains("光環") || txt.contains("貫注") || txt.contains("封印補償") {
+        push_uniq(&mut tags, "光環/貫注");
+    }
+    if txt.contains("抗性") || txt.contains("防禦值") || txt.contains("護甲") || txt.contains("護盾") || txt.contains("格擋") || txt.contains("閃避") || txt.contains("生命") || txt.contains("受到的傷害") || txt.contains("免疫") || txt.contains("堅固") || txt.contains("強硬") || txt.contains("受傷緩冲") || txt.contains("受傷緩衝") || txt.contains("防護技能") || txt.contains("痛覺延遲") || txt.contains("寒冰盾") || txt.contains("虛無靈球") {
+        push_uniq(&mut tags, "防禦/抗性");
+    }
+    if txt.contains("偏斜") || txt.contains("移動速度") || txt.contains("位移技能") || txt.contains("每移動") || txt.contains("靜止時") {
+        push_uniq(&mut tags, "偏斜/機動");
+    }
+    if txt.contains("觸發") || txt.contains("戰吼") || txt.contains("靈藥") || txt.contains("解夢") || txt.contains("技能等級") || txt.contains("防護技能") {
+        push_uniq(&mut tags, "技能/觸發");
+    }
+    if tags.is_empty() {
+        tags.push("通用");
+    }
+    tags
 }
 
 impl PactUiState {
@@ -1774,7 +1847,7 @@ fn render_editor_tab(
     changed
 }
 
-/// 下拉式命運選擇器（搜尋框與分類篩選直接內嵌在下拉選單內！）
+/// 下拉式命運選擇器（使用 CloseOnClickOutside 避免點擊搜尋框或分類標籤時收起，並以雙行卡片排版顯示完整詞條）
 fn render_destiny_dropdown(
     ui: &mut egui::Ui,
     id_salt: impl std::hash::Hash,
@@ -1784,88 +1857,363 @@ fn render_destiny_dropdown(
     combo_w: f32,
 ) -> Option<Option<String>> {
     let mut picked: Option<Option<String>> = None;
+    let btn_w = combo_w.max(200.0);
+    let popup_w = combo_w.clamp(380.0, 480.0);
+    let popup_id = ui.make_persistent_id(("destiny_dropdown_popup", id_salt));
+
     let cur_label = current_id
         .and_then(find_destiny)
-        .map(|d| format!("[{}] {}", d.destiny_type.label_zh(), d.name))
+        .map(|d| {
+            let clean_name = d
+                .name
+                .strip_prefix("雙生天命：")
+                .or_else(|| d.name.strip_prefix("天命："))
+                .unwrap_or(d.name);
+            format!("[{}] {}", d.destiny_type.label_zh(), clean_name)
+        })
         .unwrap_or_else(|| {
             if is_medium_slot {
-                "（選擇中型宿命／天命／雙生天命...）".into()
+                "選擇中型宿命 / 天命 / 雙生天命...".into()
             } else {
-                "（選擇小型宿命...）".into()
+                "選擇小型宿命...".into()
             }
         });
 
-    ui.weak(if is_medium_slot {
-        "覆蓋中型命運（中型宿命 / 天命 / 雙生天命）:"
-    } else {
-        "覆蓋小型命運（小型宿命）:"
-    });
+    ui.colored_label(
+        TEXT_MUTED,
+        egui::RichText::new(if is_medium_slot {
+            "覆蓋中型命運（中型宿命 / 天命 / 雙生天命）："
+        } else {
+            "覆蓋小型命運（小型宿命）："
+        })
+        .size(scaled_size(ui, 11.2)),
+    );
 
-    egui::ComboBox::from_id_salt(id_salt)
-        .width(combo_w.max(180.0))
-        .selected_text(cur_label)
-        .show_ui(ui, |ui| {
+    let is_open = ui.memory(|mem| mem.is_popup_open(popup_id));
+    let arrow = if is_open { "▲" } else { "▼" };
+    let btn_resp = ui.add(
+        egui::Button::new(
+            egui::RichText::new(format!("{}  {}", cur_label, arrow))
+                .color(if current_id.is_some() { EMBER_GOLD } else { TEXT_LIGHT })
+                .size(scaled_size(ui, 11.8)),
+        )
+        .fill(BG_INNER_CARD)
+        .stroke(egui::Stroke::new(
+            1.0_f32,
+            if is_open { EMBER_ORANGE } else { STEEL_BORDER },
+        ))
+        .rounding(egui::Rounding::same(5.0))
+        .min_size(egui::vec2(btn_w, 28.0))
+        .truncate(),
+    );
+    if btn_resp.clicked() {
+        ui.memory_mut(|mem| mem.toggle_popup(popup_id));
+    }
+
+    let mut close_now = false;
+    egui::popup_below_widget(
+        ui,
+        popup_id,
+        &btn_resp,
+        egui::PopupCloseBehavior::CloseOnClickOutside,
+        |ui| {
+            ui.set_min_width(popup_w);
+            ui.set_max_width(popup_w + 40.0);
+
+            // 頂部固定搜尋列（點擊輸入框不會關閉選單）
             ui.horizontal(|ui| {
-                ui.add(
+                let clear_reserve = if state.destiny_search.is_empty() { 8.0 } else { 52.0 };
+                let te_resp = ui.add(
                     egui::TextEdit::singleline(&mut state.destiny_search)
-                        .hint_text("🔍 搜尋命運名稱或詞條...")
-                        .desired_width(180.0),
+                        .id_source(popup_id.with("search_input"))
+                        .hint_text("🔍 搜尋命運名稱或詞條關鍵字...")
+                        .desired_width((popup_w - clear_reserve).max(200.0)),
                 );
-                if !state.destiny_search.is_empty() && ui.small_button("✖").clicked() {
+                if btn_resp.clicked() {
+                    te_resp.request_focus();
+                }
+                if !state.destiny_search.is_empty()
+                    && ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new("清除")
+                                    .color(TEXT_LIGHT)
+                                    .size(scaled_size(ui, 10.8)),
+                            )
+                            .fill(STEEL_DARK)
+                            .stroke(egui::Stroke::new(1.0_f32, STEEL_BORDER)),
+                        )
+                        .clicked()
+                {
                     state.destiny_search.clear();
                 }
             });
+
+            // 先篩選清單以顯示筆數
+            let q = state.destiny_search.trim().to_lowercase();
+            let active_tag = state.destiny_tag_filter.as_str();
+            let use_dual_tags = is_medium_slot && state.destiny_type_filter == 3;
+            let filtered: Vec<_> = DESTINY_DEFS
+                .iter()
+                .filter(|d| {
+                    let type_ok = if is_medium_slot {
+                        match state.destiny_type_filter {
+                            1 => d.destiny_type == DestinyType::MediumFate,
+                            2 => d.destiny_type == DestinyType::Kismet,
+                            3 => d.destiny_type == DestinyType::DualKismet,
+                            _ => matches!(
+                                d.destiny_type,
+                                DestinyType::MediumFate
+                                    | DestinyType::Kismet
+                                    | DestinyType::DualKismet
+                            ),
+                        }
+                    } else {
+                        d.destiny_type == DestinyType::MicroFate
+                    };
+                    if !type_ok {
+                        return false;
+                    }
+                    let tags = if d.destiny_type == DestinyType::DualKismet {
+                        dual_kismet_tags(d)
+                    } else {
+                        Vec::new()
+                    };
+                    if use_dual_tags && active_tag != "全部" && !tags.contains(&active_tag) {
+                        return false;
+                    }
+                    if !q.is_empty()
+                        && !d.name.to_lowercase().contains(&q)
+                        && !d.affix_text.to_lowercase().contains(&q)
+                        && !d.category.to_lowercase().contains(&q)
+                        && !tags.iter().any(|t| t.to_lowercase().contains(&q))
+                    {
+                        return false;
+                    }
+                    true
+                })
+                .collect();
+
             if is_medium_slot {
+                ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(5.0, 4.0);
                     for (idx, lbl) in ["全部", "中型宿命", "天命", "雙生天命"].iter().enumerate() {
-                        if ui.selectable_label(state.destiny_type_filter == idx, *lbl).clicked() {
+                        let active = state.destiny_type_filter == idx;
+                        let chip = egui::Button::new(
+                            egui::RichText::new(*lbl)
+                                .color(if active { egui::Color32::WHITE } else { TEXT_LIGHT })
+                                .strong()
+                                .size(scaled_size(ui, 11.0)),
+                        )
+                        .fill(if active { EMBER_ORANGE } else { STEEL_DARK })
+                        .stroke(egui::Stroke::new(
+                            1.0_f32,
+                            if active { EMBER_GOLD } else { STEEL_BORDER },
+                        ))
+                        .rounding(egui::Rounding::same(4.0));
+                        if ui.add(chip).clicked() {
                             state.destiny_type_filter = idx;
+                            if idx != 3 {
+                                state.destiny_tag_filter = "全部".to_string();
+                            }
                         }
                     }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.colored_label(
+                            TEXT_MUTED,
+                            egui::RichText::new(format!("共 {} 筆", filtered.len()))
+                                .size(scaled_size(ui, 10.6)),
+                        );
+                    });
                 });
+
+                // 雙生天命細分標籤篩選列（固定配色，不隨系統深淺模式偏移）
+                if use_dual_tags {
+                    ui.add_space(3.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(4.0, 3.0);
+                        for tag in DUAL_KISMET_FILTER_TAGS {
+                            let active = state.destiny_tag_filter == *tag;
+                            let chip = egui::Button::new(
+                                egui::RichText::new(*tag)
+                                    .color(if active { egui::Color32::WHITE } else { TEXT_MUTED })
+                                    .size(scaled_size(ui, 10.2)),
+                            )
+                            .fill(if active {
+                                egui::Color32::from_rgb(56, 110, 148)
+                            } else {
+                                BG_INNER_CARD
+                            })
+                            .stroke(egui::Stroke::new(
+                                1.0_f32,
+                                if active { ARCANE_CYAN } else { STEEL_BORDER },
+                            ))
+                            .rounding(egui::Rounding::same(4.0));
+                            if ui.add(chip).clicked() {
+                                state.destiny_tag_filter = (*tag).to_string();
+                            }
+                        }
+                    });
+                }
             }
+
+            ui.add_space(3.0);
             ui.separator();
 
-            if ui
-                .selectable_label(current_id.is_none(), "↩ （無覆蓋／恢復默認）")
-                .clicked()
-            {
+            // 恢復默認按鈕
+            let reset_active = current_id.is_none();
+            let reset_resp = egui::Frame::none()
+                .fill(if reset_active {
+                    egui::Color32::from_rgb(138, 62, 24)
+                } else {
+                    STEEL_DARK
+                })
+                .stroke(egui::Stroke::new(
+                    1.0_f32,
+                    if reset_active { EMBER_ORANGE } else { STEEL_BORDER },
+                ))
+                .rounding(egui::Rounding::same(4.0))
+                .inner_margin(egui::Margin::symmetric(8.0, 5.0))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.colored_label(
+                        if reset_active { egui::Color32::WHITE } else { TEXT_LIGHT },
+                        egui::RichText::new("↩  無覆蓋／恢復默認")
+                            .strong()
+                            .size(scaled_size(ui, 11.2)),
+                    );
+                })
+                .response
+                .interact(egui::Sense::click());
+            if reset_resp.clicked() {
                 picked = Some(None);
+                close_now = true;
             }
 
-            let q = state.destiny_search.trim().to_lowercase();
-            for d in DESTINY_DEFS {
-                let type_ok = if is_medium_slot {
-                    match state.destiny_type_filter {
-                        1 => d.destiny_type == DestinyType::MediumFate,
-                        2 => d.destiny_type == DestinyType::Kismet,
-                        3 => d.destiny_type == DestinyType::DualKismet,
-                        _ => matches!(
-                            d.destiny_type,
-                            DestinyType::MediumFate | DestinyType::Kismet | DestinyType::DualKismet
-                        ),
+            ui.add_space(4.0);
+
+            egui::ScrollArea::vertical()
+                .id_salt(popup_id.with("scroll"))
+                .max_height(320.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    if filtered.is_empty() {
+                        ui.add_space(12.0);
+                        ui.centered_and_justified(|ui| {
+                            ui.colored_label(
+                                TEXT_MUTED,
+                                egui::RichText::new("找不到符合條件的命運，請調整關鍵字或分類")
+                                    .size(scaled_size(ui, 11.2)),
+                            );
+                        });
+                        ui.add_space(12.0);
+                        return;
                     }
-                } else {
-                    d.destiny_type == DestinyType::MicroFate
-                };
-                if !type_ok {
-                    continue;
-                }
-                if !q.is_empty()
-                    && !d.name.to_lowercase().contains(&q)
-                    && !d.affix_text.to_lowercase().contains(&q)
-                    && !d.category.to_lowercase().contains(&q)
-                {
-                    continue;
-                }
-                let one_line = d.affix_text.replace('\n', " / ");
-                let short_eff: String = one_line.chars().take(36).collect();
-                let lbl = format!("[{}] {} — {}", d.destiny_type.label_zh(), d.name, short_eff);
-                if ui.selectable_label(current_id == Some(d.id), lbl).clicked() {
-                    picked = Some(Some(d.id.to_string()));
-                }
-            }
-        });
+
+                    for d in &filtered {
+                        let is_sel = current_id == Some(d.id);
+                        let badge_col = match d.destiny_type {
+                            DestinyType::MicroFate => ARCANE_CYAN,
+                            DestinyType::MediumFate => RARITY_RARE,
+                            DestinyType::Kismet => EMBER_GOLD,
+                            DestinyType::DualKismet => RARITY_LEGENDARY,
+                            DestinyType::UndeterminedFate => RARITY_PRECIOUS,
+                        };
+                        let clean_name = d
+                            .name
+                            .strip_prefix("雙生天命：")
+                            .or_else(|| d.name.strip_prefix("天命："))
+                            .unwrap_or(d.name);
+                        let clean_affix = d.affix_text.replace('\n', " / ");
+
+                        let row_resp = egui::Frame::none()
+                            .fill(if is_sel {
+                                egui::Color32::from_rgb(38, 52, 72)
+                            } else {
+                                BG_INNER_CARD
+                            })
+                            .stroke(egui::Stroke::new(
+                                1.0_f32,
+                                if is_sel { EMBER_GOLD } else { STEEL_DARK },
+                            ))
+                            .rounding(egui::Rounding::same(5.0))
+                            .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    ui.colored_label(
+                                        badge_col,
+                                        egui::RichText::new(format!("[{}]", d.destiny_type.label_zh()))
+                                            .strong()
+                                            .size(scaled_size(ui, 10.6)),
+                                    );
+                                    ui.colored_label(
+                                        if is_sel { EMBER_GOLD } else { TEXT_LIGHT },
+                                        egui::RichText::new(clean_name)
+                                            .strong()
+                                            .size(scaled_size(ui, 11.6)),
+                                    );
+                                    if d.destiny_type == DestinyType::DualKismet {
+                                        for tag in dual_kismet_tags(d).into_iter().take(3) {
+                                            egui::Frame::none()
+                                                .fill(egui::Color32::from_rgb(34, 46, 62))
+                                                .stroke(egui::Stroke::new(1.0_f32, STEEL_BORDER))
+                                                .rounding(egui::Rounding::same(3.0))
+                                                .inner_margin(egui::Margin::symmetric(4.0, 1.0))
+                                                .show(ui, |ui| {
+                                                    ui.colored_label(
+                                                        ARCANE_CYAN,
+                                                        egui::RichText::new(tag)
+                                                            .size(scaled_size(ui, 9.4)),
+                                                    );
+                                                });
+                                        }
+                                    }
+                                    if is_sel {
+                                        ui.colored_label(
+                                            GREEN_UP,
+                                            egui::RichText::new("✓ 已套用")
+                                                .strong()
+                                                .size(scaled_size(ui, 10.4)),
+                                        );
+                                    }
+                                });
+                                ui.add_space(2.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(clean_affix)
+                                            .color(TEXT_MUTED)
+                                            .size(scaled_size(ui, 10.8)),
+                                    )
+                                    .wrap(),
+                                );
+                            })
+                            .response
+                            .interact(egui::Sense::click());
+
+                        if row_resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            ui.painter().rect_stroke(
+                                row_resp.rect,
+                                egui::Rounding::same(5.0),
+                                egui::Stroke::new(1.2_f32, EMBER_ORANGE),
+                            );
+                        }
+                        if row_resp.clicked() {
+                            picked = Some(Some(d.id.to_string()));
+                            close_now = true;
+                        }
+                        ui.add_space(3.0);
+                    }
+                });
+        },
+    );
+
+    if close_now {
+        ui.memory_mut(|mem| mem.close_popup());
+    }
 
     picked
 }

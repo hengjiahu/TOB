@@ -298,6 +298,10 @@ impl PlannedAllocStep {
     pub fn delta(&self) -> u8 {
         self.to_points.saturating_sub(self.from_points)
     }
+
+    pub fn removed(&self) -> u8 {
+        self.from_points.saturating_sub(self.to_points)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -814,6 +818,154 @@ impl TalentBoard {
         true
     }
 
+    /// 計算右鍵退點計畫：若退點會使前置節點低於滿點，將自動連動退回所有相依的後續連線節點，並檢查剩餘欄位門檻
+    pub fn plan_deallocate_with_dependents(
+        &self,
+        slot_idx: usize,
+        x: u8,
+        y: u8,
+        is_reflected: bool,
+    ) -> Result<Vec<PlannedAllocStep>, &'static str> {
+        let nodes = self.resolved_nodes_for_slot(slot_idx);
+        self.plan_deallocate_with_dependents_in(slot_idx, &nodes, x, y, is_reflected)
+    }
+
+    pub fn plan_deallocate_with_dependents_in(
+        &self,
+        slot_idx: usize,
+        nodes: &[ResolvedTalentNode],
+        x: u8,
+        y: u8,
+        is_reflected: bool,
+    ) -> Result<Vec<PlannedAllocStep>, &'static str> {
+        let cur = self.node_points(slot_idx, x, y, is_reflected);
+        if cur == 0 {
+            return Err("此節點尚未投入點數");
+        }
+        if is_reflected {
+            return Ok(vec![PlannedAllocStep {
+                x,
+                y,
+                is_reflected: true,
+                from_points: cur,
+                to_points: cur - 1,
+            }]);
+        }
+
+        let cur_max = nodes
+            .iter()
+            .find(|n| !n.is_reflected && n.x == x && n.y == y)
+            .map(|n| n.effective_max_points)
+            .unwrap_or(1);
+
+        let mut plan: Vec<PlannedAllocStep> = Vec::new();
+        let mut removed_map: BTreeMap<(u8, u8), u8> = BTreeMap::new();
+        removed_map.insert((x, y), cur - 1);
+
+        // 若退 1 點後低於滿點，沿著連線向下收集所有已投入點數的相依子孫節點並歸零
+        if cur.saturating_sub(1) < cur_max {
+            let mut queue: std::collections::VecDeque<(u8, u8)> = std::collections::VecDeque::new();
+            let mut visited: BTreeSet<(u8, u8)> = BTreeSet::new();
+            queue.push_back((x, y));
+            visited.insert((x, y));
+
+            let mut dependents: Vec<(u8, u8, u8)> = Vec::new();
+            while let Some(parent_pos) = queue.pop_front() {
+                for other in nodes {
+                    if !other.is_reflected && other.prereq == Some(parent_pos) {
+                        let pos = (other.x, other.y);
+                        if visited.insert(pos) {
+                            let pts = self.node_points(slot_idx, other.x, other.y, false);
+                            if pts > 0 {
+                                dependents.push((other.x, other.y, pts));
+                                removed_map.insert(pos, 0);
+                                queue.push_back(pos);
+                            }
+                        }
+                    }
+                }
+            }
+            // 由最末端往回排入計畫
+            for (dx, dy, dpts) in dependents.into_iter().rev() {
+                plan.push(PlannedAllocStep {
+                    x: dx,
+                    y: dy,
+                    is_reflected: false,
+                    from_points: dpts,
+                    to_points: 0,
+                });
+            }
+        }
+
+        plan.push(PlannedAllocStep {
+            x,
+            y,
+            is_reflected: false,
+            from_points: cur,
+            to_points: cur - 1,
+        });
+
+        // 驗證退點後所有剩餘仍有點數的真實節點是否仍滿足欄位門檻（col * 3）
+        for other in nodes {
+            if !other.is_reflected && other.x > 0 {
+                let sim_pts = removed_map
+                    .get(&(other.x, other.y))
+                    .copied()
+                    .unwrap_or_else(|| self.node_points(slot_idx, other.x, other.y, false));
+                if sim_pts > 0 {
+                    let mut pts_before_col: u32 = 0;
+                    for (k, &v) in &self.slots[slot_idx].allocated {
+                        if let Some((kx, ky)) = parse_coord_key(k) {
+                            let adj = removed_map.get(&(kx, ky)).copied().unwrap_or(v);
+                            if kx < other.x {
+                                pts_before_col += adj as u32;
+                            }
+                        }
+                    }
+                    if pts_before_col < (other.x as u32) * 3 {
+                        return Err("退點後將低於後續欄位前置點數門檻");
+                    }
+                }
+            }
+        }
+
+        Ok(plan)
+    }
+
+    /// 執行含相依連線自動連動退回的退點
+    pub fn deallocate_node_with_dependents(
+        &mut self,
+        slot_idx: usize,
+        x: u8,
+        y: u8,
+        is_reflected: bool,
+    ) -> Result<Vec<PlannedAllocStep>, &'static str> {
+        let nodes = self.resolved_nodes_for_slot(slot_idx);
+        let plan = self.plan_deallocate_with_dependents_in(slot_idx, &nodes, x, y, is_reflected)?;
+        for step in &plan {
+            let key = coord_key(step.x, step.y);
+            let map = if step.is_reflected {
+                &mut self.slots[slot_idx].allocated_reflected
+            } else {
+                &mut self.slots[slot_idx].allocated
+            };
+            if step.to_points == 0 {
+                map.remove(&key);
+            } else {
+                map.insert(key, step.to_points);
+            }
+        }
+        // 若總點數跌破 12 / 24，清除已不符條件的核心天賦
+        let spent_after = self.slots[slot_idx].points_spent();
+        if spent_after < 12 {
+            self.slots[slot_idx].core_12_id = None;
+        }
+        if spent_after < 24 {
+            self.slots[slot_idx].core_24_id = None;
+        }
+        Ok(plan)
+    }
+
     pub fn select_tree(&mut self, slot_idx: usize, slug: &str) {
         if slot_idx >= 4 {
             return;
@@ -1316,8 +1468,25 @@ mod tests {
         // 4. 後續節點有點數時，不可對前置節點退點（否則前置會低於滿點）
         assert!(!board.deallocate_node(0, parent.x, parent.y, false));
 
-        // 5. 先把後續節點退回 0，前置節點才能退點
-        assert!(board.deallocate_node(0, child.x, child.y, false));
-        assert!(board.deallocate_node(0, parent.x, parent.y, false));
+        // 5. 透過連動退點直接對前置節點退點：自動退回後續節點至 0 並替前置節點 -1
+        let dealloc_plan = board
+            .plan_deallocate_with_dependents(0, parent.x, parent.y, false)
+            .expect("cascade deallocate plan should succeed");
+        assert!(dealloc_plan.len() >= 2);
+        assert!(dealloc_plan
+            .iter()
+            .any(|s| (s.x, s.y) == (child.x, child.y) && s.to_points == 0));
+        assert!(dealloc_plan.iter().any(|s| {
+            (s.x, s.y) == (parent.x, parent.y) && s.to_points == parent.effective_max_points - 1
+        }));
+        let dealloc_applied = board
+            .deallocate_node_with_dependents(0, parent.x, parent.y, false)
+            .expect("cascade deallocate should succeed");
+        assert_eq!(dealloc_applied, dealloc_plan);
+        assert_eq!(board.node_points(0, child.x, child.y, false), 0);
+        assert_eq!(
+            board.node_points(0, parent.x, parent.y, false),
+            parent.effective_max_points - 1
+        );
     }
 }

@@ -3658,3 +3658,142 @@ fn test_granted_supports_tower_sequence_and_skill_level_rules() {
         res_more_lv.estimated_dps
     );
 }
+
+#[test]
+fn test_effective_weapon_panel_cross_slot_bonuses() {
+    use tli_assistant::calculator::compute_effective_weapon_panel;
+
+    let pistol_base = "178 - 178 物理傷害\n500 暴擊值\n1.5 攻擊速度";
+    let main_w = make_structured_gear(
+        GearSlot::WeaponMain,
+        "止戰之徒的短槍",
+        pistol_base,
+        &[
+            ("+130% 該裝備物理傷害", GearAffixSection::Prefix),
+            ("該裝備附加 49 - 59 點物理傷害", GearAffixSection::Prefix),
+            ("+64% 該裝備攻擊暴擊值", GearAffixSection::Suffix),
+            ("額外 +10% 主手武器傷害", GearAffixSection::TowerSequence),
+        ],
+    );
+    let off_w = make_structured_gear(
+        GearSlot::WeaponOff,
+        "止戰之徒的短槍(副)",
+        pistol_base,
+        &[
+            ("+100% 該裝備物理傷害", GearAffixSection::Prefix),
+            ("該裝備附加 49 - 59 點物理傷害", GearAffixSection::Prefix),
+        ],
+    );
+
+    let mut ctx = BuildContext::blank();
+    ctx.equipped.insert(GearSlot::WeaponMain, main_w.clone());
+    ctx.equipped.insert(GearSlot::WeaponOff, off_w.clone());
+    ctx.equipped.insert(
+        GearSlot::Gloves,
+        make_structured_gear(
+            GearSlot::Gloves,
+            "群魔之手",
+            "",
+            &[
+                ("額外 +50% 副手武器基礎傷害", GearAffixSection::Base),
+                ("合謀", GearAffixSection::Base),
+                ("+32% 主手武器暴擊值", GearAffixSection::Base),
+                ("武器攻擊速度固定為 1.35", GearAffixSection::Base),
+            ],
+        ),
+    );
+    ctx.custom_mods_text =
+        "【刀鋒行者·合力】雙持時，副手武器不參與攻擊；附加 60% 副手武器傷害至主手武器最終傷害"
+            .to_string();
+
+    // 1. 主手面板應顯示：本地 533.6 + 合謀 696.0 -> ×1.10 = 1352.56 + 合力 417.6 = 1770.16
+    let main_panel = compute_effective_weapon_panel(&ctx, GearSlot::WeaponMain, &main_w);
+    let main_local_avg = (main_panel.local_dmg[0].0 + main_panel.local_dmg[0].1) * 0.5;
+    let main_final_avg = (main_panel.final_dmg[0].0 + main_panel.final_dmg[0].1) * 0.5;
+    assert!((main_local_avg - 533.6).abs() < 0.5, "主手本地均傷應為 533.6，實際 {:.2}", main_local_avg);
+    assert!((main_final_avg - 1770.16).abs() < 0.6, "主手最終均傷應為 1770.16，實際 {:.2}", main_final_avg);
+    // 主手暴擊值 = 500 * 1.64 * 1.32 = 1082.4
+    assert!((main_panel.final_crit_rating - 1082.4).abs() < 0.5, "主手最終暴擊值應為 1082.4，實際 {:.2}", main_panel.final_crit_rating);
+    assert_eq!(main_panel.final_attack_speed, Some(1.35));
+    assert!(main_panel.active_modifiers.iter().any(|m| m.contains("合謀")));
+    assert!(main_panel.active_modifiers.iter().any(|m| m.contains("合力")));
+
+    // 2. 副手面板應顯示：本地 464.0 × 1.50（群魔之手副手基礎傷害 +50%）= 696.0
+    let off_panel = compute_effective_weapon_panel(&ctx, GearSlot::WeaponOff, &off_w);
+    let off_final_avg = (off_panel.final_dmg[0].0 + off_panel.final_dmg[0].1) * 0.5;
+    assert!((off_final_avg - 696.0).abs() < 0.5, "副手最終均傷應為 696.0，實際 {:.2}", off_final_avg);
+}
+
+#[test]
+fn test_dual_kismet_wraith_and_audit() {
+    use tli_assistant::pacts::evaluate_pact_board;
+    use tli_assistant::tlidb_pacts::{DestinyType, DESTINY_DEFS};
+
+    // 1. 驗證「附加25%非腐蝕傷害的腐蝕傷害」正確解析為 gain_non_erosion_to_erosion
+    let parsed = parse_affix_line("附加25%非腐蝕傷害的腐蝕傷害", 0.96, 0.85);
+    assert_eq!(parsed.bucket, DamageBucket::GainAsExtra);
+    assert_eq!(parsed.stat_id.as_deref(), Some("gain_non_erosion_to_erosion"));
+    assert_eq!(parsed.values, vec![25.0]);
+
+    // 2. 實戰裝備一對「雙生天命：伥鬼」到天命盤，對比純火焰法術 DPS 應增加 25%（在同抗性無穿透基準下）
+    let mut base_ctx = BuildContext::blank();
+    base_ctx.main_skill.name = "裂變火球".to_string();
+    base_ctx.main_skill.is_spell = true;
+    base_ctx.main_skill.base_flat_min = 100.0;
+    base_ctx.main_skill.base_flat_max = 100.0;
+    base_ctx.custom_mods_text = "附加 100 - 100 點火焰傷害".to_string();
+    let base_res = calculate_build_dps(&base_ctx, false);
+
+    let mut wraith_ctx = base_ctx.clone();
+    wraith_ctx.pact_board.sectors[0].ring_overrides[2] = Some("dual_kismet_wraith".to_string());
+    wraith_ctx.pact_board.sectors[1].ring_overrides[2] = Some("dual_kismet_wraith".to_string());
+    let eval = evaluate_pact_board(&wraith_ctx.pact_board);
+    assert!(
+        eval.effects.iter().any(|e| e.active && e.title.contains("倀鬼")),
+        "成對安裝雙生天命：倀鬼應標記為 active"
+    );
+    let wraith_res = calculate_build_dps(&wraith_ctx, false);
+    assert!(
+        wraith_res.estimated_dps > base_res.estimated_dps * 1.24,
+        "雙生天命：伥鬼應額外附加 25% 非腐蝕傷害為腐蝕傷害，實際 DPS {:.2} vs 基準 {:.2}",
+        wraith_res.estimated_dps,
+        base_res.estimated_dps
+    );
+
+    // 3. 盤點全部 54 個雙生天命的解析狀況（供報告與後續補齊）
+    let mut fully_parsed = Vec::new();
+    let mut partially_parsed = Vec::new();
+    let mut unclassified = Vec::new();
+    for d in DESTINY_DEFS.iter().filter(|d| d.destiny_type == DestinyType::DualKismet) {
+        let clean = d
+            .affix_text
+            .replace("如果契約板上存在兩個該天命，啟動以下效果：\n", "")
+            .replace("如果契約板上存在兩個該天命，啟動以下效果：", "");
+        let affixes = tli_assistant::ocr::parse_affix_block(&clean, 0.96, 0.85);
+        let ok_cnt = affixes
+            .iter()
+            .filter(|a| a.bucket != DamageBucket::Unclassified)
+            .count();
+        let bad_cnt = affixes
+            .iter()
+            .filter(|a| a.bucket == DamageBucket::Unclassified)
+            .count();
+        if bad_cnt == 0 && ok_cnt > 0 {
+            fully_parsed.push(d.name);
+        } else if ok_cnt > 0 {
+            partially_parsed.push(d.name);
+        } else {
+            unclassified.push(d.name);
+        }
+    }
+    println!(
+        "DualKismet audit: total={}, full={}, partial={}, unclassified={}",
+        fully_parsed.len() + partially_parsed.len() + unclassified.len(),
+        fully_parsed.len(),
+        partially_parsed.len(),
+        unclassified.len()
+    );
+    println!("FULL: {:?}", fully_parsed);
+    println!("PARTIAL: {:?}", partially_parsed);
+    println!("UNCLASSIFIED: {:?}", unclassified);
+}
