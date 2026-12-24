@@ -2404,12 +2404,97 @@ fn show_right_live_preview_card(
         });
     });
 
+    let preview_item = state.build_equipment_item(slot);
+    let is_weapon_slot = matches!(slot, GearSlot::WeaponMain | GearSlot::WeaponOff);
+    if is_weapon_slot {
+        let (dmg_arr, _) = crate::calculator::compute_weapon_damage(&preview_item, 0.0);
+        let (w_crit, _) = crate::calculator::compute_weapon_crit_rating(&preview_item, true);
+        let w_aspd = crate::calculator::compute_weapon_attack_speed(&preview_item).map(|(s, _)| s);
+        let total_min: f64 = dmg_arr.iter().map(|(mn, _)| *mn).sum();
+        let total_max: f64 = dmg_arr.iter().map(|(_, mx)| *mx).sum();
+        let total_avg = (total_min + total_max) * 0.5;
+        let elem_specs: [(&str, egui::Color32); 5] = [
+            ("物理", TEXT_LIGHT),
+            ("閃電", egui::Color32::from_rgb(102, 217, 255)),
+            ("冰冷", egui::Color32::from_rgb(122, 224, 255)),
+            ("火焰", egui::Color32::from_rgb(255, 140, 66)),
+            ("腐蝕", egui::Color32::from_rgb(197, 134, 255)),
+        ];
+
+        ui.add_space(4.0);
+        egui::Frame::none()
+            .fill(BG_INNER_CARD)
+            .stroke(egui::Stroke::new(1.0_f32, STEEL_BORDER))
+            .rounding(egui::Rounding::same(6.0))
+            .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+            .show(ui, |ui| {
+                ui.colored_label(
+                    EMBER_GOLD,
+                    egui::RichText::new("⚔ 武器計算後面板（含本地詞綴）")
+                        .strong()
+                        .size(scaled_size(ui, 11.0)),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let mut any_elem = false;
+                    for (idx, (label, col)) in elem_specs.iter().enumerate() {
+                        let (mn, mx) = dmg_arr[idx];
+                        if mn > 0.05 || mx > 0.05 {
+                            any_elem = true;
+                            ui.colored_label(
+                                *col,
+                                egui::RichText::new(format!("{} {:.0} - {:.0}", label, mn, mx))
+                                    .strong()
+                                    .size(scaled_size(ui, 11.2)),
+                            );
+                        }
+                    }
+                    if !any_elem {
+                        ui.colored_label(
+                            TEXT_MUTED,
+                            egui::RichText::new("無底材傷害資料").size(scaled_size(ui, 10.8)),
+                        );
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if total_avg > 0.05 {
+                        ui.colored_label(
+                            ARCANE_CYAN,
+                            egui::RichText::new(format!("均傷 {:.1}", total_avg))
+                                .size(scaled_size(ui, 10.8)),
+                        );
+                    }
+                    if let Some(spd) = w_aspd {
+                        if total_avg > 0.05 {
+                            ui.colored_label(
+                                GREEN_UP,
+                                egui::RichText::new(format!("武器 DPS {:.1}", total_avg * spd))
+                                    .strong()
+                                    .size(scaled_size(ui, 10.8)),
+                            );
+                        }
+                        ui.colored_label(
+                            TEXT_LIGHT,
+                            egui::RichText::new(format!("攻速 {:.2}/s", spd))
+                                .size(scaled_size(ui, 10.8)),
+                        );
+                    }
+                    ui.colored_label(
+                        EMBER_GOLD,
+                        egui::RichText::new(format!("暴擊值 {:.0} ({:.2}%)", w_crit, w_crit / 100.0))
+                            .size(scaled_size(ui, 10.8)),
+                    );
+                });
+            });
+    }
+
     ui.separator();
 
     // Live Rendered Affix List
     egui::ScrollArea::vertical()
         .id_salt("gear_right_preview_scroll")
-        .max_height((body_h - 170.0).max(160.0))
+        .max_height((body_h - if is_weapon_slot { 248.0 } else { 170.0 }).max(130.0))
         .show(ui, |ui| {
             if state.entries.is_empty() {
                 ui.weak("尚未添加詞綴，請從左側選擇基礎詞、前綴、後綴或侵蝕詞綴。");
@@ -2474,7 +2559,6 @@ fn show_right_live_preview_card(
 
     ui.separator();
     // Live parsed summary
-    let preview_item = state.build_equipment_item(slot);
     let verified_cnt = preview_item
         .affixes
         .iter()

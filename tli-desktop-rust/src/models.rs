@@ -409,13 +409,9 @@ impl GearAffixEntry {
         render_template_with_values(self.active_template(), &self.values)
     }
 
-    /// 轉為計算機可解析格式（將「該裝備附加」「該裝備物理傷害」等本地詞條正規化）
+    /// 轉為計算機可解析格式（保留武器本地詞條的「該裝備」前綴避免重複計入全域，僅正規化防具防禦詞條與簡繁字）
     pub fn calc_text(&self) -> String {
         self.rendered_text()
-            .replace("該裝備附加", "附加")
-            .replace("該裝備物理傷害", "物理傷害")
-            .replace("該裝備攻擊速度", "攻擊速度")
-            .replace("該裝備攻擊暴擊值", "攻擊暴擊值")
             .replace("該裝備護甲值", "護甲值")
             .replace("該裝備閃避值", "閃避值")
             .replace("該裝備護盾", "護盾")
