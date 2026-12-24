@@ -2744,7 +2744,7 @@ fn test_solid_river_auto_spell_burst_n_plus_1_dps() {
 
 #[test]
 fn test_incoming_damage_conversion_erosion_to_elem_and_ehp() {
-    use tli_assistant::models::{GearItem, GearKind, GearSlot, ParsedAffix, VerificationStatus};
+    use tli_assistant::models::{EquipmentItem, GearKind, GearSlot, ParsedAffix, VerificationStatus};
 
     // 1. 驗證數值前置寫法與「隨機一種元素」解析
     let p1 = parse_affix_line("60% 受到的腐蝕傷害轉化為冰冷傷害", 0.95, 0.85);
@@ -2764,11 +2764,19 @@ fn test_incoming_damage_conversion_erosion_to_elem_and_ehp() {
     ctx.defense.erosion_res_pct = 0.0;
     ctx.custom_mods_text = "+15% 冰冷抗性上限\n40% 受到的腐蝕傷害轉化為冰冷傷害".to_string();
     // 模擬舊版 tli_build.json 快取為 Unclassified 的裝備詞條
-    let mut chest = GearItem {
+    let mut chest = EquipmentItem {
+        id: "test_chest_conv".to_string(),
         slot: GearSlot::Chest,
         name: "測試胸甲".to_string(),
+        icon_url: String::new(),
         kind: GearKind::Crafted,
-        ..Default::default()
+        is_two_handed: false,
+        base_type: "胸甲".to_string(),
+        corroded: false,
+        req_level: 86,
+        base_stats: String::new(),
+        structured_affixes: vec![],
+        affixes: vec![],
     };
     chest.affixes.push(ParsedAffix {
         raw_text: "60% 受到的腐蝕傷害轉化為冰冷傷害".to_string(),
@@ -2779,7 +2787,7 @@ fn test_incoming_damage_conversion_erosion_to_elem_and_ehp() {
         verification_status: VerificationStatus::Unverified,
         notes: Some("legacy".to_string()),
     });
-    ctx.gear.insert(GearSlot::Chest, chest);
+    ctx.equipped.insert(GearSlot::Chest, chest);
 
     let res = calculate_build_dps(&ctx, false);
     assert!(
@@ -2898,21 +2906,21 @@ fn test_enemy_res_and_compound_penetration_never_pollute_player_res() {
 
     // 角色自身四抗必須完全不受這兩條詞綴影響（皆為 0%）
     assert!(
-        res.sheet.fire_res_total.abs() < 1e-4
-            && res.sheet.cold_res_total.abs() < 1e-4
-            && res.sheet.lightning_res_total.abs() < 1e-4
-            && res.sheet.erosion_res_total.abs() < 1e-4,
+        res.sheet.fire_res_pct.abs() < 1e-4
+            && res.sheet.cold_res_pct.abs() < 1e-4
+            && res.sheet.lightning_res_pct.abs() < 1e-4
+            && res.sheet.erosion_res_pct.abs() < 1e-4,
         "敵人抗性與抗性穿透絕不可計入角色自身抗性，實際 火/冰/電/蝕 = {:.1}/{:.1}/{:.1}/{:.1}",
-        res.sheet.fire_res_total,
-        res.sheet.cold_res_total,
-        res.sheet.lightning_res_total,
-        res.sheet.erosion_res_total
+        res.sheet.fire_res_pct,
+        res.sheet.cold_res_pct,
+        res.sheet.lightning_res_pct,
+        res.sheet.erosion_res_pct
     );
     // 敵人抗性 +20% (-20% 穿透) + 26% 穿透 = 淨 +6% 穿透
     assert!(
-        (res.buckets.effective_pen_pct - 6.0).abs() < 1e-2,
+        (res.buckets.total_penetration_pct - 6.0).abs() < 1e-2,
         "敵抗 +20%(-20%穿透) 與 +26% 穿透應合計淨穿透 +6%，實際 {:.2}%",
-        res.buckets.effective_pen_pct
+        res.buckets.total_penetration_pct
     );
 
     // 4. 韌性滴露（Lv.20 官方：+15% 物理轉隨機元素 + +4% 元素抗性上限，受靈藥效果縮放）
@@ -2965,13 +2973,13 @@ fn test_pactspirit_resistance_and_cjk_space_affixes() {
     ctx.pact_board.sectors[0].level = 6;
     let res = calculate_build_dps(&ctx, false);
     assert!(
-        (res.sheet.fire_res_total - 10.0).abs() < 1e-4
-            && (res.sheet.cold_res_total - 10.0).abs() < 1e-4
-            && (res.sheet.lightning_res_total - 10.0).abs() < 1e-4,
+        (res.sheet.fire_res_pct - 10.0).abs() < 1e-4
+            && (res.sheet.cold_res_pct - 10.0).abs() < 1e-4
+            && (res.sheet.lightning_res_pct - 10.0).abs() < 1e-4,
         "永恆維繫者抗性天賦點應提供 +10% 火/冰/電抗性，實際 火/冰/電 = {:.1}/{:.1}/{:.1}",
-        res.sheet.fire_res_total,
-        res.sheet.cold_res_total,
-        res.sheet.lightning_res_total
+        res.sheet.fire_res_pct,
+        res.sheet.cold_res_pct,
+        res.sheet.lightning_res_pct
     );
 }
 
@@ -3141,7 +3149,7 @@ fn test_energy_slot_costs_and_lich_fixed_mana_multiplier() {
             icon_url: String::new(),
             level: 20,
             more_pct: 0.0,
-            category: SupportCategory::Normal,
+            category: SupportCategory::NormalActive,
             desc: String::new(),
         })
     };
@@ -3218,9 +3226,9 @@ fn test_energy_slot_costs_and_lich_fixed_mana_multiplier() {
         sc_res.sheet.proj_speed_inc_pct
     );
     assert!(
-        (sc_res.sheet.move_speed_pct - 30.0).abs() < 1e-2,
+        (sc_res.sheet.move_speed_inc_pct - 30.0).abs() < 1e-2,
         "蠍尾針凝萃 Lv.20 ×2 應提供 +30% 移動速度，實際 {:.1}%",
-        sc_res.sheet.move_speed_pct
+        sc_res.sheet.move_speed_inc_pct
     );
 }
 
@@ -3295,9 +3303,9 @@ fn test_modular_skills_tags_icons_affixes_and_supports() {
         res.sheet.proj_speed_inc_pct
     );
     assert!(
-        (res.sheet.area_inc_pct - 60.0).abs() < 1e-2,
+        (res.sheet.skill_area_pct - 60.0).abs() < 1e-2,
         "範圍協定應提供玩家 +60% 技能範圍，實際 {:.1}%",
-        res.sheet.area_inc_pct
+        res.sheet.skill_area_pct
     );
     assert!(
         res.buckets.more_factor > 1.029,
