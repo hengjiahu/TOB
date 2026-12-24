@@ -360,7 +360,7 @@ impl DummySimState {
         // Update floating text animations even on small dt
         for f in &mut self.floating_nums {
             f.age += real_dt as f32;
-            f.y_offset += (real_dt as f32) * 44.0;
+            f.y_offset += (real_dt as f32) * 58.0;
         }
         self.floating_nums.retain(|f| f.age < f.max_age);
         self.hit_flash = (self.hit_flash - (real_dt as f32) * 5.0).max(0.0);
@@ -425,9 +425,32 @@ impl DummySimState {
             self.recent_hits.push_back((hit_t, dmg));
             self.hit_flash = 1.0;
 
-            // Spawn floating combat damage number (cap at 24 on screen for crisp readability)
-            if self.floating_nums.len() < 24 && (hits_to_fire <= 4 || i == hits_to_fire - 1 || is_double) {
-                let x_norm = 0.22 + (self.next_rand_f64() as f32) * 0.56;
+            // Spawn floating combat damage number (cap at 12 & maximize spacing so single hits stay legible)
+            if self.floating_nums.len() < 12 && (hits_to_fire <= 2 || i == hits_to_fire - 1 || is_double) {
+                let mut best_x = 0.5_f32;
+                let mut best_y = 0.0_f32;
+                let mut best_min_dist = -1.0_f32;
+                for _ in 0..8 {
+                    let cx = 0.12 + (self.next_rand_f64() as f32) * 0.76;
+                    let cy = -36.0 + (self.next_rand_f64() as f32) * 70.0;
+                    let min_d = if self.floating_nums.is_empty() {
+                        999.0
+                    } else {
+                        self.floating_nums
+                            .iter()
+                            .map(|f| {
+                                let dx = (cx - f.x_norm) * 240.0;
+                                let dy = (cy - f.y_offset) * 1.4;
+                                dx.hypot(dy)
+                            })
+                            .fold(f32::INFINITY, f32::min)
+                    };
+                    if min_d > best_min_dist {
+                        best_min_dist = min_d;
+                        best_x = cx;
+                        best_y = cy;
+                    }
+                }
                 let (label, color, font_size) = if is_double && is_crit {
                     (format!("{} 雙倍暴擊!!", format_dps_human(dmg)), egui::Color32::from_rgb(255, 118, 66), 17.0)
                 } else if is_double {
@@ -438,10 +461,10 @@ impl DummySimState {
                     (format_dps_human(dmg), TEXT_LIGHT, 13.0)
                 };
                 self.floating_nums.push(FloatingDmgText {
-                    x_norm,
-                    y_offset: 0.0,
+                    x_norm: best_x,
+                    y_offset: best_y,
                     age: 0.0,
-                    max_age: 1.05,
+                    max_age: 0.95,
                     text: label,
                     color,
                     font_size,
@@ -1497,6 +1520,22 @@ impl TliDesktopApp {
                 main_supports.join("、")
             }
         );
+        if !self.cached_diff.sandbox_result.granted_supports.is_empty() {
+            let granted_strs: Vec<String> = self
+                .cached_diff
+                .sandbox_result
+                .granted_supports
+                .iter()
+                .map(|g| {
+                    if g.effective_level != g.base_level {
+                        format!("{} Lv.{}→Lv.{} [{}]", g.name, g.base_level, g.effective_level, g.source)
+                    } else {
+                        format!("{} Lv.{} [{}]", g.name, g.effective_level, g.source)
+                    }
+                })
+                .collect();
+            let _ = writeln!(out, "- 生效賦予輔助：{}", granted_strs.join("、"));
+        }
         // 其餘啟用主動技能
         let other_actives: Vec<String> = self
             .sandbox_bd
@@ -3770,6 +3809,85 @@ impl TliDesktopApp {
                     }
                 });
         });
+
+        // 主技能面板下方顯示生效的賦予輔助技能（固定深色 hex 色碼，含圖示、名稱與有效等級）
+        let granted_list = self.cached_diff.sandbox_result.granted_supports.clone();
+        if !granted_list.is_empty() {
+            ui.add_space(6.0);
+            egui::Frame::none()
+                .fill(BG_INNER_CARD)
+                .stroke(egui::Stroke::new(1.0_f32, STEEL_BORDER))
+                .rounding(egui::Rounding::same(6.0))
+                .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+                .show(ui, |ui| {
+                    ui.colored_label(
+                        ARCANE_CYAN,
+                        egui::RichText::new("✨ 生效的賦予輔助技能（核心技能）")
+                            .strong()
+                            .size(scaled_size(ui, 11.2)),
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(6.0, 5.0);
+                        for gs in &granted_list {
+                            let lv_text = if gs.effective_level != gs.base_level {
+                                format!("Lv.{} → Lv.{}", gs.base_level, gs.effective_level)
+                            } else {
+                                format!("Lv.{}", gs.effective_level)
+                            };
+                            let lv_color = if gs.effective_level > gs.base_level {
+                                GREEN_UP
+                            } else {
+                                EMBER_GOLD
+                            };
+                            let tip = format!(
+                                "{}\n來源：{}\n基礎 Lv.{}，技能等級加成 {:+} → 有效 Lv.{}",
+                                gs.name, gs.source, gs.base_level, gs.level_bonus, gs.effective_level
+                            );
+                            let resp = egui::Frame::none()
+                                .fill(STEEL_DARK)
+                                .stroke(egui::Stroke::new(1.0_f32, STEEL_BORDER))
+                                .rounding(egui::Rounding::same(5.0))
+                                .inner_margin(egui::Margin::symmetric(6.0, 3.0))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 5.0;
+                                        let (icon_rect, _) = ui.allocate_exact_size(
+                                            egui::vec2(20.0, 20.0),
+                                            egui::Sense::hover(),
+                                        );
+                                        if let Some(tex) = self
+                                            .icon_cache
+                                            .get_or_request(ui.ctx(), &gs.icon_url)
+                                        {
+                                            paint_image_contain(ui, tex, icon_rect, 3.0);
+                                        } else {
+                                            ui.painter().rect_filled(
+                                                icon_rect,
+                                                egui::Rounding::same(3.0),
+                                                BG_INNER_CARD,
+                                            );
+                                        }
+                                        ui.colored_label(
+                                            TEXT_LIGHT,
+                                            egui::RichText::new(&gs.name)
+                                                .strong()
+                                                .size(scaled_size(ui, 11.2)),
+                                        );
+                                        ui.colored_label(
+                                            lv_color,
+                                            egui::RichText::new(&lv_text)
+                                                .strong()
+                                                .size(scaled_size(ui, 10.8)),
+                                        );
+                                    });
+                                })
+                                .response;
+                            resp.on_hover_text(tip);
+                        }
+                    });
+                });
+        }
 
         if let Some(sref) = clicked_select {
             self.selected_skill = sref;
@@ -8303,8 +8421,9 @@ impl TliDesktopApp {
                                 // Floating combat damage numbers with crisp dark outline shadow
                                 for f in &self.dummy_sim.floating_nums {
                                     let alpha = (1.0 - (f.age / f.max_age)).clamp(0.0, 1.0);
-                                    let fx = arena_rect.left() + arena_rect.width() * f.x_norm;
-                                    let fy = (cy - 10.0) - f.y_offset;
+                                    let fx = (arena_rect.left() + arena_rect.width() * f.x_norm)
+                                        .clamp(arena_rect.left() + 42.0, arena_rect.right() - 42.0);
+                                    let fy = (cy - 4.0) - f.y_offset;
                                     let shadow_col = egui::Color32::from_rgba_unmultiplied(
                                         0,
                                         0,

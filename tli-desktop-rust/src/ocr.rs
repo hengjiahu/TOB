@@ -179,12 +179,12 @@ fn compile_rules() -> Vec<PatternRule> {
                 r"(?i)(?:(?:法[術术])?迸[發发]\s*(?:[層层][數数])?\s*上限\s*([+-]?\d+(?:\.\d+)?)|([+-]?\d+(?:\.\d+)?)\s*(?:[層层])?\s*(?:法[術术])?迸[發发]\s*(?:[層层][數数])?\s*上限|([+-]?\d+(?:\.\d+)?)\s*(?:to\s*)?Max\s*Spell\s*Burst)"
             ).unwrap(),
         },
-        // 7. 額外攻/施速（More Speed — 疊乘）
+        // 7. 額外攻/施速（More Speed — 疊乘；支援無 + 號之「被輔助技能額外 24.5% 攻擊和施法速度」）
         PatternRule {
             stat_id: "more_speed",
             bucket: DamageBucket::MoreSpeed,
             regex: Regex::new(
-                r"(?i)(?:[額额]外\s*([+-]?\d+(?:\.\d+)?)%\s*(?:[攻进][擊击][與与和]施法速度|[攻进][擊击]速度|施法速度|攻速)|([+-]?\d+(?:\.\d+)?)%\s*additional\s*(?:Attack and Cast Speed|Attack Speed|Cast Speed))"
+                r"(?i)(?:[額额]外\s*([+-]?\d+(?:\.\d+)?)%\s*(?:[攻进][擊击](?:速度)?[與与和及]施法速度|[攻进][擊击]速度|施法速度|攻速)|([+-]?\d+(?:\.\d+)?)%\s*additional\s*(?:Attack and Cast Speed|Attack Speed|Cast Speed))"
             ).unwrap(),
         },
         // 8. 額外暴擊值（More Crit Rating — 疊乘）
@@ -232,7 +232,7 @@ fn compile_rules() -> Vec<PatternRule> {
             stat_id: "attack_cast_speed",
             bucket: DamageBucket::AttackCastSpeed,
             regex: Regex::new(
-                r"(?i)(?:([+-]?\d+(?:\.\d+)?)%\s*(?:[攻进][擊击][與与和]施法速度|[攻进][擊击]速度|施法速度|攻速)|([+-]?\d+(?:\.\d+)?)%\s*(?:Attack and Cast Speed|Attack Speed|Cast Speed))"
+                r"(?i)(?:([+-]?\d+(?:\.\d+)?)%\s*(?:[攻进][擊击](?:速度)?[與与和及]施法速度|[攻进][擊击]速度|施法速度|攻速)|([+-]?\d+(?:\.\d+)?)%\s*(?:Attack and Cast Speed|Attack Speed|Cast Speed))"
             ).unwrap(),
         },
         // 14. 抗性穿透 & 護甲減傷穿透（含「+26% 元素和腐蝕抗性穿透」、「傷害穿透 8% 元素抗性」）
@@ -438,7 +438,7 @@ fn compile_rules() -> Vec<PatternRule> {
         PatternRule {
             stat_id: "skill_level",
             bucket: DamageBucket::SkillLevel,
-            regex: Regex::new(r"(?i)(?:([+-]?\d+(?:\.\d+)?)\s*(?:級|级)?\s*(?:所有|全部|火焰|冰冷|[閃闪][電电]|物理|腐[蝕蚀]|元素|法[術术]|[攻进][擊击]|投射物|核心|被[動动]|主[動动]|位移|射[線线]|激[發发]|防[護护]|地面|召喚|召唤)?技能等[級级]|(?:所有|全部|火焰|冰冷|[閃闪][電电]|物理|腐[蝕蚀]|元素|法[術术]|[攻进][擊击]|投射物|核心|被[動动]|主[動动]|位移|射[線线]|激[發发]|防[護护]|地面|召喚|召唤)?技能等[級级]\s*([+-]?\d+(?:\.\d+)?))").unwrap(),
+            regex: Regex::new(r"(?i)(?:([+-]?\d+(?:\.\d+)?)\s*(?:級|级)?\s*(?:所有|全部|火焰|冰冷|[閃闪][電电]|物理|腐[蝕蚀]|元素|法[術术]|[攻进][擊击]|投射物|核心|被[動动]|主[動动]|[輔辅]助|位移|射[線线]|激[發发]|防[護护]|地面|召喚|召唤)?技能等[級级]|(?:所有|全部|火焰|冰冷|[閃闪][電电]|物理|腐[蝕蚀]|元素|法[術术]|[攻进][擊击]|投射物|核心|被[動动]|主[動动]|[輔辅]助|位移|射[線线]|激[發发]|防[護护]|地面|召喚|召唤)?技能等[級级]\s*([+-]?\d+(?:\.\d+)?))").unwrap(),
         },
         PatternRule {
             stat_id: "skill_cooldown",
@@ -604,6 +604,8 @@ fn refine_stat_id(base_id: &str, bucket: DamageBucket, text: &str) -> String {
                 "skill_lv_proj".to_string()
             } else if text.contains("核心") {
                 "skill_lv_core".to_string()
+            } else if text.contains("輔助") || text.contains("辅助") {
+                "skill_lv_support".to_string()
             } else if text.contains("被動") || text.contains("被动") {
                 "skill_lv_passive".to_string()
             } else if text.contains("火焰") {
