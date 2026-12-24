@@ -899,18 +899,19 @@ pub fn paint_support_hex_slot(
     ));
 
     if let Some(g) = gem {
+        let tier = g.tier_label();
         let more_label = if g.more_pct.abs() < 0.05 {
-            format!("Lv.{}", g.level)
+            tier
         } else if (g.more_pct - g.more_pct.round()).abs() < 0.05 {
             if g.more_pct > 0.0 {
-                format!("Lv.{} · +{:.0}%", g.level, g.more_pct)
+                format!("{} · +{:.0}%", tier, g.more_pct)
             } else {
-                format!("Lv.{} · {:.0}%", g.level, g.more_pct)
+                format!("{} · {:.0}%", tier, g.more_pct)
             }
         } else if g.more_pct > 0.0 {
-            format!("Lv.{} · +{:.1}%", g.level, g.more_pct)
+            format!("{} · +{:.1}%", tier, g.more_pct)
         } else {
-            format!("Lv.{} · {:.1}%", g.level, g.more_pct)
+            format!("{} · {:.1}%", tier, g.more_pct)
         };
         let img_rect =
             egui::Rect::from_center_size(hex_center, egui::vec2(radius * 1.26, radius * 1.26));

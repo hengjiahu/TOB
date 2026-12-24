@@ -99,12 +99,12 @@ fn classify_element_tag(text: &str) -> &'static str {
 
 fn compile_rules() -> Vec<PatternRule> {
     vec![
-        // 0. 承受傷害轉化（受到的物理/元素/腐蝕轉化為...；必須在 damage_conversion 之前攔截）
+        // 0. 承受傷害轉化（支援「60% 受到的腐蝕傷害轉化為冰冷/隨機(一種)元素傷害」與「受到的 X% ...」；必須在 damage_conversion 之前攔截）
         PatternRule {
             stat_id: "incoming_conv",
             bucket: DamageBucket::IncomingDamageConversion,
             regex: Regex::new(
-                r"(?i)(?:受到的|承受的)\s*(\d+(?:\.\d+)?)%\s*(?:的)?(?:物理|火焰|冰冷|[閃闪][電电]|元素|腐[蝕蚀])[傷伤]害?[轉转]化[為为](?:物理|火焰|冰冷|[閃闪][電电]|元素|腐[蝕蚀])[傷伤]害?|(\d+(?:\.\d+)?)%\s*(?:的)?(?:物理|火焰|冰冷|[閃闪][電电]|元素|腐[蝕蚀])[傷伤]害?[轉转]化[為为]受到的(?:物理|火焰|冰冷|[閃闪][電电]|元素|腐[蝕蚀])[傷伤]害?"
+                r"(?i)(?:[將将]\s*)?\+?(\d+(?:\.\d+)?)%\s*(?:的)?(?:受到的|承受的)\s*(?:物理|火焰|冰冷|[閃闪][電电]|元素|腐[蝕蚀])[傷伤]害?[轉转]化[為为](?:[隨随][機机](?:一[種种])?)?(?:物理|火焰|冰冷|[閃闪][電电]|元素|腐[蝕蚀])[傷伤]害?|(?:受到的|承受的)\s*(\d+(?:\.\d+)?)%\s*(?:的)?(?:物理|火焰|冰冷|[閃闪][電电]|元素|腐[蝕蚀])[傷伤]害?[轉转]化[為为](?:[隨随][機机](?:一[種种])?)?(?:物理|火焰|冰冷|[閃闪][電电]|元素|腐[蝕蚀])[傷伤]害?|(\d+(?:\.\d+)?)%\s*(?:的)?(?:物理|火焰|冰冷|[閃闪][電电]|元素|腐[蝕蚀])[傷伤]害?[轉转]化[為为](?:受到的|承受的)(?:[隨随][機机](?:一[種种])?)?(?:物理|火焰|冰冷|[閃闪][電电]|元素|腐[蝕蚀])[傷伤]害?"
             ).unwrap(),
         },
         // 1. 傷害轉化（必須在一般傷害加成之前攔截；排除「受到的/承受的」；支援物理/閃電/冰冷/火焰/元素→高優先級與反序寫法）
@@ -235,12 +235,12 @@ fn compile_rules() -> Vec<PatternRule> {
                 r"(?i)(?:([+-]?\d+(?:\.\d+)?)%\s*(?:[攻进][擊击][與与和]施法速度|[攻进][擊击]速度|施法速度|攻速)|([+-]?\d+(?:\.\d+)?)%\s*(?:Attack and Cast Speed|Attack Speed|Cast Speed))"
             ).unwrap(),
         },
-        // 14. 抗性穿透 & 護甲減傷穿透
+        // 14. 抗性穿透 & 護甲減傷穿透（含「+26% 元素和腐蝕抗性穿透」、「傷害穿透 8% 元素抗性」）
         PatternRule {
             stat_id: "penetration",
             bucket: DamageBucket::Penetration,
             regex: Regex::new(
-                r"(?i)(?:(?:火焰|冰冷|[閃闪][電电]|元素|腐[蝕蚀]|侵[蝕蚀])?(?:抗性穿透|穿透)\s*([+-]?\d+(?:\.\d+)?)%|([+-]?\d+(?:\.\d+)?)%\s*(?:火焰|冰冷|[閃闪][電电]|元素|腐[蝕蚀]|侵[蝕蚀])?(?:抗性穿透|穿透)|(?:[護护]甲[減减][傷伤]穿透)\s*([+-]?\d+(?:\.\d+)?)%|([+-]?\d+(?:\.\d+)?)%\s*[護护]甲[減减][傷伤]穿透|([+-]?\d+(?:\.\d+)?)%\s*(?:Fire|Cold|Lightning|Elemental|Erosion|Armor)?\s*Penetration)"
+                r"(?i)(?:(?:火焰|冰冷|[閃闪][電电]|元素(?:[和與与]腐[蝕蚀])?|腐[蝕蚀]|侵[蝕蚀])?\s*(?:抗性穿透|穿透)\s*([+-]?\d+(?:\.\d+)?)%|([+-]?\d+(?:\.\d+)?)%\s*(?:火焰|冰冷|[閃闪][電电]|元素(?:[和與与]腐[蝕蚀])?|腐[蝕蚀]|侵[蝕蚀])?\s*(?:抗性穿透|穿透)|(?:[傷伤]害)?穿透\s*([+-]?\d+(?:\.\d+)?)%\s*(?:火焰|冰冷|[閃闪][電电]|元素(?:[和與与]腐[蝕蚀])?|腐[蝕蚀]|侵[蝕蚀]|全部|所有)?\s*抗性|(?:[護护]甲[減减][傷伤]穿透)\s*([+-]?\d+(?:\.\d+)?)%|([+-]?\d+(?:\.\d+)?)%\s*[護护]甲[減减][傷伤]穿透|([+-]?\d+(?:\.\d+)?)%\s*(?:Fire|Cold|Lightning|Elemental|Erosion|Armor)?\s*Penetration)"
             ).unwrap(),
         },
         // 15. 基礎屬性百分比（+% 力量/敏捷/智慧/全屬性）
@@ -264,7 +264,7 @@ fn compile_rules() -> Vec<PatternRule> {
             stat_id: "max_resistance",
             bucket: DamageBucket::MaxResistance,
             regex: Regex::new(
-                r"(?i)([+-]?\d+(?:\.\d+)?)%\s*(?:火焰|冰冷|[閃闪][電电]|腐[蝕蚀]|侵[蝕蚀]|元素|全部|所有)?抗性上限"
+                r"(?i)([+-]?\d+(?:\.\d+)?)%\s*(?:火焰|冰冷|[閃闪][電电]|腐[蝕蚀]|侵[蝕蚀]|元素|全部|所有)?\s*抗性上限"
             ).unwrap(),
         },
         // 18. 元素/腐蝕抗性
@@ -272,7 +272,7 @@ fn compile_rules() -> Vec<PatternRule> {
             stat_id: "resistance",
             bucket: DamageBucket::Resistance,
             regex: Regex::new(
-                r"(?i)(?:([+-]?\d+(?:\.\d+)?)%\s*(?:火焰|冰冷|[閃闪][電电]|腐[蝕蚀]|侵[蝕蚀]|元素|全部|所有)抗性|(?:火焰|冰冷|[閃闪][電电]|腐[蝕蚀]|侵[蝕蚀]|元素|全部|所有)抗性\s*([+-]?\d+(?:\.\d+)?)%)"
+                r"(?i)(?:([+-]?\d+(?:\.\d+)?)%\s*(?:火焰|冰冷|[閃闪][電电]|腐[蝕蚀]|侵[蝕蚀]|元素|全部|所有)\s*抗性|(?:火焰|冰冷|[閃闪][電电]|腐[蝕蚀]|侵[蝕蚀]|元素|全部|所有)\s*抗性\s*([+-]?\d+(?:\.\d+)?)%)"
             ).unwrap(),
         },
         // 19. 生命（More / Inc / Flat）
@@ -450,11 +450,13 @@ fn compile_rules() -> Vec<PatternRule> {
             bucket: DamageBucket::SkillDurationPct,
             regex: Regex::new(r"(?i)(?:([+-]?\d+(?:\.\d+)?)%\s*(?:技能效果)?持[續续][時时][間间]|(?:技能效果)?持[續续][時时][間间]\s*([+-]?\d+(?:\.\d+)?)%)").unwrap(),
         },
-        // 25d. 幸運效果（暴擊幸運 / 傷害幸運 / 格擋幸運）
+        // 25d. 幸運效果（暴擊幸運 / 傷害非常幸運(三生有幸) / 傷害幸運 / 傷害不幸 / 格擋幸運）
         PatternRule {
             stat_id: "lucky_effect",
             bucket: DamageBucket::LuckyEffect,
-            regex: Regex::new(r"(?i)(暴[擊击]幸運|暴[击击]幸运|[傷伤]害幸運|[伤]害幸运|格[擋挡]幸運|格[挡]幸运)").unwrap(),
+            regex: Regex::new(
+                r"(?i)(暴[擊击]幸運|暴[击击]幸运|[傷伤]害非常幸運|[伤]害非常幸运|三生有幸|[傷伤]害幸運|[伤]害幸运|[傷伤]害不幸|[伤]害不幸|格[擋挡]幸運|格[挡]幸运)"
+            ).unwrap(),
         },
         // 26. 非額外百分比傷害加成（Increased Damage — 嚴格加算 Inc！）
         // 必須放在最後，且 parse_affix_line 會額外防護避免「額外 / 受到 / 減免 / 反射 / 轉化」被誤判
@@ -512,6 +514,10 @@ fn refine_stat_id(base_id: &str, bucket: DamageBucket, text: &str) -> String {
         DamageBucket::Penetration => {
             if text.contains("護甲") || text.contains("护甲") || text.to_ascii_lowercase().contains("armor") {
                 "pen_armor".to_string()
+            } else if text.contains("元素")
+                && (text.contains("腐蝕") || text.contains("腐蚀") || text.contains("侵蝕") || text.contains("侵蚀"))
+            {
+                "pen_all".to_string()
             } else {
                 format!("pen_{}", classify_element_tag(text))
             }
@@ -621,6 +627,10 @@ fn refine_stat_id(base_id: &str, bucket: DamageBucket, text: &str) -> String {
                 "lucky_crit".to_string()
             } else if text.contains("格擋") || text.contains("格挡") {
                 "lucky_block".to_string()
+            } else if text.contains("非常幸運") || text.contains("非常幸运") || text.contains("三生有幸") {
+                "very_lucky_damage".to_string()
+            } else if text.contains("不幸") {
+                "unlucky_damage".to_string()
             } else {
                 "lucky_damage".to_string()
             }
@@ -629,8 +639,36 @@ fn refine_stat_id(base_id: &str, bucket: DamageBucket, text: &str) -> String {
     }
 }
 
+/// 移除兩個中文字元之間因網頁超連結切詞產生的多餘空白（例如「+2.5% 元素 抗性」→「+2.5% 元素抗性」、「+12% 元素 傷害」→「+12% 元素傷害」），
+/// 同時保留數字、符號與英文單字旁的空白。
+fn collapse_cjk_spaces(input: &str) -> String {
+    let is_cjk = |c: char| ('\u{4E00}'..='\u{9FFF}').contains(&c);
+    let chars: Vec<char> = input.chars().collect();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i].is_whitespace() {
+            let prev_cjk = out.chars().last().map_or(false, is_cjk);
+            let mut j = i;
+            while j < chars.len() && chars[j].is_whitespace() {
+                j += 1;
+            }
+            let next_cjk = chars.get(j).copied().map_or(false, is_cjk);
+            if prev_cjk && next_cjk {
+                i = j;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
 pub fn parse_affix_line(raw_text: &str, confidence: f32, threshold: f32) -> ParsedAffix {
-    let normalized_owned = raw_text.trim().replace("爆擊", "暴擊").replace("爆击", "暴击");
+    let normalized_owned = collapse_cjk_spaces(
+        &raw_text.trim().replace("爆擊", "暴擊").replace("爆击", "暴击"),
+    );
     let text = normalized_owned.as_str();
     if text.is_empty() {
         return ParsedAffix {
@@ -739,8 +777,13 @@ pub fn parse_affix_line(raw_text: &str, confidence: f32, threshold: f32) -> Pars
             }
         }
 
+        // 防誤判：任何包含「穿透」的詞綴絕不可掉入自身 Resistance
+        if rule.bucket == DamageBucket::Resistance && text.contains("穿透") {
+            continue;
+        }
+
         if let Some(caps) = rule.regex.captures(text) {
-            let values: Vec<f64> = if rule.bucket == DamageBucket::LuckyEffect {
+            let mut values: Vec<f64> = if rule.bucket == DamageBucket::LuckyEffect {
                 vec![1.0]
             } else {
                 caps.iter()
@@ -750,12 +793,26 @@ pub fn parse_affix_line(raw_text: &str, confidence: f32, threshold: f32) -> Pars
                     .collect()
             };
 
+            // 敵人抗性詞條（如「12米內敵人元素抗性 +20%」或「敵人火焰抗性 -15%」）作用於敵人抗性，
+            // 等效於對敵人穿透取負號（敵抗 +20% → 等效穿透 -20%），絕不計入角色自身抗性！
+            let mut resolved_bucket = rule.bucket;
+            let mut resolved_stat_id = rule.stat_id;
+            if rule.bucket == DamageBucket::Resistance
+                && (text.contains("敵人") || text.contains("敌人"))
+            {
+                resolved_bucket = DamageBucket::Penetration;
+                resolved_stat_id = "penetration";
+                for v in &mut values {
+                    *v = -*v;
+                }
+            }
+
             let is_verified = confidence >= threshold && !values.is_empty();
-            let refined_id = refine_stat_id(rule.stat_id, rule.bucket, text);
+            let refined_id = refine_stat_id(resolved_stat_id, resolved_bucket, text);
             return ParsedAffix {
                 raw_text: text.to_string(),
                 stat_id: Some(refined_id),
-                bucket: rule.bucket,
+                bucket: resolved_bucket,
                 values,
                 confidence,
                 verification_status: if is_verified {
@@ -900,7 +957,13 @@ pub fn expand_affix_lines(raw_text: &str) -> Vec<String> {
                 out.push(format!("{} 腐蝕抗性上限", pct));
                 continue;
             }
-            if rest.contains("抗性") && !rest.contains("抗性上限") && (rest.contains("和") || rest.contains("與") || rest.contains("与")) {
+            if rest.contains("抗性")
+                && !rest.contains("抗性上限")
+                && !rest.contains("穿透")
+                && !t.contains("敵人")
+                && !t.contains("敌人")
+                && (rest.contains("和") || rest.contains("與") || rest.contains("与"))
+            {
                 let mut elems = Vec::new();
                 if rest.contains("火焰") { elems.push("火焰抗性"); }
                 if rest.contains("冰冷") { elems.push("冰冷抗性"); }
@@ -972,8 +1035,11 @@ pub fn expand_affix_lines(raw_text: &str) -> Vec<String> {
             }
             continue;
         }
-        // 5c. 黏連的法術迸發雙段詞條（例如「法術迸發上限 +1法術迸發釋放的技能額外 +13% 擊中傷害」、「[燈塔] 法術迸發上限 +2額外 +8% 傷害」、「+(46–50)% 法術迸發充能速度使用技能時，...」）
-        if t.contains("法術迸發上限") || t.contains("法术迸发上限") {
+        // 5c. 黏連的法術迸發雙段詞條（例如「法術迸發上限 +1法術迸發釋放的技能額外 +13% 擊中傷害」、「[燈塔] 法術迸發上限 +2額外 +8% 傷害」）
+        // 注意：不可誤切「每有 1 層法術迸發上限， +60% 投射物速度，最多 +240%」這類含上限裁切的縮放句！
+        if (t.contains("法術迸發上限") || t.contains("法术迸发上限"))
+            && !(t.contains("每有") || t.contains("最多"))
+        {
             let split_kws = ["法術迸發釋放", "法術迸發施放", "法术迸发释放", "法术迸发施放", "額外", "额外", "+("];
             let mut did_split = false;
             for kw in split_kws {

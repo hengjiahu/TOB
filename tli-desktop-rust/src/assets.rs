@@ -249,6 +249,7 @@ pub const SKILL_FILTER_TAGS: &[&str] = &[
     "召喚",
     "哨衛",
     "靈藥",
+    "模組化",
     // 機制與功能
     "投射物",
     "範圍",
@@ -887,9 +888,46 @@ fn load_or_fetch_image(
     };
 
     let dyn_img = image::load_from_memory(&bytes).map_err(|e| format!("decode error: {}", e))?;
-    let rgba = dyn_img.to_rgba8();
+    let mut rgba = dyn_img.to_rgba8();
+    if url.contains("TalentSlate/NoAtlas_") {
+        rgba = trim_transparent_padding(&rgba);
+    }
     let size = [rgba.width() as usize, rgba.height() as usize];
     Ok(egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
+}
+
+/// 裁切石板官方圖示四周的透明留白，讓 UV (0..1) 精準貼合石板格子外接矩形
+fn trim_transparent_padding(src: &image::RgbaImage) -> image::RgbaImage {
+    let (w, h) = src.dimensions();
+    let mut min_x = w;
+    let mut min_y = h;
+    let mut max_x = 0u32;
+    let mut max_y = 0u32;
+    for y in 0..h {
+        for x in 0..w {
+            if src.get_pixel(x, y)[3] > 24 {
+                if x < min_x {
+                    min_x = x;
+                }
+                if y < min_y {
+                    min_y = y;
+                }
+                if x > max_x {
+                    max_x = x;
+                }
+                if y > max_y {
+                    max_y = y;
+                }
+            }
+        }
+    }
+    if min_x <= max_x && min_y <= max_y {
+        let cw = max_x - min_x + 1;
+        let ch = max_y - min_y + 1;
+        image::imageops::crop_imm(src, min_x, min_y, cw, ch).to_image()
+    } else {
+        src.clone()
+    }
 }
 
 fn fetch_and_cache(

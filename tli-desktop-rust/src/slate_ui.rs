@@ -67,67 +67,91 @@ fn gallery_shape_color(kind: SlateKind) -> egui::Color32 {
     }
 }
 
+/// 回傳 (底色, 高光, 高反差互補外框色)：每種石板外框皆取自其貼圖主色調的高對比互補色，避免同色系相鄰混淆
 fn placed_slate_palette(slate: &PlacedSlate) -> (egui::Color32, egui::Color32, egui::Color32) {
     match slate.kind {
+        // 深藍骷髏底 → 互補高反差亮金黃外框
         SlateKind::PlutoTrial | SlateKind::PlutoTaint | SlateKind::PlutoExile => (
             egui::Color32::from_rgb(36, 40, 86),
             egui::Color32::from_rgb(98, 114, 210),
-            egui::Color32::from_rgb(156, 172, 255),
+            egui::Color32::from_rgb(255, 208, 40),
         ),
         SlateKind::SixGodZ
         | SlateKind::SixGodL
         | SlateKind::SixGodT
         | SlateKind::SixGodSquare => match slate.god {
+            // 紅底 → 互補薄荷青
             GodKind::Might => (
                 egui::Color32::from_rgb(96, 28, 26),
                 egui::Color32::from_rgb(184, 62, 46),
-                egui::Color32::from_rgb(242, 128, 92),
+                egui::Color32::from_rgb(48, 238, 196),
             ),
+            // 綠底 → 互補珊瑚洋紅
             GodKind::Hunting => (
                 egui::Color32::from_rgb(24, 78, 54),
                 egui::Color32::from_rgb(56, 162, 108),
-                egui::Color32::from_rgb(112, 224, 162),
+                egui::Color32::from_rgb(255, 86, 146),
             ),
+            // 深藍底 → 互補亮金黃
             GodKind::Knowledge => (
                 egui::Color32::from_rgb(24, 54, 110),
                 egui::Color32::from_rgb(60, 134, 216),
-                egui::Color32::from_rgb(122, 198, 255),
+                egui::Color32::from_rgb(255, 206, 54),
             ),
+            // 橘底 → 互補天青藍
             GodKind::War => (
                 egui::Color32::from_rgb(112, 38, 18),
                 egui::Color32::from_rgb(208, 86, 36),
-                egui::Color32::from_rgb(255, 156, 82),
+                egui::Color32::from_rgb(48, 208, 255),
             ),
+            // 深紫底 → 互補萊姆黃綠
             GodKind::Deception => (
                 egui::Color32::from_rgb(66, 28, 96),
                 egui::Color32::from_rgb(142, 74, 196),
-                egui::Color32::from_rgb(208, 146, 255),
+                egui::Color32::from_rgb(186, 245, 58),
             ),
+            // 青銅藍灰底 → 互補亮橘紅
             GodKind::Machines => (
                 egui::Color32::from_rgb(44, 74, 86),
                 egui::Color32::from_rgb(174, 144, 66),
-                egui::Color32::from_rgb(236, 206, 116),
+                egui::Color32::from_rgb(255, 118, 48),
             ),
         },
+        // 粉白花朵星雲底 → 互補深翡翠綠外框
         SlateKind::PrairieFire => (
             egui::Color32::from_rgb(118, 42, 68),
             egui::Color32::from_rgb(214, 118, 148),
-            egui::Color32::from_rgb(255, 178, 202),
+            egui::Color32::from_rgb(0, 184, 112),
         ),
+        // 金黃人像底 → 互補鮮豔緋紅洋紅外框
+        SlateKind::PedigreeOfGods => (
+            egui::Color32::from_rgb(122, 54, 24),
+            egui::Color32::from_rgb(218, 148, 44),
+            egui::Color32::from_rgb(245, 42, 118),
+        ),
+        // 橘金星雲底 → 互補高對比青綠外框
         SlateKind::MothFire => (
-            egui::Color32::from_rgb(118, 66, 20),
-            egui::Color32::from_rgb(214, 138, 42),
-            egui::Color32::from_rgb(255, 204, 102),
+            egui::Color32::from_rgb(126, 60, 16),
+            egui::Color32::from_rgb(224, 128, 34),
+            egui::Color32::from_rgb(0, 232, 212),
         ),
+        // 黃暖星雲底（群星輝隕）→ 互補亮寶藍外框（與神性一角的電紫明顯區隔）
         SlateKind::FallingStarlight => (
-            egui::Color32::from_rgb(108, 68, 38),
-            egui::Color32::from_rgb(204, 146, 88),
-            egui::Color32::from_rgb(246, 204, 148),
+            egui::Color32::from_rgb(56, 82, 108),
+            egui::Color32::from_rgb(128, 174, 214),
+            egui::Color32::from_rgb(36, 132, 255),
         ),
+        // 黃暖星雲底（神性一角）→ 互補鮮明電光紫外框
+        SlateKind::CornerOfDivinity => (
+            egui::Color32::from_rgb(118, 92, 26),
+            egui::Color32::from_rgb(216, 176, 58),
+            egui::Color32::from_rgb(156, 76, 255),
+        ),
+        // 黃暖星雲底（寰空神隙 / 眾星歸所）→ 互補亮洋紅紫外框
         _ => (
             egui::Color32::from_rgb(118, 92, 26),
             egui::Color32::from_rgb(216, 176, 58),
-            egui::Color32::from_rgb(255, 232, 128),
+            egui::Color32::from_rgb(232, 56, 224),
         ),
     }
 }
@@ -279,19 +303,7 @@ fn paint_metallic_slate_cell(
         sh_stroke,
     );
 
-    if boosted_by_trial {
-        painter.rect_stroke(
-            rect.shrink(2.5),
-            egui::Rounding::same(1.5),
-            egui::Stroke::new(1.5_f32, ARCANE_CYAN),
-        );
-    } else if projected_by_taint {
-        painter.rect_stroke(
-            rect.shrink(2.5),
-            egui::Rounding::same(1.5),
-            egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(164, 122, 255)),
-        );
-    }
+    let _ = (boosted_by_trial, projected_by_taint);
 }
 
 impl SlateEditorUiState {
@@ -696,7 +708,7 @@ impl SlateEditorUiState {
         center_w: f32,
         status_message: &mut String,
     ) {
-        let gap = 2.0_f32;
+        let gap = 4.0_f32;
         let board_px = cell_sz * BOARD_SIZE as f32 + gap * (BOARD_SIZE as f32 - 1.0);
 
         egui::Frame::none()
@@ -793,8 +805,25 @@ impl SlateEditorUiState {
                     let tex_url = slate_texture_url(s.kind, s.god);
                     let tex_opt = icon_cache.get_or_request(ui.ctx(), tex_url).cloned();
 
+                    // 第一趟：繪製同一塊石板的格子，並在同石板相鄰內側無縫橋接 gap，讓每塊石板融為單一整體；
+                    // 不同石板之間保留完整的 4px 深色溝槽，一眼就能看出邊界！
+                    let bridge = gap * 0.5 + 0.5;
                     for &(cx, cy) in &cells {
                         let r = cell_rect_at(cx, cy);
+                        let has_top = cells.contains(&(cx, cy - 1));
+                        let has_bottom = cells.contains(&(cx, cy + 1));
+                        let has_left = cells.contains(&(cx - 1, cy));
+                        let has_right = cells.contains(&(cx + 1, cy));
+                        let fill_r = egui::Rect::from_min_max(
+                            egui::pos2(
+                                r.left() - if has_left { bridge } else { 0.0 },
+                                r.top() - if has_top { bridge } else { 0.0 },
+                            ),
+                            egui::pos2(
+                                r.right() + if has_right { bridge } else { 0.0 },
+                                r.bottom() + if has_bottom { bridge } else { 0.0 },
+                            ),
+                        );
                         let uv = if s.kind.is_pluto() {
                             egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0))
                         } else {
@@ -807,7 +836,7 @@ impl SlateEditorUiState {
 
                         paint_metallic_slate_cell(
                             ui,
-                            r,
+                            fill_r,
                             tex_opt.as_ref(),
                             uv,
                             base,
@@ -816,27 +845,52 @@ impl SlateEditorUiState {
                             boosted,
                             projected,
                         );
+                    }
 
-                        let stroke = egui::Stroke::new(
-                            if is_selected { 2.6_f32 } else { 1.5_f32 },
-                            if is_selected {
-                                egui::Color32::WHITE
-                            } else {
-                                border.gamma_multiply(alpha_scale)
-                            },
-                        );
+                    // 第二趟：僅在石板「最外圍輪廓」繪製深黑溝槽底框 ＋ 高反差互補外框（保留各石板自身互補色，不因審判強化而覆寫成同色）
+                    {
                         let painter = ui.painter();
-                        if !cells.contains(&(cx, cy - 1)) {
-                            painter.line_segment([r.left_top(), r.right_top()], stroke);
+                        let outer_col = if is_selected {
+                            egui::Color32::WHITE
+                        } else {
+                            border
+                        };
+                        let outer_w = if is_selected { 3.6_f32 } else { 2.8_f32 };
+                        let halo_w = outer_w + 2.4_f32;
+                        let halo_stroke = egui::Stroke::new(
+                            halo_w,
+                            egui::Color32::from_rgba_unmultiplied(5, 7, 12, (242.0 * alpha_scale) as u8),
+                        );
+                        let outer_stroke = egui::Stroke::new(outer_w, outer_col.gamma_multiply(alpha_scale));
+                        let mut edges: Vec<[egui::Pos2; 2]> = Vec::new();
+                        for &(cx, cy) in &cells {
+                            let r = cell_rect_at(cx, cy);
+                            let has_top = cells.contains(&(cx, cy - 1));
+                            let has_bottom = cells.contains(&(cx, cy + 1));
+                            let has_left = cells.contains(&(cx - 1, cy));
+                            let has_right = cells.contains(&(cx + 1, cy));
+                            let lx = r.left() - if has_left { bridge } else { 0.0 };
+                            let rx = r.right() + if has_right { bridge } else { 0.0 };
+                            let ty = r.top() - if has_top { bridge } else { 0.0 };
+                            let by = r.bottom() + if has_bottom { bridge } else { 0.0 };
+                            if !has_top {
+                                edges.push([egui::pos2(lx, ty), egui::pos2(rx, ty)]);
+                            }
+                            if !has_bottom {
+                                edges.push([egui::pos2(lx, by), egui::pos2(rx, by)]);
+                            }
+                            if !has_left {
+                                edges.push([egui::pos2(lx, ty), egui::pos2(lx, by)]);
+                            }
+                            if !has_right {
+                                edges.push([egui::pos2(rx, ty), egui::pos2(rx, by)]);
+                            }
                         }
-                        if !cells.contains(&(cx, cy + 1)) {
-                            painter.line_segment([r.left_bottom(), r.right_bottom()], stroke);
+                        for seg in &edges {
+                            painter.line_segment(*seg, halo_stroke);
                         }
-                        if !cells.contains(&(cx - 1, cy)) {
-                            painter.line_segment([r.left_top(), r.left_bottom()], stroke);
-                        }
-                        if !cells.contains(&(cx + 1, cy)) {
-                            painter.line_segment([r.right_top(), r.right_bottom()], stroke);
+                        for seg in &edges {
+                            painter.line_segment(*seg, outer_stroke);
                         }
                     }
 
@@ -854,7 +908,7 @@ impl SlateEditorUiState {
                         ui.painter().rect_filled(
                             pill,
                             egui::Rounding::same(3.0),
-                            egui::Color32::from_rgba_unmultiplied(10, 12, 18, 195),
+                            egui::Color32::from_rgba_unmultiplied(10, 12, 18, 215),
                         );
                         ui.painter().text(
                             pill.center(),
@@ -865,9 +919,61 @@ impl SlateEditorUiState {
                                 245,
                                 242,
                                 230,
-                                if is_dragging { 90 } else { 240 },
+                                if is_dragging { 90 } else { 245 },
                             ),
                         );
+
+                        // 審判連線強化角標（左上角高亮度青藍標籤，內縮避免被外框裁切）
+                        if let Some(&bpct) = eval.trial_boost_pct_by_uid.get(&s.uid) {
+                            let lbl = if (bpct - bpct.round()).abs() < 1e-4 {
+                                format!("+{:.0}%", bpct)
+                            } else {
+                                format!("+{:.1}%", bpct)
+                            };
+                            let b_pill = egui::Rect::from_min_size(
+                                egui::pos2(r.left() + 4.5, r.top() + 4.5),
+                                egui::vec2(42.0, 15.0),
+                            );
+                            ui.painter().rect_filled(
+                                b_pill,
+                                egui::Rounding::same(3.0),
+                                egui::Color32::from_rgba_unmultiplied(10, 12, 20, 245),
+                            );
+                            ui.painter().rect_stroke(
+                                b_pill,
+                                egui::Rounding::same(3.0),
+                                egui::Stroke::new(1.2_f32, egui::Color32::WHITE),
+                            );
+                            ui.painter().text(
+                                b_pill.center(),
+                                egui::Align2::CENTER_CENTER,
+                                lbl,
+                                scaled_font(ui, 9.5),
+                                egui::Color32::from_rgb(255, 226, 72),
+                            );
+                        } else if projected {
+                            let p_pill = egui::Rect::from_min_size(
+                                egui::pos2(r.left() + 3.0, r.top() + 3.0),
+                                egui::vec2(28.0, 15.0),
+                            );
+                            ui.painter().rect_filled(
+                                p_pill,
+                                egui::Rounding::same(3.0),
+                                egui::Color32::from_rgba_unmultiplied(36, 12, 52, 230),
+                            );
+                            ui.painter().rect_stroke(
+                                p_pill,
+                                egui::Rounding::same(3.0),
+                                egui::Stroke::new(1.0_f32, RARITY_PRECIOUS),
+                            );
+                            ui.painter().text(
+                                p_pill.center(),
+                                egui::Align2::CENTER_CENTER,
+                                "侵染",
+                                scaled_font(ui, 9.0),
+                                RARITY_PRECIOUS,
+                            );
+                        }
 
                         // 複製型石板：左上角顯示複製方向箭頭，右上角顯示已複製詞條數角標
                         let is_copy_slate = matches!(
@@ -923,6 +1029,68 @@ impl SlateEditorUiState {
                                 scaled_font(ui, 9.5),
                                 cnt_col,
                             );
+                        }
+                    }
+                }
+
+                // 2.2 連線生效覆蓋層（僅顯示冥王審判子嗣正交連線光束）
+                {
+                    let painter = ui.painter();
+
+                    for s in &board.slates {
+                        if s.kind != SlateKind::PlutoTrial {
+                            continue;
+                        }
+                        let (filled, req) = s.pluto_brand_progress();
+                        let activated = filled >= req && req > 0;
+                        let nodes = s.world_cells();
+                        for i in 0..nodes.len() {
+                            for j in (i + 1)..nodes.len() {
+                                let (x1, y1) = nodes[i];
+                                let (x2, y2) = nodes[j];
+                                if x1 == x2 || y1 == y2 {
+                                    let p1 = cell_rect_at(x1, y1).center();
+                                    let p2 = cell_rect_at(x2, y2).center();
+                                    if activated {
+                                        // 審判連線：深黑高反差外框 ＋ 純白核心光束（在任何石板色調上皆保持 21:1 最高對比）
+                                        painter.line_segment(
+                                            [p1, p2],
+                                            egui::Stroke::new(
+                                                7.2_f32,
+                                                egui::Color32::from_rgba_unmultiplied(5, 7, 14, 240),
+                                            ),
+                                        );
+                                        painter.line_segment(
+                                            [p1, p2],
+                                            egui::Stroke::new(3.0_f32, egui::Color32::WHITE),
+                                        );
+                                    } else {
+                                        painter.line_segment(
+                                            [p1, p2],
+                                            egui::Stroke::new(
+                                                3.6_f32,
+                                                egui::Color32::from_rgba_unmultiplied(5, 7, 14, 160),
+                                            ),
+                                        );
+                                        painter.line_segment(
+                                            [p1, p2],
+                                            egui::Stroke::new(1.6_f32, TEXT_MUTED.gamma_multiply(0.65)),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        if activated {
+                            for &(nx, ny) in &nodes {
+                                let c = cell_rect_at(nx, ny).center();
+                                painter.circle_filled(
+                                    c,
+                                    6.6_f32,
+                                    egui::Color32::from_rgba_unmultiplied(5, 7, 14, 240),
+                                );
+                                painter.circle_filled(c, 4.6_f32, egui::Color32::from_rgb(255, 46, 84));
+                                painter.circle_filled(c, 2.2_f32, egui::Color32::WHITE);
+                            }
                         }
                     }
                 }
@@ -1274,13 +1442,56 @@ impl SlateEditorUiState {
                                 ui.set_max_width((inner_w - 30.0).max(180.0));
                                 ui.horizontal_wrapped(|ui| {
                                     ui.colored_label(tier_diamond_color(entry.tier), "◆");
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(&entry.display_text)
-                                                .color(TEXT_LIGHT),
-                                        )
-                                        .wrap(),
-                                    );
+                                    // 將 [審判 +52% → 實得 +2] / [複製] 等動態標記拆色高亮，避免整行白字看不出強化
+                                    if let Some((base_txt, tag_tail)) = entry.display_text.split_once(" [") {
+                                        let full_tag = format!("[{}", tag_tail);
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(base_txt).color(TEXT_LIGHT),
+                                            )
+                                            .wrap(),
+                                        );
+                                        if let Some((trial_part, eff_part)) = full_tag.split_once(" → ") {
+                                            ui.colored_label(
+                                                ARCANE_CYAN,
+                                                egui::RichText::new(trial_part).strong(),
+                                            );
+                                            let eff_col = if eff_part.contains("+2")
+                                                || eff_part.contains("+3")
+                                                || eff_part.contains("+4")
+                                            {
+                                                GREEN_UP
+                                            } else {
+                                                EMBER_GOLD
+                                            };
+                                            ui.colored_label(
+                                                eff_col,
+                                                egui::RichText::new(format!("→ {}", eff_part)).strong(),
+                                            );
+                                        } else {
+                                            let tag_col = if full_tag.contains("審判自身烙印") {
+                                                EMBER_ORANGE
+                                            } else if full_tag.contains("審判") {
+                                                ARCANE_CYAN
+                                            } else if full_tag.contains("複製") {
+                                                EMBER_GOLD
+                                            } else {
+                                                TEXT_MUTED
+                                            };
+                                            ui.colored_label(
+                                                tag_col,
+                                                egui::RichText::new(full_tag).strong(),
+                                            );
+                                        }
+                                    } else {
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(&entry.display_text)
+                                                    .color(TEXT_LIGHT),
+                                            )
+                                            .wrap(),
+                                        );
+                                    }
                                 });
                             });
                         ui.add_space(3.0);
@@ -1974,6 +2185,56 @@ impl SlateEditorUiState {
                                             }
                                         }
                                     });
+                                } else if matches!(
+                                    slate_snap.kind,
+                                    SlateKind::PlutoTrial
+                                        | SlateKind::PlutoTaint
+                                        | SlateKind::PlutoExile
+                                ) && !(slate_snap.kind == SlateKind::PlutoExile && slot_i == 0)
+                                {
+                                    ui.add_space(3.0);
+                                    let is_brand_slot = match slate_snap.kind {
+                                        SlateKind::PlutoExile => slot_i >= 4,
+                                        _ => slot_i >= 2,
+                                    };
+                                    let chips: &[(&str, &str)] = if is_brand_slot {
+                                        &[
+                                            ("全部", ""),
+                                            ("至臻冥王", "pluto:sup"),
+                                            ("冥王傳奇", "pluto:leg"),
+                                            ("冥王中/小", "pluto:medmin"),
+                                            ("六神天賦", "pluto:sixgod"),
+                                            ("審判", "kw:審判"),
+                                            ("侵染", "kw:侵染"),
+                                            ("放逐", "kw:放逐"),
+                                            ("激進", "kw:激進"),
+                                            ("詛咒", "kw:詛咒"),
+                                        ]
+                                    } else {
+                                        &[
+                                            ("全部", ""),
+                                            ("至臻冥王", "pluto:sup"),
+                                            ("冥王傳奇", "pluto:leg"),
+                                            ("冥王中型", "pluto:med"),
+                                            ("冥王小型", "pluto:min"),
+                                            ("審判", "kw:審判"),
+                                            ("侵染", "kw:侵染"),
+                                            ("放逐", "kw:放逐"),
+                                            ("激進", "kw:激進"),
+                                            ("詛咒", "kw:詛咒"),
+                                        ]
+                                    };
+                                    ui.horizontal_wrapped(|ui| {
+                                        for (label, code) in chips {
+                                            let active = cat_filter == *code;
+                                            if ui.selectable_label(active, *label).clicked() {
+                                                cat_filter = (*code).to_string();
+                                                ui.data_mut(|d| {
+                                                    d.insert_temp(cat_id, cat_filter.clone());
+                                                });
+                                            }
+                                        }
+                                    });
                                 }
                                 ui.separator();
 
@@ -1993,6 +2254,15 @@ impl SlateEditorUiState {
                                         for def in &options {
                                             if !cat_filter.is_empty() {
                                                 let cat_ok = match cat_filter.as_str() {
+                                                    "pluto:sup" => def.id.starts_with("pluto_brand_"),
+                                                    "pluto:leg" => def.id.starts_with("pluto_fixed_leg_"),
+                                                    "pluto:med" => def.id.starts_with("pluto_fixed_med_"),
+                                                    "pluto:min" => def.id.starts_with("pluto_fixed_min_"),
+                                                    "pluto:medmin" => {
+                                                        def.id.starts_with("pluto_fixed_med_")
+                                                            || def.id.starts_with("pluto_fixed_min_")
+                                                    }
+                                                    "pluto:sixgod" => !def.id.starts_with("pluto_"),
                                                     "tier:core" => def.tier == TalentTier::Core,
                                                     "tier:legendary" => {
                                                         def.tier == TalentTier::LegendaryMedium
