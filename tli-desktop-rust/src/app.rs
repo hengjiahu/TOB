@@ -3798,7 +3798,74 @@ impl TliDesktopApp {
             );
             render_attr_row(ui, "技能範圍加成", &format!("{:+.1}%", sh.skill_area_pct), TEXT_LIGHT, "");
             render_attr_row(ui, "投射物數量", &format!("{:+}", sh.projectile_count), TEXT_LIGHT, "");
+            render_attr_row(
+                ui,
+                "投射物速度",
+                &format!("{:+.1}%", sh.effective_proj_speed_pct),
+                if sh.effective_proj_speed_pct.abs() > 0.1 { ARCANE_CYAN } else { TEXT_LIGHT },
+                &format!("增加 {:+.1}% × 額外 {:+.1}%（狂風僅取增加%之 60%）", sh.proj_speed_inc_pct, sh.proj_speed_more_pct),
+            );
+            render_attr_row(
+                ui,
+                "單次命中次數",
+                &format!("×{}", sh.hit_count_per_cast.max(1)),
+                if sh.hit_count_per_cast > 1 { EMBER_GOLD } else { TEXT_MUTED },
+                "多投射物散彈重疊或分段命中次數",
+            );
             render_attr_row(ui, "收割回復速度", &format!("{:+.1}%", sh.reap_recovery_pct), TEXT_LIGHT, "");
+            if sh.focus_blessing_stacks > 0 || sh.agility_blessing_stacks > 0 || sh.tenacity_blessing_stacks > 0 {
+                render_attr_row(
+                    ui,
+                    "聚能 / 靈動 / 堅韌祝福",
+                    &format!(
+                        "{}/{} · {}/{} · {}/{}",
+                        sh.focus_blessing_stacks,
+                        sh.focus_blessing_max,
+                        sh.agility_blessing_stacks,
+                        sh.agility_blessing_max,
+                        sh.tenacity_blessing_stacks,
+                        sh.tenacity_blessing_max
+                    ),
+                    EMBER_GOLD,
+                    "聚能：每層額外+5%傷害；靈動：每層+4%攻施速與額外+2%傷害；堅韌：每層額外-4%承受傷害",
+                );
+            }
+            if sh.fervor_rating > 0.0 {
+                render_attr_row(
+                    ui,
+                    "戰意值",
+                    &format!("{:.0} 點（效果 {:+.0}%）", sh.fervor_rating, sh.fervor_effect_pct),
+                    EMBER_ORANGE,
+                    "每點戰意值 +2% 攻擊與法術暴擊值（受戰意效果加成）",
+                );
+            }
+            if sh.affliction_max_pct > 0.0 {
+                render_attr_row(
+                    ui,
+                    "加劇滿層持續承傷",
+                    &format!("+{:.1}%", sh.affliction_max_pct),
+                    RARITY_PRECIOUS,
+                    "滿層加劇對敵人造成的額外持續承受傷害（真實之焰取其 65% 轉為擊中火焰額外傷害）",
+                );
+            }
+            if sh.estimated_dot_dps > 0.0 {
+                render_attr_row(
+                    ui,
+                    "持續 / 異常 DPS 估算",
+                    &format_dps_human(sh.estimated_dot_dps),
+                    EMBER_ORANGE,
+                    "含持續/異常傷害 Inc/More、加劇、苦痛糾纏詛咒與收割回復速度加成",
+                );
+            }
+            if sh.estimated_minion_dps > 0.0 {
+                render_attr_row(
+                    ui,
+                    "召喚物 / 哨衛 DPS 估算",
+                    &format_dps_human(sh.estimated_minion_dps),
+                    ARCANE_CYAN,
+                    "含召喚物/哨衛傷害、攻施速、數量上限與 [同頻共振] 攻施速連動",
+                );
+            }
         });
 
         // 5. 生存
@@ -3916,6 +3983,15 @@ impl TliDesktopApp {
                         ))
                         .strong(),
                     );
+                    ui.add_space(10.0);
+                    ui.weak("單次命中:");
+                    ui.add(
+                        egui::DragValue::new(&mut self.sandbox_bd.main_skill.hit_count_per_cast)
+                            .speed(0.1)
+                            .range(1..=20)
+                            .suffix(" 次"),
+                    )
+                    .on_hover_text("多投射物重疊命中（散彈效應）/ 單次施放或攻擊命中的次數，直接乘算至總 DPS");
                 });
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {

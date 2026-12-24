@@ -1417,19 +1417,19 @@ impl SlateEditorUiState {
             });
         });
 
-        if eval.trial_boosted_uids.contains(&uid) {
+        if let Some(&boost_pct) = eval.trial_boost_pct_by_uid.get(&uid) {
             ui.add(
                 egui::Label::new(
-                    egui::RichText::new("⚡ 受到「冥王：審判」連線增幅：詞綴效果 +70%")
+                    egui::RichText::new(format!("⚡ 受到「冥王：審判」連線增幅：詞綴效果 +{:.0}%", boost_pct))
                         .color(ARCANE_CYAN),
                 )
                 .wrap(),
             );
         }
-        if eval.taint_projected_uids.contains(&uid) {
+        if let Some(&ratio) = eval.taint_ratio_by_uid.get(&uid) {
             ui.add(
                 egui::Label::new(
-                    egui::RichText::new("🌑 受到「冥王：浸染」投影：承接 20% 烙印天賦")
+                    egui::RichText::new(format!("🌑 受到「冥王：浸染」投影：承接 {:.0}% 烙印天賦", ratio * 100.0))
                         .color(egui::Color32::from_rgb(178, 138, 255)),
                 )
                 .wrap(),
@@ -1487,7 +1487,11 @@ impl SlateEditorUiState {
                 // 2. Pluto Divinity status card + variant selector
                 if slate_snap.kind.is_pluto() {
                     let (filled, req) = slate_snap.pluto_brand_progress();
-                    let activated = filled >= req && req > 0;
+                    let activated = if slate_snap.kind == SlateKind::PlutoExile {
+                        eval.exile_activated
+                    } else {
+                        filled >= req && req > 0
+                    };
                     egui::Frame::none()
                         .fill(egui::Color32::from_rgb(24, 28, 56))
                         .stroke(egui::Stroke::new(
@@ -1511,7 +1515,7 @@ impl SlateEditorUiState {
                                     });
                                     ui.add(
                                         egui::Label::new(
-                                            egui::RichText::new("冥王神格之間連線上（正交直線）的石板，其詞綴效果提升 +70%。")
+                                            egui::RichText::new("連線上的石板詞綴效果基底 +40%（可由至高烙印強化），本板自身烙印效果 -30%。")
                                                 .small()
                                                 .color(TEXT_MUTED),
                                         )
@@ -1529,7 +1533,7 @@ impl SlateEditorUiState {
                                     ui.add(
                                         egui::Label::new(
                                             egui::RichText::new(format!(
-                                                "基礎投影比例 20% · 正交相鄰石板承接烙印天賦（目前相鄰 {} 塊）。",
+                                                "基底投影比例 12%（-88%，可由至高烙印強化）· 相鄰石板承接烙印天賦（目前相鄰 {} 塊）。",
                                                 eval.taint_projected_uids.len()
                                             ))
                                             .small()
@@ -1549,7 +1553,7 @@ impl SlateEditorUiState {
                                     ui.colored_label(
                                         TEXT_MUTED,
                                         format!(
-                                            "相鄰石板 {}/4 · 不相鄰石板 {}/4",
+                                            "相鄰石板 {}/4 · 不相鄰石板 {}/4（皆須 ≥ 4 才激活權柄）",
                                             eval.exile_counts.0, eval.exile_counts.1
                                         ),
                                     );

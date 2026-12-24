@@ -1,5 +1,5 @@
 use crate::models::{DamageBucket, ParsedAffix, VerificationStatus};
-use crate::ocr::parse_affix_line;
+use crate::ocr::{expand_affix_lines, is_scaling_affix_line, parse_affix_line};
 use crate::tlidb_slates::FULL_SLATE_TALENTS;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -1030,29 +1030,111 @@ pub struct ResolvedSlateEntry {
     pub copied_from_label: Option<String>,
 }
 
+/// 清理神格石板顯示文字以便在 calc_mod 為空時進行安全回退解析
+fn clean_slate_display_for_parse(text: &str) -> String {
+    let mut s = text.trim().to_string();
+    // Strip leading [標籤] or 【標籤】
+    loop {
+        if let Some(rest) = s.strip_prefix('[') {
+            if let Some(idx) = rest.find(']') {
+                s = rest[idx + 1..].trim_start().to_string();
+                continue;
+            }
+        }
+        if let Some(rest) = s.strip_prefix('【') {
+            if let Some(idx) = rest.find('】') {
+                s = rest[idx + '】'.len_utf8()..].trim_start().to_string();
+                continue;
+            }
+        }
+        break;
+    }
+    // Strip trailing annotations like [審判 +40%], [自訂], （神格生效上限：1）, [獨裁]
+    if let Some(idx) = s.find(" [") {
+        s.truncate(idx);
+    }
+    for marker in [
+        "（神格生效上限：1）",
+        "(神格生效上限：1)",
+        "（神格生效上限:1）",
+        "[獨裁]",
+    ] {
+        s = s.replace(marker, "");
+    }
+    s.trim().to_string()
+}
+
+/// 判斷該句是否為動態/條件/規則元詞條，不應在回退解析中被當作靜態常數詞條
+fn is_non_static_slate_clause(line: &str) -> bool {
+    let l = line.trim();
+    if l.is_empty() {
+        return true;
+    }
+    if is_scaling_affix_line(l) {
+        return true;
+    }
+    for kw in [
+        "同樣作用於",
+        "同样作用于",
+        "審判效果啟動",
+        "侵染效果啟動",
+        "放逐效果啟動",
+        "觸發 ",
+        "獲得額外效果",
+        "獲得額外基礎效果",
+        "基礎效果轉換為",
+    ] {
+        if l.contains(kw) {
+            return true;
+        }
+    }
+    false
+}
+
+/// 解析單一 ResolvedSlateEntry（優先使用 calc_mod，若為空則安全回退解析 display_text）
+fn parse_slate_entry_affixes(entry: &ResolvedSlateEntry) -> Vec<ParsedAffix> {
+    let mut lines_to_parse: Vec<String> = Vec::new();
+    if !entry.calc_mod.trim().is_empty() {
+        for line in entry.calc_mod.lines() {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() {
+                lines_to_parse.push(trimmed.to_string());
+            }
+        }
+    } else {
+        let cleaned = clean_slate_display_for_parse(&entry.display_text);
+        if !is_non_static_slate_clause(&cleaned) {
+            for sub in expand_affix_lines(&cleaned) {
+                if !is_non_static_slate_clause(&sub) {
+                    lines_to_parse.push(sub);
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    for line in lines_to_parse {
+        let mut parsed = parse_affix_line(&line, 0.96, 0.85);
+        if (entry.scale_factor - 1.0).abs() > 1e-6 {
+            for v in &mut parsed.values {
+                *v = (*v * entry.scale_factor * 100.0).round() / 100.0;
+            }
+            parsed.raw_text = format!("{} (×{:.2})", parsed.raw_text, entry.scale_factor);
+        }
+        if parsed.bucket != DamageBucket::Unclassified
+            && parsed.verification_status == VerificationStatus::Verified
+        {
+            out.push(parsed);
+        }
+    }
+    out
+}
+
 impl ResolvedSlateEntry {
     /// 檢查此詞條是否可解析為有效 DPS 計算乘區，並回傳精簡摘要（供石板面板即時驗證）
     pub fn parsed_dps_summary(&self) -> Option<String> {
-        if self.calc_mod.trim().is_empty() {
-            return None;
-        }
         let mut parts = Vec::new();
-        for line in self.calc_mod.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let mut parsed = parse_affix_line(trimmed, 0.96, 0.85);
-            if parsed.bucket == DamageBucket::Unclassified
-                || parsed.verification_status != VerificationStatus::Verified
-            {
-                continue;
-            }
-            if (self.scale_factor - 1.0).abs() > 1e-6 {
-                for v in &mut parsed.values {
-                    *v = (*v * self.scale_factor * 100.0).round() / 100.0;
-                }
-            }
+        for parsed in parse_slate_entry_affixes(self) {
             let val_str = if parsed.values.len() >= 2 {
                 format!("{:.0}-{:.0}", parsed.values[0], parsed.values[1])
             } else if let Some(&v) = parsed.values.first() {
@@ -1079,13 +1161,16 @@ impl ResolvedSlateEntry {
 pub struct SlateBoardEval {
     pub active_entries: Vec<ResolvedSlateEntry>,
     pub inactive_entries: Vec<ResolvedSlateEntry>,
-    /// 冥王：審判 連線增幅的格子與石板 UID
+    /// 冥王：審判 連線增幅的格子與石板 UID（含至臻烙印加成後的各板精確增幅百分比，如 40.0 / 50.0）
     pub trial_line_cells: HashSet<(i32, i32)>,
     pub trial_boosted_uids: HashSet<u64>,
-    /// 冥王：浸染 正交投影目標石板 UID
+    pub trial_boost_pct_by_uid: HashMap<u64, f64>,
+    /// 冥王：侵染 投影目標石板 UID 與各板精確投影比例（基礎 0.12，含至臻烙印加成）
     pub taint_projected_uids: HashSet<u64>,
-    /// 冥王：放逐 相鄰與不相鄰石板統計 (adjacent_count, non_adjacent_count)
+    pub taint_ratio_by_uid: HashMap<u64, f64>,
+    /// 冥王：放逐 相鄰與不相鄰石板統計 (adjacent_count, non_adjacent_count) 及是否達標激活
     pub exile_counts: (usize, usize),
+    pub exile_activated: bool,
 }
 
 impl SlateBoardEval {
@@ -1117,29 +1202,8 @@ impl SlateBoardEval {
     pub fn to_parsed_affixes(&self) -> Vec<(String, ParsedAffix)> {
         let mut out = Vec::new();
         for entry in &self.active_entries {
-            if entry.calc_mod.trim().is_empty() {
-                continue;
-            }
-            for line in entry.calc_mod.lines() {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let mut parsed = parse_affix_line(trimmed, 0.96, 0.85);
-                if (entry.scale_factor - 1.0).abs() > 1e-6 {
-                    for v in &mut parsed.values {
-                        *v = (*v * entry.scale_factor * 100.0).round() / 100.0;
-                    }
-                    parsed.raw_text = format!(
-                        "{} (×{:.2})",
-                        parsed.raw_text, entry.scale_factor
-                    );
-                }
-                if parsed.bucket != DamageBucket::Unclassified
-                    && parsed.verification_status == VerificationStatus::Verified
-                {
-                    out.push((entry.source_label.clone(), parsed));
-                }
+            for parsed in parse_slate_entry_affixes(entry) {
+                out.push((entry.source_label.clone(), parsed));
             }
         }
         out
@@ -1207,24 +1271,168 @@ pub fn evaluate_slate_board(board: &SlateBoard) -> SlateBoardEval {
         seen
     };
 
-    // 1. Evaluate Pluto mechanics (審判 / 浸染 / 放逐)
+    let adjacent_uids_8 = |slate: &PlacedSlate| -> HashSet<u64> {
+        let mut seen = HashSet::new();
+        for (x, y) in slate.world_cells() {
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    if dx == 0 && dy == 0 {
+                        continue;
+                    }
+                    if let Some(&uid) = cell_owner.get(&(x + dx, y + dy)) {
+                        if uid != slate.uid {
+                            seen.insert(uid);
+                        }
+                    }
+                }
+            }
+        }
+        seen
+    };
+
+    let slate_by_uid: HashMap<u64, &PlacedSlate> = board.slates.iter().map(|s| (s.uid, s)).collect();
+    let is_pluto_meta_brand = |id: &str| -> bool {
+        matches!(
+            id,
+            "pluto_brand_sup_1197"
+                | "pluto_brand_sup_1198"
+                | "pluto_brand_sup_1199"
+                | "pluto_brand_sup_1200"
+                | "pluto_brand_sup_1201"
+                | "pluto_brand_sup_1202"
+                | "pluto_brand_sup_1203"
+                | "pluto_brand_sup_1204"
+                | "pluto_brand_sup_1226"
+                | "pluto_brand_sup_1227"
+                | "pluto_brand_sup_1228"
+                | "pluto_brand_sup_1229"
+                | "pluto_brand_sup_1230"
+                | "pluto_brand_sup_1231"
+                | "pluto_brand_sup_1232"
+                | "pluto_brand_sup_1233"
+                | "pluto_brand_sup_1234"
+                | "pluto_brand_sup_1235"
+                | "pluto_brand_sup_1236"
+        )
+    };
+
+    // 1. Evaluate Pluto mechanics (審判 / 浸染 / 放逐) per TLIDB SS14 rules
     let mut pluto_taint_brands: Vec<&'static SlateTalentDef> = Vec::new();
+    let mut pluto_dynamic_entries: Vec<ResolvedSlateEntry> = Vec::new();
     for s in &board.slates {
+        let brand_ids: HashSet<&str> = s
+            .talent_ids
+            .iter()
+            .skip(2)
+            .flatten()
+            .map(|id| id.as_str())
+            .collect();
         match s.kind {
             SlateKind::PlutoTrial => {
                 let (filled, req) = s.pluto_brand_progress();
+                let activated = filled >= req && req > 0;
                 let nodes = s.world_cells();
+                let mut connected_uids: HashSet<u64> = HashSet::new();
                 for i in 0..nodes.len() {
                     for j in (i + 1)..nodes.len() {
                         for mid in orthogonal_between(nodes[i], nodes[j]) {
                             eval.trial_line_cells.insert(mid);
-                            if filled >= req && req > 0 {
+                            if activated {
                                 if let Some(&target_uid) = cell_owner.get(&mid) {
                                     if target_uid != s.uid {
-                                        eval.trial_boosted_uids.insert(target_uid);
+                                        connected_uids.insert(target_uid);
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+                if activated {
+                    let has_1197 = brand_ids.contains("pluto_brand_sup_1197");
+                    let has_1235 = brand_ids.contains("pluto_brand_sup_1235");
+                    let has_1236 = brand_ids.contains("pluto_brand_sup_1236");
+                    for &target_uid in &connected_uids {
+                        let mut boost_pct = 40.0_f64; // TLIDB SS14 審判基底 +40%
+                        if has_1197 {
+                            boost_pct += 5.0;
+                        }
+                        if let Some(target) = slate_by_uid.get(&target_uid) {
+                            if has_1235
+                                && matches!(
+                                    target.kind,
+                                    SlateKind::CornerOfDivinity | SlateKind::FallingStarlight
+                                )
+                            {
+                                boost_pct += 10.0;
+                            }
+                            if has_1236 && target.kind.is_six_god() {
+                                boost_pct += 10.0;
+                            }
+                        }
+                        eval.trial_boosted_uids.insert(target_uid);
+                        eval.trial_boost_pct_by_uid.insert(target_uid, boost_pct);
+                    }
+                    let conn_cnt = connected_uids.len();
+                    if conn_cnt > 0 {
+                        if brand_ids.contains("pluto_brand_sup_1232") {
+                            let val = 3 * conn_cnt;
+                            pluto_dynamic_entries.push(ResolvedSlateEntry {
+                                source_slate_uid: s.uid,
+                                source_label: "冥王審判 · 至高烙印".to_string(),
+                                talent_id: Some("pluto_dyn_1232".to_string()),
+                                tier: TalentTier::PlutoBrand,
+                                display_text: format!(
+                                    "審判連線 {} 塊石板：額外 +{}% 傷害",
+                                    conn_cnt, val
+                                ),
+                                calc_mod: format!("額外 +{}% 傷害", val),
+                                scale_factor: 1.0,
+                                unique_limit: false,
+                                active: true,
+                                inactive_reason: None,
+                                is_copied: false,
+                                copied_from_label: None,
+                            });
+                        }
+                        if brand_ids.contains("pluto_brand_sup_1233") {
+                            let val = 3 * conn_cnt;
+                            pluto_dynamic_entries.push(ResolvedSlateEntry {
+                                source_slate_uid: s.uid,
+                                source_label: "冥王審判 · 至高烙印".to_string(),
+                                talent_id: Some("pluto_dyn_1233".to_string()),
+                                tier: TalentTier::PlutoBrand,
+                                display_text: format!(
+                                    "審判連線 {} 塊石板：+{}% 光環效果",
+                                    conn_cnt, val
+                                ),
+                                calc_mod: format!("+{}% 光環效果", val),
+                                scale_factor: 1.0,
+                                unique_limit: false,
+                                active: true,
+                                inactive_reason: None,
+                                is_copied: false,
+                                copied_from_label: None,
+                            });
+                        }
+                        if brand_ids.contains("pluto_brand_sup_1234") {
+                            let val = 3 * conn_cnt;
+                            pluto_dynamic_entries.push(ResolvedSlateEntry {
+                                source_slate_uid: s.uid,
+                                source_label: "冥王審判 · 至高烙印".to_string(),
+                                talent_id: Some("pluto_dyn_1234".to_string()),
+                                tier: TalentTier::PlutoBrand,
+                                display_text: format!(
+                                    "審判連線 {} 塊石板：+{}% 魔靈之源效果",
+                                    conn_cnt, val
+                                ),
+                                calc_mod: format!("+{}% 魔靈之源效果", val),
+                                scale_factor: 1.0,
+                                unique_limit: false,
+                                active: true,
+                                inactive_reason: None,
+                                is_copied: false,
+                                copied_from_label: None,
+                            });
                         }
                     }
                 }
@@ -1234,18 +1442,143 @@ pub fn evaluate_slate_board(board: &SlateBoard) -> SlateBoardEval {
                 if filled >= req && req > 0 {
                     for tid in s.talent_ids.iter().skip(2).flatten() {
                         if let Some(def) = find_talent(tid) {
-                            pluto_taint_brands.push(def);
+                            if !is_pluto_meta_brand(def.id) {
+                                pluto_taint_brands.push(def);
+                            }
                         }
                     }
-                    for uid in adjacent_uids(s) {
+                    let has_1198 = brand_ids.contains("pluto_brand_sup_1198");
+                    let has_1199 = brand_ids.contains("pluto_brand_sup_1199");
+                    let has_1200 = brand_ids.contains("pluto_brand_sup_1200");
+                    let has_1201 = brand_ids.contains("pluto_brand_sup_1201");
+                    let has_1202 = brand_ids.contains("pluto_brand_sup_1202");
+                    let has_1203 = brand_ids.contains("pluto_brand_sup_1203");
+                    let has_1204 = brand_ids.contains("pluto_brand_sup_1204");
+                    let has_empty_playable_cell = cell_owner.len() < 24;
+                    let neighbors = if has_1204 {
+                        adjacent_uids_8(s)
+                    } else {
+                        adjacent_uids(s).into_iter().collect()
+                    };
+                    for uid in neighbors {
+                        let mut ratio = 0.12_f64; // TLIDB SS14 侵染基底 12% (-88%)
+                        if has_1198 {
+                            ratio += 0.12;
+                        }
+                        if has_1203 && has_empty_playable_cell {
+                            ratio += 0.30;
+                        }
+                        if let Some(target) = slate_by_uid.get(&uid) {
+                            if has_1199 && target.kind == SlateKind::PedigreeOfGods {
+                                ratio += 1.00;
+                            }
+                            if has_1200 && target.kind == SlateKind::FallingStarlight {
+                                ratio += 0.50;
+                            }
+                            if has_1201 && target.kind == SlateKind::CornerOfDivinity {
+                                ratio += 0.30;
+                            }
+                            if has_1202 && target.kind.is_six_god() {
+                                ratio += 0.30;
+                            }
+                        }
                         eval.taint_projected_uids.insert(uid);
+                        eval.taint_ratio_by_uid.insert(uid, ratio);
                     }
                 }
             }
             SlateKind::PlutoExile => {
-                let adj = adjacent_uids(s);
+                let adj = adjacent_uids(s).len();
                 let total_others = board.slates.len().saturating_sub(1);
-                eval.exile_counts = (adj.len(), total_others.saturating_sub(adj.len()));
+                let non_adj = total_others.saturating_sub(adj);
+                eval.exile_counts = (adj, non_adj);
+                let (filled, req) = s.pluto_brand_progress();
+                let activated = filled >= req && req > 0 && adj >= 4 && non_adj >= 4;
+                eval.exile_activated = activated;
+                if activated {
+                    if brand_ids.contains("pluto_brand_sup_1226") {
+                        let val = 3 * adj;
+                        pluto_dynamic_entries.push(ResolvedSlateEntry {
+                            source_slate_uid: s.uid,
+                            source_label: "冥王放逐 · 至高烙印".to_string(),
+                            talent_id: Some("pluto_dyn_1226".to_string()),
+                            tier: TalentTier::PlutoBrand,
+                            display_text: format!("放逐相鄰 {} 塊石板：+{}% 光環效果", adj, val),
+                            calc_mod: format!("+{}% 光環效果", val),
+                            scale_factor: 1.0,
+                            unique_limit: false,
+                            active: true,
+                            inactive_reason: None,
+                            is_copied: false,
+                            copied_from_label: None,
+                        });
+                    }
+                    if brand_ids.contains("pluto_brand_sup_1227") {
+                        let val = 3 * adj;
+                        pluto_dynamic_entries.push(ResolvedSlateEntry {
+                            source_slate_uid: s.uid,
+                            source_label: "冥王放逐 · 至高烙印".to_string(),
+                            talent_id: Some("pluto_dyn_1227".to_string()),
+                            tier: TalentTier::PlutoBrand,
+                            display_text: format!(
+                                "放逐相鄰 {} 塊石板：+{}% 魔力封印補償",
+                                adj, val
+                            ),
+                            calc_mod: format!("+{}% 魔力封印補償", val),
+                            scale_factor: 1.0,
+                            unique_limit: false,
+                            active: true,
+                            inactive_reason: None,
+                            is_copied: false,
+                            copied_from_label: None,
+                        });
+                    }
+                    if brand_ids.contains("pluto_brand_sup_1231") {
+                        pluto_dynamic_entries.push(ResolvedSlateEntry {
+                            source_slate_uid: s.uid,
+                            source_label: "冥王放逐 · 至高烙印".to_string(),
+                            talent_id: Some("pluto_dyn_1231".to_string()),
+                            tier: TalentTier::PlutoBrand,
+                            display_text: format!(
+                                "放逐相鄰 {} 塊石板：+{}% 元素抗性上限",
+                                adj, adj
+                            ),
+                            calc_mod: format!("+{}% 元素抗性上限", adj),
+                            scale_factor: 1.0,
+                            unique_limit: false,
+                            active: true,
+                            inactive_reason: None,
+                            is_copied: false,
+                            copied_from_label: None,
+                        });
+                    }
+                    let compounded_pct = (1.03_f64.powi(non_adj as i32) - 1.0) * 100.0;
+                    for (bid, stat_zh, dyn_id) in [
+                        ("pluto_brand_sup_1228", "護甲值", "pluto_dyn_1228"),
+                        ("pluto_brand_sup_1229", "閃避值", "pluto_dyn_1229"),
+                        ("pluto_brand_sup_1230", "最大護盾", "pluto_dyn_1230"),
+                    ] {
+                        if brand_ids.contains(bid) {
+                            pluto_dynamic_entries.push(ResolvedSlateEntry {
+                                source_slate_uid: s.uid,
+                                source_label: "冥王放逐 · 至高烙印".to_string(),
+                                talent_id: Some(dyn_id.to_string()),
+                                tier: TalentTier::PlutoBrand,
+                                display_text: format!(
+                                    "放逐不相鄰 {} 塊石板：額外 +{:.2}% {}（疊乘）",
+                                    non_adj, compounded_pct, stat_zh
+                                ),
+                                calc_mod: format!("額外 +{:.2}% {}", compounded_pct, stat_zh),
+                                scale_factor: 1.0,
+                                unique_limit: false,
+                                active: true,
+                                inactive_reason: None,
+                                is_copied: false,
+                                copied_from_label: None,
+                            });
+                        }
+                    }
+                }
             }
             _ => {}
         }
@@ -1266,8 +1599,8 @@ pub fn evaluate_slate_board(board: &SlateBoard) -> SlateBoardEval {
     let mut raw_entries: Vec<ResolvedSlateEntry> = Vec::new();
 
     for s in &board.slates {
-        let boosted = eval.trial_boosted_uids.contains(&s.uid);
-        let scale = if boosted { 1.70 } else { 1.0 };
+        let boost_pct = eval.trial_boost_pct_by_uid.get(&s.uid).copied();
+        let scale = boost_pct.map(|p| 1.0 + p / 100.0).unwrap_or(1.0);
         let label = if s.kind.is_six_god() {
             format!("{}({})", s.kind.short_label_zh(), s.god.short_zh())
         } else {
@@ -1276,7 +1609,10 @@ pub fn evaluate_slate_board(board: &SlateBoard) -> SlateBoardEval {
         slate_labels.insert(s.uid, label.clone());
 
         let mut list = Vec::new();
-        for tid in s.talent_ids.iter().flatten() {
+        for (slot_idx, tid_opt) in s.talent_ids.iter().enumerate() {
+            let Some(tid) = tid_opt.as_deref() else {
+                continue;
+            };
             if let Some(def) = find_talent(tid) {
                 list.push(InherentItem {
                     talent_id: Some(def.id.to_string()),
@@ -1285,8 +1621,34 @@ pub fn evaluate_slate_board(board: &SlateBoard) -> SlateBoardEval {
                     calc_mod: def.calc_mod.to_string(),
                     unique_limit: def.unique_limit,
                 });
-                let disp = if boosted {
-                    format!("{} [審判 +70%]", def.text)
+
+                // 冥王：審判 自身烙印天賦效果 -30%（slot_idx >= 2）
+                let is_trial_own_brand = s.kind == SlateKind::PlutoTrial && slot_idx >= 2;
+                let entry_scale = if is_trial_own_brand {
+                    scale * 0.70
+                } else {
+                    scale
+                };
+
+                // 冥王：放逐 權柄（slot_idx == 0）須同時滿足烙印填滿 + 相鄰 >= 4 + 不相鄰 >= 4
+                let (entry_active, entry_inactive_reason) =
+                    if s.kind == SlateKind::PlutoExile && slot_idx == 0 && !eval.exile_activated {
+                        let (filled, req) = s.pluto_brand_progress();
+                        (
+                            false,
+                            Some(format!(
+                                "冥王放逐未激活（需烙印 {}/{}、相鄰 {}/4、不相鄰 {}/4）",
+                                filled, req, eval.exile_counts.0, eval.exile_counts.1
+                            )),
+                        )
+                    } else {
+                        (true, None)
+                    };
+
+                let disp = if let Some(p) = boost_pct {
+                    format!("{} [審判 +{:.0}%]", def.text, p)
+                } else if is_trial_own_brand {
+                    format!("{} [審判自身烙印 -30%]", def.text)
                 } else {
                     def.text.to_string()
                 };
@@ -1297,10 +1659,10 @@ pub fn evaluate_slate_board(board: &SlateBoard) -> SlateBoardEval {
                     tier: def.tier,
                     display_text: disp,
                     calc_mod: def.calc_mod.to_string(),
-                    scale_factor: scale,
+                    scale_factor: entry_scale,
                     unique_limit: def.unique_limit,
-                    active: true,
-                    inactive_reason: None,
+                    active: entry_active,
+                    inactive_reason: entry_inactive_reason,
                     is_copied: false,
                     copied_from_label: None,
                 });
@@ -1326,8 +1688,8 @@ pub fn evaluate_slate_board(board: &SlateBoard) -> SlateBoardEval {
                 source_label: label.clone(),
                 talent_id: None,
                 tier: TalentTier::Medium,
-                display_text: if boosted {
-                    format!("{} [自訂·審判 +70%]", trimmed)
+                display_text: if let Some(p) = boost_pct {
+                    format!("{} [自訂·審判 +{:.0}%]", trimmed, p)
                 } else {
                     format!("{} [自訂]", trimmed)
                 },
@@ -1345,9 +1707,11 @@ pub fn evaluate_slate_board(board: &SlateBoard) -> SlateBoardEval {
 
     // 3. Adjacency-copying slates: 星星蛾火 / 蛾火燎原之刻 / 寰空神隙 / 眾星歸所
     for s in &board.slates {
-        let boosted = eval.trial_boosted_uids.contains(&s.uid);
-        let scale = if boosted { 1.70 } else { 1.0 };
-        let trial_suffix = if boosted { " · 審判 +70%" } else { "" };
+        let boost_pct = eval.trial_boost_pct_by_uid.get(&s.uid).copied();
+        let scale = boost_pct.map(|p| 1.0 + p / 100.0).unwrap_or(1.0);
+        let trial_suffix = boost_pct
+            .map(|p| format!(" · 審判 +{:.0}%", p))
+            .unwrap_or_default();
         match s.kind {
             SlateKind::MothFire => {
                 // 複製指定方向相鄰石板的「最後一條非核心天賦」
@@ -1492,18 +1856,24 @@ pub fn evaluate_slate_board(board: &SlateBoard) -> SlateBoardEval {
         }
     }
 
-    // 4. Pluto Taint 20% projection onto each orthogonally adjacent slate
+    // 4. Pluto Taint dynamic projection (12% base + Supreme Brands) onto each neighbor slate
     if !pluto_taint_brands.is_empty() && !eval.taint_projected_uids.is_empty() {
         for &target_uid in &eval.taint_projected_uids {
+            let ratio = eval
+                .taint_ratio_by_uid
+                .get(&target_uid)
+                .copied()
+                .unwrap_or(0.12);
+            let pct_lbl = (ratio * 100.0).round() as i32;
             for &brand in &pluto_taint_brands {
                 raw_entries.push(ResolvedSlateEntry {
                     source_slate_uid: target_uid,
-                    source_label: "冥王浸染投影(20%)".to_string(),
+                    source_label: format!("冥王浸染投影({}%)", pct_lbl),
                     talent_id: Some(format!("taint_{}_{}", target_uid, brand.id)),
                     tier: TalentTier::PlutoBrand,
-                    display_text: format!("{} [浸染 20% 投影]", brand.text),
+                    display_text: format!("{} [浸染 {}% 投影]", brand.text, pct_lbl),
                     calc_mod: brand.calc_mod.to_string(),
-                    scale_factor: 0.20,
+                    scale_factor: ratio,
                     unique_limit: false,
                     active: true,
                     inactive_reason: None,
@@ -1514,16 +1884,24 @@ pub fn evaluate_slate_board(board: &SlateBoard) -> SlateBoardEval {
         }
     }
 
+    // 4b. Append dynamic Pluto Supreme Brand entries (Trial per-connected / Exile per-adj & non-adj)
+    raw_entries.extend(pluto_dynamic_entries);
+
     // 5. Deduplicate unique-limit affixes (`神格生效上限：1` / `限1`) -> ONLY active ONCE!
     let mut seen_unique: HashSet<String> = HashSet::new();
     for mut entry in raw_entries {
+        if !entry.active {
+            eval.inactive_entries.push(entry);
+            continue;
+        }
         let is_unique = entry.unique_limit || text_has_unique_limit(&entry.display_text);
         if is_unique {
             entry.unique_limit = true;
             let key = unique_dedup_key(entry.talent_id.as_deref(), &entry.display_text);
             if !seen_unique.insert(key) {
                 entry.active = false;
-                entry.inactive_reason = Some("超過「限1 / 神格生效上限：1」限制（僅生效一次）".to_string());
+                entry.inactive_reason =
+                    Some("超過「限1 / 神格生效上限：1」限制（僅生效一次）".to_string());
                 eval.inactive_entries.push(entry);
                 continue;
             }

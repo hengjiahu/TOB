@@ -48,6 +48,8 @@ pub enum DamageBucket {
     DamageMitigation,
     SkillAreaPct,
     ProjectileCount,
+    ProjectileSpeedPct,
+    MoreProjectileSpeedPct,
     MoveSpeedPct,
     MoreMoveSpeedPct,
     ReapRecoveryPct,
@@ -110,6 +112,8 @@ impl DamageBucket {
             DamageBucket::DamageMitigation => "傷害減免",
             DamageBucket::SkillAreaPct => "技能範圍",
             DamageBucket::ProjectileCount => "投射物數量",
+            DamageBucket::ProjectileSpeedPct => "投射物速度 (Inc)",
+            DamageBucket::MoreProjectileSpeedPct => "額外投射物速度 (More)",
             DamageBucket::MoveSpeedPct => "移動速度 (Inc)",
             DamageBucket::MoreMoveSpeedPct => "額外移動速度 (More)",
             DamageBucket::ReapRecoveryPct => "收割冷卻回復",
@@ -1062,6 +1066,9 @@ pub struct SkillSetup {
     pub support_more_multipliers_pct: Vec<f64>,
     #[serde(default = "default_support_names")]
     pub support_names: Vec<String>,
+    /// 單次施法命中段數（多投射物霰彈 / 重疊爆炸命中數，預設 1）
+    #[serde(default = "default_hit_count_per_cast")]
+    pub hit_count_per_cast: u32,
     pub verification_status: VerificationStatus,
 }
 
@@ -1117,6 +1124,10 @@ fn default_skill_icon_url() -> String {
         .to_string()
 }
 
+fn default_hit_count_per_cast() -> u32 {
+    1
+}
+
 impl SkillSetup {
     /// 全新空白主技能設定（未裝備任何主動技能時使用）
     pub fn blank() -> Self {
@@ -1133,6 +1144,7 @@ impl SkillSetup {
             base_crit_damage_pct: 150.0,
             support_more_multipliers_pct: Vec::new(),
             support_names: Vec::new(),
+            hit_count_per_cast: 1,
             verification_status: VerificationStatus::Unverified,
         }
     }
@@ -1153,6 +1165,7 @@ impl Default for SkillSetup {
             base_crit_damage_pct: 150.0,
             support_more_multipliers_pct: vec![25.0, 20.0, 15.0],
             support_names: default_support_names(),
+            hit_count_per_cast: 1,
             verification_status: VerificationStatus::Unverified,
         }
     }
