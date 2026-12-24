@@ -1034,10 +1034,15 @@ fn show_active_tree_editor(
         })
         .collect();
 
+    let dealloc_warn = egui::Color32::from_rgb(251, 146, 60);
     let mut hover_preview_pts: std::collections::BTreeMap<(u8, u8, bool), u8> = Default::default();
     let mut hover_chain_edges: std::collections::BTreeSet<((u8, u8), (u8, u8))> = Default::default();
     let mut hovered_autofill_delta: Option<u32> = None;
     let mut hovered_alloc_err: Option<&'static str> = None;
+    let mut hover_dealloc_pts: std::collections::BTreeMap<(u8, u8, bool), u8> = Default::default();
+    let mut hover_dealloc_edges: std::collections::BTreeSet<((u8, u8), (u8, u8))> = Default::default();
+    let mut hovered_cascade_dealloc_delta: Option<u32> = None;
+    let mut hovered_dealloc_err: Option<&'static str> = None;
 
     if state.placement_mode == PlacementMode::None {
         if let Some((h_idx, _)) = node_resps.iter().enumerate().find(|(_, r)| r.hovered()) {
@@ -1072,10 +1077,48 @@ fn show_active_tree_editor(
                     hovered_alloc_err = Some(err);
                 }
             }
+
+            // 若目前懸停節點已投入點數，同步預覽右鍵退點（含連動退回相依連線節點）
+            if board.node_points(slot_idx, h_node.x, h_node.y, h_node.is_reflected) > 0 {
+                match board.plan_deallocate_with_dependents_in(
+                    slot_idx,
+                    &nodes,
+                    h_node.x,
+                    h_node.y,
+                    h_node.is_reflected,
+                ) {
+                    Ok(dplan) if dplan.len() > 1 => {
+                        let total_removed: u32 = dplan.iter().map(|s| s.removed() as u32).sum();
+                        hovered_cascade_dealloc_delta = Some(total_removed);
+                        if hover_preview_pts.is_empty() {
+                            for step in &dplan {
+                                hover_dealloc_pts
+                                    .insert((step.x, step.y, step.is_reflected), step.to_points);
+                            }
+                            for node in &nodes {
+                                if !node.is_reflected {
+                                    if let Some((px, py)) = node.prereq {
+                                        if hover_dealloc_pts.contains_key(&(node.x, node.y, false))
+                                            && hover_dealloc_pts.contains_key(&(px, py, false))
+                                        {
+                                            hover_dealloc_edges
+                                                .insert(((px, py), (node.x, node.y)));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        hovered_dealloc_err = Some(err);
+                    }
+                }
+            }
         }
     }
 
-    // 4. 繪製前置連線（懸停可自動補滿的前置鏈時以綠色發光高亮）
+    // 4. 繪製前置連線（懸停可自動補滿的前置鏈時以綠色高亮；懸停將連動退點時以橘色警示高亮）
     for node in &nodes {
         if let Some((px, py)) = node.prereq {
             let p1 = cell_pos(px, py);
@@ -1093,6 +1136,12 @@ fn show_active_tree_editor(
                     egui::Stroke::new(6.0_f32, egui::Color32::from_rgba_unmultiplied(74, 222, 128, 70)),
                 );
                 painter.line_segment([p1, p2], egui::Stroke::new(3.2_f32, GREEN_UP));
+            } else if hover_dealloc_edges.contains(&((px, py), (node.x, node.y))) {
+                painter.line_segment(
+                    [p1, p2],
+                    egui::Stroke::new(6.0_f32, egui::Color32::from_rgba_unmultiplied(251, 146, 60, 70)),
+                );
+                painter.line_segment([p1, p2], egui::Stroke::new(3.2_f32, dealloc_warn));
             } else {
                 let stroke = if a_pts >= a_max && b_pts > 0 {
                     egui::Stroke::new(3.0_f32, egui::Color32::from_rgb(203, 213, 225))
@@ -1134,6 +1183,9 @@ fn show_active_tree_editor(
             .plan_allocate_with_prereqs_in(slot_idx, &nodes, node.x, node.y, node.is_reflected)
             .is_ok();
         let preview_pts = hover_preview_pts
+            .get(&(node.x, node.y, node.is_reflected))
+            .copied();
+        let dealloc_preview_pts = hover_dealloc_pts
             .get(&(node.x, node.y, node.is_reflected))
             .copied();
         let search_hit = !query_lower.is_empty()
@@ -1217,6 +1269,8 @@ fn show_active_tree_editor(
             (egui::Color32::from_rgb(48, 26, 66), RARITY_LEGENDARY, 2.6)
         } else if preview_pts.is_some() {
             (egui::Color32::from_rgb(36, 114, 62), GREEN_UP, 2.6)
+        } else if dealloc_preview_pts.is_some() {
+            (egui::Color32::from_rgb(122, 54, 28), dealloc_warn, 2.6)
         } else if pts > 0 {
             (
                 egui::Color32::from_rgb(235, 238, 244),
@@ -1243,7 +1297,7 @@ fn show_active_tree_editor(
             )
         };
 
-        // 搜尋命中／前置自動補滿預覽／懸停發光外環
+        // 搜尋命中／前置自動補滿預覽／連動退點警示預覽／懸停發光外環
         if search_hit {
             painter.circle_stroke(center, draw_r + 5.0, egui::Stroke::new(2.5_f32, EMBER_GOLD));
         } else if preview_pts.is_some() {
@@ -1253,6 +1307,13 @@ fn show_active_tree_editor(
                 egui::Stroke::new(4.0_f32, egui::Color32::from_rgba_unmultiplied(74, 222, 128, 85)),
             );
             painter.circle_stroke(center, draw_r + 3.0, egui::Stroke::new(2.0_f32, GREEN_UP));
+        } else if dealloc_preview_pts.is_some() {
+            painter.circle_stroke(
+                center,
+                draw_r + 4.5,
+                egui::Stroke::new(4.0_f32, egui::Color32::from_rgba_unmultiplied(251, 146, 60, 85)),
+            );
+            painter.circle_stroke(center, draw_r + 3.0, egui::Stroke::new(2.0_f32, dealloc_warn));
         } else if hovered {
             painter.circle_stroke(center, draw_r + 4.0, egui::Stroke::new(2.0_f32, GREEN_UP));
         }
@@ -1271,7 +1332,7 @@ fn show_active_tree_editor(
             node.def.icon_url
         };
         if let Some(tex) = icons.get_or_request(&ctx, icon_url) {
-            let tint = if is_prism_here || is_inv_here || preview_pts.is_some() {
+            let tint = if is_prism_here || is_inv_here || preview_pts.is_some() || dealloc_preview_pts.is_some() {
                 egui::Color32::WHITE
             } else if pts > 0 {
                 // 已點亮節點在淺白底色上以深色顯示清晰剪影
@@ -1306,9 +1367,9 @@ fn show_active_tree_editor(
             );
         }
 
-        // 底部點數標籤藥丸框（如 0/3、3/3；前置自動補滿預覽時顯示預覽點數並以綠色高亮）
+        // 底部點數標籤藥丸框（如 0/3、3/3；自動補滿預覽以綠色高亮，連動退點預覽以橘色高亮）
         if !is_prism_here && !is_inv_here {
-            let shown_pts = preview_pts.unwrap_or(pts);
+            let shown_pts = preview_pts.or(dealloc_preview_pts).unwrap_or(pts);
             let pill_center = egui::pos2(center.x, center.y + draw_r + 6.0);
             let pill_rect = egui::Rect::from_center_size(pill_center, egui::vec2(34.0, 15.0));
             painter.rect_filled(
@@ -1316,6 +1377,8 @@ fn show_active_tree_editor(
                 egui::Rounding::same(6.0),
                 if preview_pts.is_some() {
                     egui::Color32::from_rgb(18, 42, 28)
+                } else if dealloc_preview_pts.is_some() {
+                    egui::Color32::from_rgb(56, 26, 16)
                 } else {
                     egui::Color32::from_rgb(18, 20, 26)
                 },
@@ -1324,9 +1387,15 @@ fn show_active_tree_editor(
                 pill_rect,
                 egui::Rounding::same(6.0),
                 egui::Stroke::new(
-                    if preview_pts.is_some() { 1.3_f32 } else { 1.0_f32 },
+                    if preview_pts.is_some() || dealloc_preview_pts.is_some() {
+                        1.3_f32
+                    } else {
+                        1.0_f32
+                    },
                     if preview_pts.is_some() {
                         GREEN_UP
+                    } else if dealloc_preview_pts.is_some() {
+                        dealloc_warn
                     } else if pts > 0 {
                         EMBER_GOLD
                     } else {
@@ -1341,6 +1410,8 @@ fn show_active_tree_editor(
                 egui::FontId::proportional(10.5),
                 if preview_pts.is_some() {
                     GREEN_UP
+                } else if dealloc_preview_pts.is_some() {
+                    dealloc_warn
                 } else if pts > 0 {
                     EMBER_GOLD
                 } else {
@@ -1555,7 +1626,23 @@ fn show_active_tree_editor(
                         if pts < node.effective_max_points {
                             ui.label(
                                 egui::RichText::new(format!("無法加點：{}", err_msg))
-                                    .color(egui::Color32::from_rgb(251, 146, 60))
+                                    .color(dealloc_warn)
+                                    .small(),
+                            );
+                        }
+                    }
+                    if let Some(removed) = hovered_cascade_dealloc_delta {
+                        ui.label(
+                            egui::RichText::new(format!("右鍵將連動退回相依連線節點（共退回 -{} 點）", removed))
+                                .color(dealloc_warn)
+                                .small()
+                                .strong(),
+                        );
+                    } else if let Some(err_msg) = hovered_dealloc_err {
+                        if pts > 0 {
+                            ui.label(
+                                egui::RichText::new(format!("無法退點：{}", err_msg))
+                                    .color(TEXT_MUTED)
                                     .small(),
                             );
                         }
@@ -1579,7 +1666,7 @@ fn show_active_tree_editor(
         }
     }
 
-    // 執行延遲狀態變更（左鍵支援自動補滿前置連線）
+    // 執行延遲狀態變更（左鍵支援自動補滿前置連線；右鍵支援連動退回相依連線節點）
     if let Some((x, y, is_ref)) = action_alloc {
         if board.allocate_node_with_prereqs(slot_idx, x, y, is_ref).is_ok() {
             state.status_msg = None;
@@ -1587,7 +1674,7 @@ fn show_active_tree_editor(
         }
     }
     if let Some((x, y, is_ref)) = action_dealloc {
-        if board.deallocate_node(slot_idx, x, y, is_ref) {
+        if board.deallocate_node_with_dependents(slot_idx, x, y, is_ref).is_ok() {
             state.status_msg = None;
             changed = true;
         }

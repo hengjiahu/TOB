@@ -1,7 +1,7 @@
 use crate::assets::{default_gear_slot_icon_url, IconCache};
 use crate::models::{
-    parse_template_ranges, EquipmentItem, GearAffixEntry, GearAffixSection, GearKind, GearSlot,
-    ParsedAffix, VerificationStatus,
+    parse_template_ranges, BuildContext, EquipmentItem, GearAffixEntry, GearAffixSection,
+    GearKind, GearSlot, ParsedAffix, VerificationStatus,
 };
 use crate::ocr::parse_affix_block;
 use crate::tlidb_crafted::{
@@ -384,6 +384,7 @@ pub fn show_gear_editor_modal(
     ctx: &egui::Context,
     slot: GearSlot,
     state: &mut GearEditorState,
+    build_ctx: &BuildContext,
     icon_cache: &mut IconCache,
     is_currently_equipped: bool,
     vorax_conflict_slot: Option<GearSlot>,
@@ -424,6 +425,7 @@ pub fn show_gear_editor_modal(
                 ctx,
                 slot,
                 state,
+                build_ctx,
                 icon_cache,
                 is_currently_equipped,
                 vorax_conflict_slot,
@@ -970,6 +972,7 @@ fn show_item_editor_view(
     ctx: &egui::Context,
     slot: GearSlot,
     state: &mut GearEditorState,
+    build_ctx: &BuildContext,
     icon_cache: &mut IconCache,
     is_currently_equipped: bool,
     vorax_conflict_slot: Option<GearSlot>,
@@ -1179,6 +1182,7 @@ fn show_item_editor_view(
                                 ctx,
                                 slot,
                                 state,
+                                build_ctx,
                                 icon_cache,
                                 is_currently_equipped,
                                 vorax_blocked,
@@ -2343,6 +2347,7 @@ fn show_right_live_preview_card(
     ctx: &egui::Context,
     slot: GearSlot,
     state: &mut GearEditorState,
+    build_ctx: &BuildContext,
     icon_cache: &mut IconCache,
     is_currently_equipped: bool,
     vorax_blocked: bool,
@@ -2406,13 +2411,29 @@ fn show_right_live_preview_card(
 
     let preview_item = state.build_equipment_item(slot);
     let is_weapon_slot = matches!(slot, GearSlot::WeaponMain | GearSlot::WeaponOff);
+    let mut has_extra_weapon_line = false;
     if is_weapon_slot {
-        let (dmg_arr, _) = crate::calculator::compute_weapon_damage(&preview_item, 0.0);
-        let (w_crit, _) = crate::calculator::compute_weapon_crit_rating(&preview_item, true);
-        let w_aspd = crate::calculator::compute_weapon_attack_speed(&preview_item).map(|(s, _)| s);
+        let panel = crate::calculator::compute_effective_weapon_panel(build_ctx, slot, &preview_item);
+        let dmg_arr = panel.final_dmg;
+        let w_crit = panel.final_crit_rating;
+        let w_aspd = panel.final_attack_speed;
         let total_min: f64 = dmg_arr.iter().map(|(mn, _)| *mn).sum();
         let total_max: f64 = dmg_arr.iter().map(|(_, mx)| *mx).sum();
         let total_avg = (total_min + total_max) * 0.5;
+        let local_avg: f64 = panel
+            .local_dmg
+            .iter()
+            .map(|(mn, mx)| (mn + mx) * 0.5)
+            .sum();
+        let has_cross_mods = !panel.active_modifiers.is_empty();
+        has_extra_weapon_line = has_cross_mods;
+        let title = if slot == GearSlot::WeaponMain && has_cross_mods {
+            "⚔ 主手武器最終面板（含跨部位加成）"
+        } else if slot == GearSlot::WeaponOff && has_cross_mods {
+            "⚔ 副手武器最終面板（含跨部位加成）"
+        } else {
+            "⚔ 武器計算後面板（含本地詞綴）"
+        };
         let elem_specs: [(&str, egui::Color32); 5] = [
             ("物理", TEXT_LIGHT),
             ("閃電", egui::Color32::from_rgb(102, 217, 255)),
@@ -2430,7 +2451,7 @@ fn show_right_live_preview_card(
             .show(ui, |ui| {
                 ui.colored_label(
                     EMBER_GOLD,
-                    egui::RichText::new("⚔ 武器計算後面板（含本地詞綴）")
+                    egui::RichText::new(title)
                         .strong()
                         .size(scaled_size(ui, 11.0)),
                 );
@@ -2462,6 +2483,7 @@ fn show_right_live_preview_card(
                         ui.colored_label(
                             ARCANE_CYAN,
                             egui::RichText::new(format!("均傷 {:.1}", total_avg))
+                                .strong()
                                 .size(scaled_size(ui, 10.8)),
                         );
                     }
@@ -2486,6 +2508,16 @@ fn show_right_live_preview_card(
                             .size(scaled_size(ui, 10.8)),
                     );
                 });
+                if has_cross_mods {
+                    let mut note = format!("已套用：{}", panel.active_modifiers.join(" · "));
+                    if (total_avg - local_avg).abs() > 0.1 {
+                        note.push_str(&format!("（本體均傷 {:.1}）", local_avg));
+                    }
+                    ui.colored_label(
+                        TEXT_MUTED,
+                        egui::RichText::new(note).size(scaled_size(ui, 10.0)),
+                    );
+                }
             });
     }
 
@@ -2494,7 +2526,7 @@ fn show_right_live_preview_card(
     // Live Rendered Affix List
     egui::ScrollArea::vertical()
         .id_salt("gear_right_preview_scroll")
-        .max_height((body_h - if is_weapon_slot { 248.0 } else { 170.0 }).max(130.0))
+        .max_height((body_h - if is_weapon_slot { if has_extra_weapon_line { 268.0 } else { 248.0 } } else { 170.0 }).max(120.0))
         .show(ui, |ui| {
             if state.entries.is_empty() {
                 ui.weak("尚未添加詞綴，請從左側選擇基礎詞、前綴、後綴或侵蝕詞綴。");

@@ -991,7 +991,7 @@ pub const DESTINY_DEFS: &[DestinyDef] = &[
     DestinyDef {
         id: "dual_kismet_banshee", name: "雙生天命：報喪女妖", destiny_type: DestinyType::DualKismet, is_medium: true,
         category: "法術", pair_key: "dual_kismet_banshee",
-        affix_text: "如果契約板上存在兩個該天命，啟動以下效果：\n第一次施加惡兆時，額外施加2層惡兆\n對被惡兆影響的敵人施加虛弱", icon_url: "https://www.91tob.com/destiny-icons/icons/dual_kismet_banshee.webp",
+        affix_text: "如果契約板上存在兩個該天命，啟動以下效果：\n觸發惡兆後，額外+15% 收割時間，持續2 秒\n觸發惡兆時，對周圍 3 個非勁敵施加3 層惡兆", icon_url: "https://www.91tob.com/destiny-icons/icons/dual_kismet_banshee.webp",
     },
     DestinyDef {
         id: "dual_kismet_bird_in_a_pond", name: "雙生天命：池中鳥", destiny_type: DestinyType::DualKismet, is_medium: true,
@@ -1017,11 +1017,6 @@ pub const DESTINY_DEFS: &[DestinyDef] = &[
         id: "dual_kismet_dark_moon", name: "雙生天命：暗月", destiny_type: DestinyType::DualKismet, is_medium: true,
         category: "召喚", pair_key: "dual_kismet_dark_moon",
         affix_text: "如果契約板上存在兩個該天命，啟動以下效果：\n擁有20級腐化之靈的魔靈之源效果\n+30%魔靈之源效果", icon_url: "https://www.91tob.com/destiny-icons/icons/dual_kismet_dark_moon.webp",
-    },
-    DestinyDef {
-        id: "dual_kismet_destiny_27s_betrayal", name: "雙生天命：命運的背叛", destiny_type: DestinyType::DualKismet, is_medium: true,
-        category: "通用", pair_key: "dual_kismet_destiny_27s_betrayal",
-        affix_text: "如果契約板上存在兩個該天命，啟動以下效果：解夢獲得的負面效果改為正面效果", icon_url: "https://www.91tob.com/destiny-icons/icons/dual_kismet_destiny_27s_betrayal.webp",
     },
     DestinyDef {
         id: "dual_kismet_echidna", name: "雙生天命：針鼴", destiny_type: DestinyType::DualKismet, is_medium: true,
@@ -1071,7 +1066,7 @@ pub const DESTINY_DEFS: &[DestinyDef] = &[
     DestinyDef {
         id: "dual_kismet_hanging_bird", name: "雙生天命：倒吊鳥", destiny_type: DestinyType::DualKismet, is_medium: true,
         category: "生存", pair_key: "dual_kismet_hanging_bird",
-        affix_text: "如果契約板上存在兩個該天命，啟動以下效果：\n至少擁有3層偏斜時，閃避幸運\n額外-50%閃避值", icon_url: "https://www.91tob.com/destiny-icons/icons/dual_kismet_hanging_bird.webp",
+        affix_text: "如果契約板上存在兩個該天命，啟動以下效果：\n至少擁有3 層偏斜時，傷害幸運", icon_url: "https://www.91tob.com/destiny-icons/icons/dual_kismet_hanging_bird.webp",
     },
     DestinyDef {
         id: "dual_kismet_hatch_out", name: "雙生天命：破殼", destiny_type: DestinyType::DualKismet, is_medium: true,
@@ -1156,7 +1151,7 @@ pub const DESTINY_DEFS: &[DestinyDef] = &[
     DestinyDef {
         id: "dual_kismet_pointer", name: "雙生天命：指針", destiny_type: DestinyType::DualKismet, is_medium: true,
         category: "通用", pair_key: "dual_kismet_pointer",
-        affix_text: "如果契約板上存在兩個該天命，啟動以下效果：\n+1偏斜上限\n額外擁有1層偏斜", icon_url: "https://www.91tob.com/destiny-icons/icons/dual_kismet_pointer.webp",
+        affix_text: "如果契約板上存在兩個該天命，啟動以下效果：\n+1 偏斜上限\n每有1 層偏斜，+8% 閃避值", icon_url: "https://www.91tob.com/destiny-icons/icons/dual_kismet_pointer.webp",
     },
     DestinyDef {
         id: "dual_kismet_prophet", name: "雙生天命：預言家", destiny_type: DestinyType::DualKismet, is_medium: true,
@@ -1254,9 +1249,9 @@ pub const DESTINY_DEFS: &[DestinyDef] = &[
         affix_text: "如果契約板上存在兩個該天命，啟動以下效果：\n護盾滿時，移除所有護盾，額外+20%最大魔力，額外+10%法術傷害，持續4秒", icon_url: "https://www.91tob.com/destiny-icons/icons/dual_kismet_witch_27s_cauldron.webp",
     },
     DestinyDef {
-        id: "dual_kismet_wraith", name: "雙生天命：伥鬼", destiny_type: DestinyType::DualKismet, is_medium: true,
+        id: "dual_kismet_wraith", name: "雙生天命：倀鬼", destiny_type: DestinyType::DualKismet, is_medium: true,
         category: "通用", pair_key: "dual_kismet_wraith",
-        affix_text: "如果契約板上存在兩個該天命，啟動以下效果：\n附加25%非腐蝕傷害的腐蝕傷害", icon_url: "https://www.91tob.com/destiny-icons/icons/dual_kismet_wraith.webp",
+        affix_text: "如果契約板上存在兩個該天命，啟動以下效果：\n附加25% 非腐蝕傷害的腐蝕傷害", icon_url: "https://www.91tob.com/destiny-icons/icons/dual_kismet_wraith.webp",
     },
     DestinyDef {
         id: "kismet_ascetic", name: "天命：苦行者", destiny_type: DestinyType::Kismet, is_medium: true,

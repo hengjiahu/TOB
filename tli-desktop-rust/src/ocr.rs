@@ -76,7 +76,22 @@ fn classify_damage_stat_id(prefix: &str, text: &str) -> String {
 
 fn classify_element_tag(text: &str) -> &'static str {
     let lower = text.to_ascii_lowercase();
-    if text.contains("物理") || lower.contains("physical") {
+    // 必須先判斷「非X」，避免「非腐蝕」被後面的「腐蝕」提前攔截
+    if text.contains("非腐蝕") || text.contains("非腐蚀") || text.contains("非侵蝕") || text.contains("非侵蚀")
+        || lower.contains("non-erosion") || lower.contains("non_erosion")
+    {
+        "non_erosion"
+    } else if text.contains("非物理") || lower.contains("non-physical") || lower.contains("non_phys") {
+        "non_phys"
+    } else if text.contains("非火焰") || lower.contains("non-fire") || lower.contains("non_fire") {
+        "non_fire"
+    } else if text.contains("非冰冷") || lower.contains("non-cold") || lower.contains("non_cold") {
+        "non_cold"
+    } else if text.contains("非閃電") || text.contains("非闪电") || lower.contains("non-lightning") || lower.contains("non_lightning") {
+        "non_lightning"
+    } else if text.contains("非元素") || lower.contains("non-elemental") || lower.contains("non_elem") {
+        "non_elem"
+    } else if text.contains("物理") || lower.contains("physical") {
         "phys"
     } else if text.contains("火焰") || lower.contains("fire") {
         "fire"
@@ -115,12 +130,12 @@ fn compile_rules() -> Vec<PatternRule> {
                 r"(?i)(?:[將将]\s*)?\+?(\d+(?:\.\d+)?)%\s*(?:的)?(?:物理|火焰|冰冷|[閃闪][電电]|元素|腐[蝕蚀])[傷伤]害[轉转]化[為为](?:物理|火焰|冰冷|[閃闪][電电]|元素|腐[蝕蚀])[傷伤]害|(?:物理|火焰|冰冷|[閃闪][電电]|元素|腐[蝕蚀])[傷伤]害[轉转]化[為为]\s*(\d+(?:\.\d+)?)%\s*(?:的)?(?:物理|火焰|冰冷|[閃闪][電电]|元素|腐[蝕蚀])[傷伤]害"
             ).unwrap(),
         },
-        // 2. 額外獲得屬性傷害（Gain as Extra，支援多種編年史寫法）
+        // 2. 額外獲得屬性傷害（Gain as Extra，支援多種編年史寫法與「非腐蝕 / 非物理 / 非元素…」）
         PatternRule {
             stat_id: "gain_as_extra",
             bucket: DamageBucket::GainAsExtra,
             regex: Regex::new(
-                r"(?i)(?:附加(?:等同[於于])?|[額额]外[獲获]得|[獲获]得等同[於于]|造成[額额]外)\s*\+?(\d+(?:\.\d+)?)%\s*(?:的)?(?:物理|火焰|冰冷|[閃闪][電电]|元素)[傷伤]害的(?:火焰|冰冷|[閃闪][電电]|腐[蝕蚀]|元素)[傷伤]害|(?:[獲获]得等同[於于]|附加等同[於于])(?:物理|火焰|冰冷|[閃闪][電电]|元素)[傷伤]害\s*(\d+(?:\.\d+)?)%\s*的(?:火焰|冰冷|[閃闪][電电]|腐[蝕蚀]|元素)[傷伤]害|[將将]\s*(\d+(?:\.\d+)?)%\s*(?:的)?(?:物理|火焰|冰冷|[閃闪][電电]|元素)[傷伤]害附加[為为](?:火焰|冰冷|[閃闪][電电]|腐[蝕蚀]|元素)[傷伤]害"
+                r"(?i)(?:附加(?:等同[於于])?|[額额]外[獲获]得|[獲获]得等同[於于]|造成[額额]外)\s*\+?(\d+(?:\.\d+)?)%\s*(?:的)?非?(?:物理|火焰|冰冷|[閃闪][電电]|元素|腐[蝕蚀])[傷伤]害的(?:火焰|冰冷|[閃闪][電电]|腐[蝕蚀]|元素|物理)[傷伤]害|(?:[獲获]得等同[於于]|附加等同[於于])非?(?:物理|火焰|冰冷|[閃闪][電电]|元素|腐[蝕蚀])[傷伤]害\s*(\d+(?:\.\d+)?)%\s*的(?:火焰|冰冷|[閃闪][電电]|腐[蝕蚀]|元素|物理)[傷伤]害|[將将]\s*(\d+(?:\.\d+)?)%\s*(?:的)?非?(?:物理|火焰|冰冷|[閃闪][電电]|元素|腐[蝕蚀])[傷伤]害附加[為为](?:火焰|冰冷|[閃闪][電电]|腐[蝕蚀]|元素|物理)[傷伤]害"
             ).unwrap(),
         },
         // 3. 附加點傷（Flat Damage，支援單值或區間）
@@ -152,7 +167,7 @@ fn compile_rules() -> Vec<PatternRule> {
             stat_id: "double_damage_chance",
             bucket: DamageBucket::DoubleDamageChance,
             regex: Regex::new(
-                r"(?i)(?:([+-]?\d+(?:\.\d+)?)%\s*[雙双]倍[傷伤]害[機机幾几]率|([+-]?\d+(?:\.\d+)?)%\s*chance\s*to\s*deal\s*Double\s*Damage)"
+                r"(?i)(?:([+-]?\d+(?:\.\d+)?)%\s*[雙双]倍[傷伤]害[機机幾几]率|([+-]?\d+(?:\.\d+)?)%\s*[機机幾几]率造成[雙双]倍[傷伤]害|造成[雙双]倍[傷伤]害的?[機机幾几]率\s*([+-]?\d+(?:\.\d+)?)%|([+-]?\d+(?:\.\d+)?)%\s*chance\s*to\s*deal\s*Double\s*Damage)"
             ).unwrap(),
         },
         // 6b. 額外法術迸發充能速度（More Spell Burst Charge Speed）
