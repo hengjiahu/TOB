@@ -62,17 +62,20 @@ pub enum NavPage {
     Talents,
     Slates,
     PactAndFate,
+    Follower,
     Settings,
 }
 
 impl NavPage {
-    fn all() -> &'static [(NavPage, &'static str, &'static str)] {
+    fn all() -> &'static [(NavPage, crate::ui_icons::IconKind, &'static str)] {
+        use crate::ui_icons::IconKind;
         &[
-            (NavPage::Armory, "🔥", "軍械庫"),
-            (NavPage::Talents, "🌟", "天賦"),
-            (NavPage::Slates, "🪨", "神格石板"),
-            (NavPage::PactAndFate, "🐾", "契靈天命"),
-            (NavPage::Settings, "⚙", "設定"),
+            (NavPage::Armory, IconKind::Flame, "軍械庫"),
+            (NavPage::Talents, IconKind::Star, "天賦"),
+            (NavPage::Slates, IconKind::Slate, "神格石板"),
+            (NavPage::PactAndFate, IconKind::Paw, "契靈天命"),
+            (NavPage::Follower, IconKind::Shield, "追隨者"),
+            (NavPage::Settings, IconKind::Gear, "設定"),
         ]
     }
 }
@@ -108,6 +111,7 @@ enum ActiveModal {
     DummySim,
     ConfirmReset,
     FeedbackReport,
+    UpdateDialog,
 }
 
 const FEEDBACK_FORM_PREFILL_URL: &str =
@@ -600,6 +604,7 @@ pub struct TliDesktopApp {
     right_tab: RightTab,
     active_modal: ActiveModal,
     selected_skill: SkillSlotRef,
+    follower_ui_state: crate::follower_ui::FollowerUiState,
     icon_cache: IconCache,
 
     // Cached DPS & Marginal Gains (ONLY recomputed when user clicks「計算面板傷害」or presses F5!)
@@ -644,6 +649,12 @@ pub struct TliDesktopApp {
     feedback_state: FeedbackReportState,
     feedback_tx: Sender<Result<(), String>>,
     feedback_rx: Receiver<Result<(), String>>,
+
+    // GitHub Releases 自動更新
+    update_state: crate::updater::UpdateState,
+    update_tx: Sender<crate::updater::UpdateMessage>,
+    update_rx: Receiver<crate::updater::UpdateMessage>,
+    update_auto_check_started: bool,
 
     // Modal search & filter state
     hero_search: String,
@@ -766,6 +777,7 @@ impl TliDesktopApp {
         let (live_models_tx, live_models_rx) = mpsc::channel();
         let (ocr_tx, ocr_rx) = mpsc::channel();
         let (feedback_tx, feedback_rx) = mpsc::channel();
+        let (update_tx, update_rx) = mpsc::channel();
 
         Self {
             baseline_bd,
@@ -775,6 +787,7 @@ impl TliDesktopApp {
             right_tab: RightTab::Stats,
             active_modal: ActiveModal::None,
             selected_skill,
+            follower_ui_state: Default::default(),
             icon_cache: IconCache::new(),
             last_calc_hash: calc_hash,
             calc_pending: false,
@@ -809,6 +822,10 @@ impl TliDesktopApp {
             feedback_state: FeedbackReportState::default(),
             feedback_tx,
             feedback_rx,
+            update_state: crate::updater::UpdateState::default(),
+            update_tx,
+            update_rx,
+            update_auto_check_started: false,
             hero_search: String::new(),
             memory_revival_search: String::new(),
             memory_fixed_search: String::new(),
@@ -1319,6 +1336,16 @@ impl TliDesktopApp {
             }
         }
 
+        // 1f. Poll GitHub Releases 自動更新（檢查失敗一律靜默，不跳窗打擾玩家）
+        while let Ok(msg) = self.update_rx.try_recv() {
+            if let crate::updater::UpdateMessage::CheckResult(Err(ref err)) = msg {
+                eprintln!("[updater] 檢查更新失敗（已靜默略過）：{}", err);
+            }
+            if self.update_state.apply_message(msg) {
+                self.active_modal = ActiveModal::UpdateDialog;
+            }
+        }
+
         // 2. Detect build changes WITHOUT auto-recalculating DPS (manual「計算面板傷害」button triggers calc!)
         let h = compute_build_hash(&self.baseline_bd, &self.sandbox_bd, self.include_unverified);
         if h != self.last_seen_hash {
@@ -1609,7 +1636,7 @@ impl TliDesktopApp {
                     "魔力封印"
                 };
                 let warn = if a.over_budget {
-                    " ⚠️超載未生效"
+                    " ⚠超載未生效"
                 } else if !a.active {
                     " (未生效)"
                 } else {
@@ -1794,7 +1821,7 @@ impl TliDesktopApp {
         let mut alerts: Vec<String> = Vec::new();
         if uncapped_crit_pct > 100.5 {
             alerts.push(format!(
-                "⚠️ 暴擊率溢出：理論暴擊率 {:.1}%（超出 100% 上限 {:.1}%，約溢出 {:.0} 點暴擊值）",
+                "⚠ 暴擊率溢出：理論暴擊率 {:.1}%（超出 100% 上限 {:.1}%，約溢出 {:.0} 點暴擊值）",
                 uncapped_crit_pct,
                 uncapped_crit_pct - 100.0,
                 (s.effective_crit_rating - 10_000.0).max(0.0)
@@ -1808,7 +1835,7 @@ impl TliDesktopApp {
         }
         if b.double_damage_chance_uncapped_pct > 100.05 {
             alerts.push(format!(
-                "⚠️ 雙倍傷害溢出：{:.1}%（總 {:.1}%，超出 100% 上限 {:.1}%）",
+                "⚠ 雙倍傷害溢出：{:.1}%（總 {:.1}%，超出 100% 上限 {:.1}%）",
                 b.double_damage_chance_pct,
                 b.double_damage_chance_uncapped_pct,
                 b.double_damage_chance_uncapped_pct - 100.0
@@ -1828,7 +1855,7 @@ impl TliDesktopApp {
         ] {
             if eff < cap - 0.5 {
                 alerts.push(format!(
-                    "⚠️ {}未滿：{:.0}% / 上限 {:.0}%（缺口 {:.0}%）",
+                    "⚠ {}未滿：{:.0}% / 上限 {:.0}%（缺口 {:.0}%）",
                     label,
                     eff,
                     cap,
@@ -1838,7 +1865,7 @@ impl TliDesktopApp {
                 let overflow = uncapped - eff;
                 if overflow > 15.0 {
                     alerts.push(format!(
-                        "⚠️ {}明顯溢出：{:.0}%({:.0}%) / 上限 {:.0}%（多出 {:.0}%，可挪用詞綴）",
+                        "⚠ {}明顯溢出：{:.0}%({:.0}%) / 上限 {:.0}%（多出 {:.0}%，可挪用詞綴）",
                         label, eff, uncapped, cap, overflow
                     ));
                 } else {
@@ -1855,7 +1882,7 @@ impl TliDesktopApp {
             || s.spell_block_uncapped_pct > s.block_cap_pct + 0.5
         {
             alerts.push(format!(
-                "⚠️ 格擋率溢出：攻格 {:.1}%（總 {:.1}%）/ 法格 {:.1}%（總 {:.1}%）（上限 {:.0}%）",
+                "⚠ 格擋率溢出：攻格 {:.1}%（總 {:.1}%）/ 法格 {:.1}%（總 {:.1}%）（上限 {:.0}%）",
                 s.attack_block_pct,
                 s.attack_block_uncapped_pct,
                 s.spell_block_pct,
@@ -1865,7 +1892,7 @@ impl TliDesktopApp {
         }
         if s.block_ratio_uncapped_pct > s.block_ratio_cap_pct + 0.5 {
             alerts.push(format!(
-                "⚠️ 格擋比例溢出：{:.1}%（總 {:.1}%，上限 {:.0}%）",
+                "⚠ 格擋比例溢出：{:.1}%（總 {:.1}%，上限 {:.0}%）",
                 s.block_ratio_pct,
                 s.block_ratio_uncapped_pct,
                 s.block_ratio_cap_pct
@@ -1873,21 +1900,21 @@ impl TliDesktopApp {
         }
         if s.ailment_avoid_uncapped_pct > 100.5 {
             alerts.push(format!(
-                "⚠️ 避免元素異常溢出：{:.1}%（總 {:.1}%，上限 100%）",
+                "⚠ 避免元素異常溢出：{:.1}%（總 {:.1}%，上限 100%）",
                 s.ailment_avoid_pct,
                 s.ailment_avoid_uncapped_pct
             ));
         }
         if s.armor_phys_mit_raw_pct > 80.5 {
             alerts.push(format!(
-                "⚠️ 護甲物理減免溢出：{:.1}%（總 {:.1}%，上限 80%）",
+                "⚠ 護甲物理減免溢出：{:.1}%（總 {:.1}%，上限 80%）",
                 s.armor_phys_mit_pct,
                 s.armor_phys_mit_raw_pct
             ));
         }
         if s.dodge_raw_pct > s.dodge_cap_pct + 0.5 {
             alerts.push(format!(
-                "⚠️ 閃避率溢出：{:.1}%（總 {:.1}%，上限 {:.0}%）",
+                "⚠ 閃避率溢出：{:.1}%（總 {:.1}%，上限 {:.0}%）",
                 s.attack_dodge_pct,
                 s.dodge_raw_pct,
                 s.dodge_cap_pct
@@ -1901,7 +1928,7 @@ impl TliDesktopApp {
         ] {
             if uncapped > 90.5 {
                 alerts.push(format!(
-                    "⚠️ {}溢出：{:.1}%（總 {:.1}%，超出 90% 上限 {:.1}%）",
+                    "⚠ {}溢出：{:.1}%（總 {:.1}%，超出 90% 上限 {:.1}%）",
                     label, eff, uncapped, uncapped - 90.0
                 ));
             }
@@ -1914,7 +1941,7 @@ impl TliDesktopApp {
             .collect();
         if !over_auras.is_empty() {
             alerts.push(format!(
-                "⚠️ 封印超載導致光環失效：{}（魔力封印 {:.1}% / 生命封印 {:.1}% / 封印補償 +{:.1}%）",
+                "⚠ 封印超載導致光環失效：{}（魔力封印 {:.1}% / 生命封印 {:.1}% / 封印補償 +{:.1}%）",
                 over_auras.join("、"),
                 s.sealed_mana_pct,
                 s.sealed_life_pct,
@@ -1928,7 +1955,7 @@ impl TliDesktopApp {
         }
         if s.energy_used > s.energy_max {
             alerts.push(format!(
-                "⚠️ 技能能量超載：已用 {} / 上限 {}",
+                "⚠ 技能能量超載：已用 {} / 上限 {}",
                 s.energy_used, s.energy_max
             ));
         } else {
@@ -2133,7 +2160,7 @@ impl TliDesktopApp {
                         )
                     })
                     .collect();
-                let _ = writeln!(out, "  └ ⚠️ 失效石板詞條：{}", inactive_s.join("；"));
+                let _ = writeln!(out, "  └ ⚠ 失效石板詞條：{}", inactive_s.join("；"));
             }
         }
 
@@ -2155,7 +2182,7 @@ impl TliDesktopApp {
             );
         }
         if !pact_eval.warnings.is_empty() {
-            let _ = writeln!(out, "  └ ⚠️ 契靈警告：{}", pact_eval.warnings.join("；"));
+            let _ = writeln!(out, "  └ ⚠ 契靈警告：{}", pact_eval.warnings.join("；"));
         }
 
         // 自訂模擬詞條
@@ -2211,6 +2238,12 @@ fn format_dps_human(dps: f64) -> String {
 impl eframe::App for TliDesktopApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.tick_visual_verify(ctx);
+        // 啟動後背景檢查一次更新；--verify-ui 自動截圖模式下跳過，避免影響畫面
+        if !self.update_auto_check_started && self.visual_verify.is_none() {
+            self.update_auto_check_started = true;
+            self.update_state.phase = crate::updater::UpdatePhase::Checking;
+            crate::updater::spawn_check(self.update_tx.clone(), ctx.clone());
+        }
         self.render_ui_frame(ctx);
     }
 
@@ -2370,23 +2403,26 @@ impl TliDesktopApp {
                             ui.colored_label(TEXT_LIGHT, egui::RichText::new("DPS").size(scaled_size(ui, 15.0)).strong());
 
                             ui.add_space(8.0);
-                            let dummy_hud_btn = egui::Button::new(
-                                egui::RichText::new(if self.calc_pending {
-                                    "🔥 打樁 ●"
-                                } else {
-                                    "🔥 打樁"
-                                })
-                                .size(scaled_size(ui, 13.0))
-                                .color(egui::Color32::from_rgb(255, 248, 236))
-                                .strong(),
+                            let dummy_text = if self.calc_pending {
+                                "打樁 ●"
+                            } else {
+                                "打樁"
+                            };
+                            if crate::ui_icons::button(
+                                ui,
+                                crate::ui_icons::IconKind::Flame,
+                                dummy_text,
+                                14.5,
+                                scaled_size(ui, 13.0),
+                                egui::Color32::from_rgb(255, 248, 236),
+                                egui::Color32::from_rgb(164, 62, 20),
+                                egui::Stroke::new(1.5_f32, EMBER_GOLD),
+                                egui::Rounding::same(6.0),
+                                egui::vec2(10.0, 5.0),
+                                true,
                             )
-                            .fill(egui::Color32::from_rgb(164, 62, 20))
-                            .stroke(egui::Stroke::new(1.5_f32, EMBER_GOLD))
-                            .rounding(egui::Rounding::same(6.0));
-                            if ui
-                                .add(dummy_hud_btn)
-                                .on_hover_text("同步最新構築數值並開啟「無敵二號 · 模擬打樁」實測傷害（F5 亦可快速重算）")
-                                .clicked()
+                            .on_hover_text("同步最新構築數值並開啟「無敵二號 · 模擬打樁」實測傷害（F5 亦可快速重算）")
+                            .clicked()
                             {
                                 self.trigger_recalculate_now();
                                 // Sync dummy level to current enemy resistance & armor if it matches a preset
@@ -2408,55 +2444,73 @@ impl TliDesktopApp {
                                 let ai_connected = self.llm_config.is_connected();
                                 let ocr_ready = ai_connected && self.llm_config.supports_vision();
                                 let ocr_enabled = ocr_ready && !self.ocr_running;
-                                let ocr_lbl = if self.ocr_running {
-                                    "⏳ OCR 解析中..."
+                                let (ocr_icon, ocr_lbl) = if self.ocr_running {
+                                    (crate::ui_icons::IconKind::Hourglass, "OCR 解析中...")
                                 } else if ocr_ready {
-                                    "📋 剪貼簿截圖 OCR"
+                                    (crate::ui_icons::IconKind::Clipboard, "剪貼簿截圖 OCR")
                                 } else {
-                                    "🔒 剪貼簿截圖 OCR"
+                                    (crate::ui_icons::IconKind::Lock, "剪貼簿截圖 OCR")
                                 };
-                                let ocr_btn = egui::Button::new(
-                                    egui::RichText::new(ocr_lbl)
-                                        .size(scaled_size(ui, 13.0))
-                                        .color(if ocr_enabled { TEXT_LIGHT } else { TEXT_MUTED })
-                                        .strong(),
-                                )
-                                .fill(if ocr_enabled {
-                                    egui::Color32::from_rgb(22, 68, 92)
-                                } else {
-                                    egui::Color32::from_rgb(26, 30, 38)
-                                })
-                                .stroke(egui::Stroke::new(
-                                    1.5_f32,
-                                    if ocr_enabled { ARCANE_CYAN } else { STEEL_DARK },
-                                ))
-                                .rounding(egui::Rounding::same(6.0))
-                                .min_size(egui::vec2(142.0, 32.0));
                                 let ocr_tip = if !ai_connected {
-                                    "截圖 OCR 需先至「⚙ 設定」連接 AI 模型（API Key 或本機 Ollama）才可使用"
+                                    "截圖 OCR 需先至「設定」連接 AI 模型（API Key 或本機 Ollama）才可使用"
                                 } else if !self.llm_config.supports_vision() {
-                                    "目前選用的 AI 模型僅支援文字，請至「⚙ 設定」切換支援圖片的模型才可使用截圖 OCR"
+                                    "目前選用的 AI 模型僅支援文字，請至「設定」切換支援圖片的模型才可使用截圖 OCR"
                                 } else {
                                     "正在背景解析截圖中..."
                                 };
-                                if ui
-                                    .add_enabled(ocr_enabled, ocr_btn)
-                                    .on_disabled_hover_text(ocr_tip)
-                                    .clicked()
+                                let ocr_resp = crate::ui_icons::button(
+                                    ui,
+                                    ocr_icon,
+                                    ocr_lbl,
+                                    14.0,
+                                    scaled_size(ui, 13.0),
+                                    if ocr_enabled {
+                                        TEXT_LIGHT
+                                    } else {
+                                        egui::Color32::from_rgb(154, 168, 188)
+                                    },
+                                    if ocr_enabled {
+                                        egui::Color32::from_rgb(22, 68, 92)
+                                    } else {
+                                        egui::Color32::from_rgb(32, 38, 48)
+                                    },
+                                    egui::Stroke::new(
+                                        1.2_f32,
+                                        if ocr_enabled {
+                                            ARCANE_CYAN
+                                        } else {
+                                            egui::Color32::from_rgb(76, 88, 108)
+                                        },
+                                    ),
+                                    egui::Rounding::same(6.0),
+                                    egui::vec2(10.0, 5.5),
+                                    ocr_enabled,
+                                );
+                                let ocr_resp = if ocr_enabled {
+                                    ocr_resp
+                                } else {
+                                    ocr_resp.on_hover_text(ocr_tip)
+                                };
+                                if ocr_resp.clicked()
                                 {
                                     let res = capture_clipboard_image_base64();
                                     self.run_image_ocr(ctx, GearSlot::WeaponMain, res);
                                 }
 
-                                let export_btn = egui::Button::new(
-                                    egui::RichText::new("💾 匯出")
-                                        .color(ARCANE_CYAN)
-                                        .strong(),
+                                if crate::ui_icons::button(
+                                    ui,
+                                    crate::ui_icons::IconKind::Save,
+                                    "匯出",
+                                    13.5,
+                                    scaled_size(ui, 12.5),
+                                    ARCANE_CYAN,
+                                    egui::Color32::from_rgb(20, 42, 54),
+                                    egui::Stroke::new(1.2_f32, ARCANE_CYAN),
+                                    egui::Rounding::same(5.0),
+                                    egui::vec2(9.0, 4.5),
+                                    true,
                                 )
-                                .fill(egui::Color32::from_rgb(20, 42, 54))
-                                .stroke(egui::Stroke::new(1.2_f32, ARCANE_CYAN))
-                                .rounding(egui::Rounding::same(5.0));
-                                if ui.add(export_btn).clicked() {
+                                .clicked() {
                                     let export_dir = default_export_dir();
                                     if let Some(path) = rfd::FileDialog::new()
                                         .set_directory(&export_dir)
@@ -2470,15 +2524,20 @@ impl TliDesktopApp {
                                         }
                                     }
                                 }
-                                let import_btn = egui::Button::new(
-                                    egui::RichText::new("📂 匯入")
-                                        .color(GREEN_UP)
-                                        .strong(),
+                                if crate::ui_icons::button(
+                                    ui,
+                                    crate::ui_icons::IconKind::Folder,
+                                    "匯入",
+                                    13.5,
+                                    scaled_size(ui, 12.5),
+                                    GREEN_UP,
+                                    egui::Color32::from_rgb(20, 44, 34),
+                                    egui::Stroke::new(1.2_f32, GREEN_UP),
+                                    egui::Rounding::same(5.0),
+                                    egui::vec2(9.0, 4.5),
+                                    true,
                                 )
-                                .fill(egui::Color32::from_rgb(20, 44, 34))
-                                .stroke(egui::Stroke::new(1.2_f32, GREEN_UP))
-                                .rounding(egui::Rounding::same(5.0));
-                                if ui.add(import_btn).clicked() {
+                                .clicked() {
                                     let export_dir = default_export_dir();
                                     if let Some(path) = rfd::FileDialog::new()
                                         .set_directory(&export_dir)
@@ -2498,18 +2557,21 @@ impl TliDesktopApp {
                                         }
                                     }
                                 }
-                                let fb_btn = egui::Button::new(
-                                    egui::RichText::new("🐞 回報問題")
-                                        .color(EMBER_GOLD)
-                                        .strong(),
+                                if crate::ui_icons::button(
+                                    ui,
+                                    crate::ui_icons::IconKind::Bug,
+                                    "回報問題",
+                                    13.5,
+                                    scaled_size(ui, 12.5),
+                                    EMBER_GOLD,
+                                    egui::Color32::from_rgb(38, 30, 22),
+                                    egui::Stroke::new(1.2_f32, BRONZE_BORDER),
+                                    egui::Rounding::same(5.0),
+                                    egui::vec2(9.0, 4.5),
+                                    true,
                                 )
-                                .fill(egui::Color32::from_rgb(38, 30, 22))
-                                .stroke(egui::Stroke::new(1.2_f32, BRONZE_BORDER))
-                                .rounding(egui::Rounding::same(5.0));
-                                if ui
-                                    .add(fb_btn)
-                                    .on_hover_text("快速回報計算誤差、Bug 或建議（免登入，程式內直接送出）")
-                                    .clicked()
+                                .on_hover_text("快速回報計算誤差、Bug 或建議（免登入，程式內直接送出）")
+                                .clicked()
                                 {
                                     if matches!(self.feedback_state.submit_status, Some(Ok(_))) {
                                         self.feedback_state.submit_status = None;
@@ -2553,24 +2615,41 @@ impl TliDesktopApp {
                             .truncate(),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(crate::season::version_with_season())
-                                    .color(EMBER_GOLD)
-                                    .strong()
-                                    .size(scaled_size(ui, 11.5)),
+                        if self.update_state.has_update() {
+                            self.ui_update_toolbar_button(ui);
+                        } else {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(crate::season::version_with_season())
+                                        .color(EMBER_GOLD)
+                                        .strong()
+                                        .size(scaled_size(ui, 11.5)),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Extend),
                             )
-                            .wrap_mode(egui::TextWrapMode::Extend),
-                        )
-                        .on_hover_text(format!(
-                            "目前執行檔版本號與賽季資料基準（{} · {}）",
-                            crate::season::TLIDB_SEASON_FILTER,
-                            crate::season::SEASON_DATA_STATUS
-                        ));
+                            .on_hover_text(format!(
+                                "目前執行檔版本號與賽季資料基準（{} · {}）",
+                                crate::season::TLIDB_SEASON_FILTER,
+                                crate::season::SEASON_DATA_STATUS
+                            ));
+                        }
                         ui.separator();
                         ui.checkbox(&mut self.include_unverified, "模擬包含 Unverified");
                         ui.separator();
-                        if ui.small_button("🔄 重試圖示").clicked() {
+                        if crate::ui_icons::button(
+                            ui,
+                            crate::ui_icons::IconKind::Refresh,
+                            "重試圖示",
+                            12.5,
+                            scaled_size(ui, 11.5),
+                            TEXT_LIGHT,
+                            egui::Color32::from_rgb(30, 36, 48),
+                            egui::Stroke::new(1.0_f32, STEEL_BORDER),
+                            egui::Rounding::same(4.0),
+                            egui::vec2(7.0, 2.5),
+                            true,
+                        )
+                        .clicked() {
                             self.icon_cache.retry_failed();
                         }
                         ui.add(
@@ -2600,51 +2679,107 @@ impl TliDesktopApp {
             )
             .show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
-                    for (page, icon, label) in NavPage::all() {
+                    let mut target_ind_y: Option<f32> = None;
+                    let mut active_accent = EMBER_ORANGE;
+                    for (idx, (page, icon, label)) in NavPage::all().iter().enumerate() {
                         let active = self.nav_page == *page;
-                        let (rect, resp) =
-                            ui.allocate_exact_size(egui::vec2(62.0, 56.0), egui::Sense::click());
-                        let bg = if active {
-                            egui::Color32::from_rgb(36, 28, 28)
-                        } else if resp.hovered() {
-                            egui::Color32::from_rgb(22, 28, 40)
-                        } else {
-                            egui::Color32::TRANSPARENT
-                        };
-                        ui.painter().rect_filled(rect, egui::Rounding::same(8.0), bg);
+                        let (rect, resp) = ui.allocate_exact_size(
+                            egui::vec2(62.0, 56.0),
+                            egui::Sense::click(),
+                        );
+                        let active_t = ctx.animate_bool_with_time(
+                            egui::Id::new(("nav_active_anim", idx)),
+                            active,
+                            0.18,
+                        );
+                        let hover_t = ctx.animate_bool_with_time(
+                            egui::Id::new(("nav_hover_anim", idx)),
+                            resp.hovered(),
+                            0.12,
+                        );
+                        let (primary, _accent) = crate::ui_icons::palette(*icon);
+                        let color_intensity = active_t.max(hover_t * 0.45);
+
                         if active {
-                            let ind = egui::Rect::from_min_size(
-                                egui::pos2(rect.left(), rect.top() + 8.0),
-                                egui::vec2(3.5, rect.height() - 16.0),
-                            );
-                            ui.painter()
-                                .rect_filled(ind, egui::Rounding::same(2.0), EMBER_ORANGE);
+                            target_ind_y = Some(rect.center().y);
+                            active_accent = primary;
                         }
-                        let fg = if active {
-                            EMBER_ORANGE
-                        } else if resp.hovered() {
-                            TEXT_LIGHT
-                        } else {
-                            TEXT_MUTED
-                        };
-                        ui.painter().text(
-                            egui::pos2(rect.center().x, rect.center().y - 9.0),
-                            egui::Align2::CENTER_CENTER,
+
+                        // 背景隨切換與 hover 平滑染上該分頁主題色
+                        let bg_alpha = (active_t * 0.22 + hover_t * (1.0 - active_t) * 0.12).clamp(0.0, 0.30);
+                        if bg_alpha > 0.005 {
+                            let bg = primary.gamma_multiply(bg_alpha);
+                            ui.painter().rect_filled(rect, egui::Rounding::same(8.0), bg);
+                        }
+                        if active_t > 0.02 {
+                            ui.painter().rect_stroke(
+                                rect,
+                                egui::Rounding::same(8.0),
+                                egui::Stroke::new(1.0_f32, primary.gamma_multiply(active_t * 0.45)),
+                            );
+                        }
+
+                        // 選中時圖示後方柔和彩色光暈
+                        let icon_center = egui::pos2(rect.center().x, rect.center().y - 9.0);
+                        if active_t > 0.02 {
+                            ui.painter().circle_filled(
+                                icon_center,
+                                13.0 + active_t * 2.5,
+                                primary.gamma_multiply(active_t * 0.18),
+                            );
+                        }
+
+                        // 雙色向量圖示：未選中灰階，選中時平滑過渡為全彩雙色
+                        let icon_size = 21.0 + active_t * 1.5;
+                        let icon_rect = egui::Rect::from_center_size(
+                            icon_center,
+                            egui::vec2(icon_size, icon_size),
+                        );
+                        crate::ui_icons::paint_colorful(
+                            ui.painter(),
+                            icon_rect,
                             *icon,
-                            scaled_font(ui, 19.0),
-                            fg,
+                            color_intensity,
+                            TEXT_MUTED,
+                        );
+
+                        let label_color = crate::ui_icons::lerp_color(
+                            TEXT_MUTED,
+                            if active_t > 0.05 { primary } else { TEXT_LIGHT },
+                            active_t.max(hover_t * 0.6),
                         );
                         ui.painter().text(
                             egui::pos2(rect.center().x, rect.center().y + 14.0),
                             egui::Align2::CENTER_CENTER,
                             *label,
                             scaled_font(ui, 11.0),
-                            fg,
+                            label_color,
                         );
+                        if resp.hovered() {
+                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
                         if resp.clicked() {
                             self.nav_page = *page;
                         }
                         ui.add_space(6.0);
+                    }
+
+                    // 左側滑動亮條（切換 TAB 時平滑移動並隨分頁主題色變色）
+                    if let Some(ty) = target_ind_y {
+                        let anim_y = ctx.animate_value_with_time(
+                            egui::Id::new("nav_sliding_ind_y"),
+                            ty,
+                            0.18,
+                        );
+                        let ind = egui::Rect::from_center_size(
+                            egui::pos2(ui.min_rect().left() + 1.5, anim_y),
+                            egui::vec2(3.5, 38.0),
+                        );
+                        ui.painter().rect_filled(
+                            ind,
+                            egui::Rounding::same(2.0),
+                            active_accent,
+                        );
                     }
                 });
 
@@ -2656,26 +2791,35 @@ impl TliDesktopApp {
                     let resp = resp.on_hover_text(
                         "清空目前構築並清除本地暫存紀錄（點擊後將跳出確認視窗）",
                     );
-                    let bg = if resp.hovered() {
-                        egui::Color32::from_rgb(68, 24, 28)
-                    } else {
-                        egui::Color32::from_rgb(24, 18, 22)
-                    };
-                    let stroke_col = if resp.hovered() {
-                        RED_DOWN
-                    } else {
-                        RED_DOWN.gamma_multiply(0.35)
-                    };
+                    let reset_h = ctx.animate_bool_with_time(
+                        egui::Id::new("nav_reset_hover_anim"),
+                        resp.hovered(),
+                        0.14,
+                    );
+                    let bg = crate::ui_icons::lerp_color(
+                        egui::Color32::from_rgb(24, 18, 22),
+                        egui::Color32::from_rgb(76, 24, 30),
+                        reset_h,
+                    );
+                    let stroke_col = crate::ui_icons::lerp_color(
+                        RED_DOWN.gamma_multiply(0.35),
+                        RED_DOWN,
+                        reset_h,
+                    );
                     ui.painter().rect_filled(rect, egui::Rounding::same(8.0), bg);
                     ui.painter()
                         .rect_stroke(rect, egui::Rounding::same(8.0), egui::Stroke::new(1.0_f32, stroke_col));
-                    let fg = if resp.hovered() { RED_DOWN } else { TEXT_MUTED };
-                    ui.painter().text(
+                    let fg = crate::ui_icons::lerp_color(TEXT_MUTED, RED_DOWN, reset_h);
+                    let reset_icon_rect = egui::Rect::from_center_size(
                         egui::pos2(rect.center().x, rect.center().y - 8.0),
-                        egui::Align2::CENTER_CENTER,
-                        "🗑",
-                        scaled_font(ui, 16.0),
-                        fg,
+                        egui::vec2(18.0 + reset_h * 1.5, 18.0 + reset_h * 1.5),
+                    );
+                    crate::ui_icons::paint_colorful(
+                        ui.painter(),
+                        reset_icon_rect,
+                        crate::ui_icons::IconKind::Trash,
+                        reset_h,
+                        TEXT_MUTED,
                     );
                     ui.painter().text(
                         egui::pos2(rect.center().x, rect.center().y + 12.0),
@@ -2684,6 +2828,9 @@ impl TliDesktopApp {
                         scaled_font(ui, 11.0),
                         fg,
                     );
+                    if resp.hovered() {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
                     if resp.clicked() {
                         self.active_modal = ActiveModal::ConfirmReset;
                     }
@@ -2698,6 +2845,11 @@ impl TliDesktopApp {
                 NavPage::Talents => self.ui_talents_page(ui),
                 NavPage::Slates => self.ui_slates_page(ui),
                 NavPage::PactAndFate => self.ui_pact_fate_page(ui),
+                NavPage::Follower => crate::follower_ui::render_follower_page(
+                    ui,
+                    &mut self.sandbox_bd.follower,
+                    &mut self.follower_ui_state,
+                ),
                 NavPage::Settings => self.ui_settings_page(ui),
             });
 
@@ -3924,12 +4076,23 @@ impl TliDesktopApp {
                 .rounding(egui::Rounding::same(6.0))
                 .inner_margin(egui::Margin::symmetric(8.0, 6.0))
                 .show(ui, |ui| {
-                    ui.colored_label(
-                        ARCANE_CYAN,
-                        egui::RichText::new("✨ 生效的賦予輔助技能（核心技能）")
-                            .strong()
-                            .size(scaled_size(ui, 11.2)),
-                    );
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        let (sp_rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+                        crate::ui_icons::paint_colorful(
+                            ui.painter(),
+                            sp_rect,
+                            crate::ui_icons::IconKind::Sparkle,
+                            1.0,
+                            ARCANE_CYAN,
+                        );
+                        ui.colored_label(
+                            ARCANE_CYAN,
+                            egui::RichText::new("生效的賦予輔助技能（核心技能）")
+                                .strong()
+                                .size(scaled_size(ui, 11.2)),
+                        );
+                    });
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(6.0, 5.0);
@@ -4201,66 +4364,157 @@ impl TliDesktopApp {
     /// 右欄滿高：91TOB 風格 4 分頁面板（屬性 / 計算 / 條件 / 分析）
     fn ui_right_analytics_tabs(&mut self, ui: &mut egui::Ui, diff: &BuildDiff) {
         let tab_w = ((ui.available_width() - 24.0) / 4.0).max(56.0);
+        let mut target_tab_x: Option<f32> = None;
+        let mut bar_bottom_y = 0.0_f32;
         ui.horizontal(|ui| {
-            for (tab, label) in [
+            for (idx, (tab, label)) in [
                 (RightTab::Stats, "屬性"),
                 (RightTab::Formula, "計算"),
                 (RightTab::Conditions, "條件"),
                 (RightTab::Analysis, "分析"),
-            ] {
-                let selected = self.right_tab == tab;
+            ]
+            .iter()
+            .enumerate()
+            {
+                let selected = self.right_tab == *tab;
                 let (rect, resp) =
                     ui.allocate_exact_size(egui::vec2(tab_w, 30.0), egui::Sense::click());
+                let t = ui.ctx().animate_bool_with_time(
+                    egui::Id::new(("right_tab_anim", idx)),
+                    selected,
+                    0.15,
+                );
+                let h = ui.ctx().animate_bool_with_time(
+                    egui::Id::new(("right_tab_hover", idx)),
+                    resp.hovered(),
+                    0.10,
+                );
+                if selected {
+                    target_tab_x = Some(rect.center().x);
+                    bar_bottom_y = rect.bottom();
+                }
+                let bg = crate::ui_icons::lerp_color(
+                    BG_INNER_CARD,
+                    egui::Color32::from_rgb(44, 32, 28),
+                    t.max(h * 0.45),
+                );
+                let border = crate::ui_icons::lerp_color(
+                    STEEL_BORDER,
+                    EMBER_ORANGE,
+                    t.max(h * 0.5),
+                );
                 paint_beveled_frame(
                     ui.painter(),
                     rect,
-                    if selected {
-                        egui::Color32::from_rgb(38, 30, 28)
-                    } else {
-                        BG_INNER_CARD
-                    },
-                    if selected { EMBER_ORANGE } else { STEEL_BORDER },
+                    bg,
+                    border,
                     STEEL_DARK,
                     5.0,
                     false,
                 );
+                let txt_col = crate::ui_icons::lerp_color(
+                    TEXT_LIGHT,
+                    EMBER_GOLD,
+                    t.max(h * 0.35),
+                );
                 ui.painter().text(
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
-                    label,
+                    *label,
                     scaled_font(ui, 12.5),
-                    if selected { EMBER_GOLD } else { TEXT_LIGHT },
+                    txt_col,
                 );
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
                 if resp.clicked() {
-                    self.right_tab = tab;
+                    self.right_tab = *tab;
                 }
             }
         });
+        if let Some(tx) = target_tab_x {
+            let anim_x = ui.ctx().animate_value_with_time(
+                egui::Id::new("right_tab_sliding_x"),
+                tx,
+                0.15,
+            );
+            let ind = egui::Rect::from_center_size(
+                egui::pos2(anim_x, bar_bottom_y - 1.5),
+                egui::vec2((tab_w * 0.55).max(26.0), 2.5),
+            );
+            ui.painter()
+                .rect_filled(ind, egui::Rounding::same(1.5), EMBER_GOLD);
+        }
 
         ui.add_space(6.0);
         // 91TOB-style persistent top「計算面板傷害」action button across all 4 tabs
-        let calc_panel_btn = egui::Button::new(
-            egui::RichText::new(if self.calc_pending {
-                "▶ 計算面板傷害（偵測到新變更 · 點擊計算 / F5）"
-            } else {
-                "▶ 計算面板傷害（已是最新結果 · F5）"
-            })
-            .size(scaled_size(ui, 12.5))
-            .color(TEXT_LIGHT)
-            .strong(),
-        )
-        .fill(if self.calc_pending {
+        let calc_text = if self.calc_pending {
+            "計算面板傷害（偵測到新變更 · 點擊計算 / F5）"
+        } else {
+            "計算面板傷害（已是最新結果 · F5）"
+        };
+        let btn_w = ui.available_width();
+        let (btn_rect, btn_resp) =
+            ui.allocate_exact_size(egui::vec2(btn_w, 31.0), egui::Sense::click());
+        let btn_hover = ui.ctx().animate_bool_with_time(
+            egui::Id::new("calc_panel_btn_hover"),
+            btn_resp.hovered(),
+            0.12,
+        );
+        let base_fill = if self.calc_pending {
             egui::Color32::from_rgb(122, 50, 18)
         } else {
             egui::Color32::from_rgb(18, 58, 52)
-        })
-        .stroke(egui::Stroke::new(
-            1.4_f32,
-            if self.calc_pending { EMBER_ORANGE } else { GREEN_UP.gamma_multiply(0.85) },
-        ))
-        .rounding(egui::Rounding::same(6.0))
-        .min_size(egui::vec2(ui.available_width(), 30.0));
-        if ui.add(calc_panel_btn).clicked() {
+        };
+        let add_b = (btn_hover * 20.0) as u8;
+        let fill = egui::Color32::from_rgb(
+            base_fill.r().saturating_add(add_b),
+            base_fill.g().saturating_add(add_b),
+            base_fill.b().saturating_add(add_b),
+        );
+        let stroke_col = if self.calc_pending {
+            EMBER_ORANGE
+        } else {
+            GREEN_UP.gamma_multiply(0.85 + 0.15 * btn_hover)
+        };
+        ui.painter()
+            .rect_filled(btn_rect, egui::Rounding::same(6.0), fill);
+        ui.painter().rect_stroke(
+            btn_rect,
+            egui::Rounding::same(6.0),
+            egui::Stroke::new(1.4_f32, stroke_col),
+        );
+        let calc_font = scaled_font(ui, 12.5);
+        let galley = ui.fonts(|f| f.layout_no_wrap(calc_text.to_owned(), calc_font, TEXT_LIGHT));
+        let icon_sz = 13.5;
+        let gap = 6.0;
+        let total_w = icon_sz + gap + galley.size().x;
+        let sx = btn_rect.center().x - total_w * 0.5;
+        let play_rect = egui::Rect::from_center_size(
+            egui::pos2(sx + icon_sz * 0.5, btn_rect.center().y),
+            egui::vec2(icon_sz, icon_sz),
+        );
+        let (p_col, a_col) = if self.calc_pending {
+            (EMBER_ORANGE, EMBER_GOLD)
+        } else {
+            crate::ui_icons::palette(crate::ui_icons::IconKind::Play)
+        };
+        crate::ui_icons::paint_duo(
+            ui.painter(),
+            play_rect,
+            crate::ui_icons::IconKind::Play,
+            p_col,
+            a_col,
+        );
+        ui.painter().galley(
+            egui::pos2(sx + icon_sz + gap, btn_rect.center().y - galley.size().y * 0.5),
+            galley,
+            TEXT_LIGHT,
+        );
+        if btn_resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if btn_resp.clicked() {
             self.trigger_recalculate_now();
         }
 
@@ -5886,7 +6140,7 @@ impl TliDesktopApp {
                 ui.horizontal_wrapped(|ui| {
                     ui.colored_label(
                         if ai_connected { ARCANE_CYAN } else { EMBER_GOLD },
-                        egui::RichText::new("🤖 軟體內直連 AI 診斷").strong(),
+                        egui::RichText::new("◈ 軟體內直連 AI 診斷").strong(),
                     );
                     if ai_connected {
                         ui.colored_label(
@@ -6007,8 +6261,9 @@ impl TliDesktopApp {
             return;
         }
 
-        // Esc key closes modal immediately
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        // Esc key closes modal immediately（強制更新彈窗除外）
+        let update_locked = self.update_modal_locked();
+        if !update_locked && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.active_modal = ActiveModal::None;
             return;
         }
@@ -6039,7 +6294,7 @@ impl TliDesktopApp {
             ActiveModal::None => {}
             ActiveModal::HeroPicker => {
                 let win_w = 880.0_f32.min(max_modal_w);
-                egui::Window::new("🧙 英雄與特性選擇（點擊英雄頭像立即切換 · 點擊外部關閉）")
+                egui::Window::new("★ 英雄與特性選擇（點擊英雄頭像立即切換 · 點擊外部關閉）")
                     .order(egui::Order::Foreground)
                     .collapsible(false)
                     .resizable(true)
@@ -7712,7 +7967,7 @@ impl TliDesktopApp {
                 // 嚴格固定 PX 寬高（並夾限於螢幕可視範圍內，絕不超出視窗邊界）
                 let win_w = SLATE_MODAL_FIXED_W.min(max_modal_w);
                 let win_h = SLATE_MODAL_FIXED_H.min(max_modal_h);
-                egui::Window::new("🪨 神格石板編輯器（91TOB 6×6 棋盤 · 點外部或 Esc 關閉）")
+                egui::Window::new("◆ 神格石板編輯器（91TOB 6×6 棋盤 · 點外部或 Esc 關閉）")
                     .order(egui::Order::Foreground)
                     .collapsible(false)
                     .resizable(false)
@@ -8277,8 +8532,16 @@ impl TliDesktopApp {
                     });
                 }
             }
+            ActiveModal::UpdateDialog => {
+                if self.ui_update_dialog(ctx, max_modal_w, max_modal_h) {
+                    close = true;
+                }
+            }
         }
 
+        if close && self.update_modal_locked() {
+            close = false;
+        }
         if close {
             if self.active_modal == ActiveModal::DummySim {
                 self.dummy_sim.running = false;
@@ -8286,6 +8549,314 @@ impl TliDesktopApp {
             }
             self.active_modal = ActiveModal::None;
         }
+    }
+
+    /// 強制更新彈窗開啟中且尚未失敗時，禁止 Esc／點擊背景關閉。
+    fn update_modal_locked(&self) -> bool {
+        self.active_modal == ActiveModal::UpdateDialog && self.update_state.blocks_dismiss()
+    }
+
+    /// 頂部工具列「回報問題」旁的精簡更新提示按鈕。
+    fn ui_update_toolbar_button(&mut self, ui: &mut egui::Ui) {
+        use crate::updater::UpdatePhase;
+        let Some(rel) = self.update_state.release.as_ref() else {
+            return;
+        };
+        let forced = rel.force_update;
+        let (label, hover) = match &self.update_state.phase {
+            UpdatePhase::Downloading { downloaded, total } => {
+                let pct = total
+                    .filter(|t| *t > 0)
+                    .map(|t| format!("{:.0}%", *downloaded as f64 / t as f64 * 100.0))
+                    .unwrap_or_else(|| format!("{:.1} MB", *downloaded as f64 / 1_048_576.0));
+                (format!("⬇ 下載中 {}", pct), "新版下載中，點擊查看進度".to_string())
+            }
+            UpdatePhase::ReadyToApply(_) => (
+                format!("↻ 重啟更新 v{}", rel.version),
+                "新版已下載並驗證完成，點擊套用並重啟".to_string(),
+            ),
+            UpdatePhase::Failed(_) => (
+                format!("⚠ 更新失敗 v{}", rel.version),
+                "更新失敗，點擊重試或開啟下載頁".to_string(),
+            ),
+            _ if forced => (
+                format!("強制更新 v{}", rel.version),
+                "目前版本低於最低支援版本，請立即更新".to_string(),
+            ),
+            _ => (
+                format!("⬆ 更新 v{}", rel.version),
+                format!("發現新版本 v{}（目前 v{}）", rel.version, crate::updater::CURRENT_VERSION),
+            ),
+        };
+        let (fg, bg, border) = if forced {
+            (
+                egui::Color32::from_rgb(255, 236, 228),
+                egui::Color32::from_rgb(110, 34, 26),
+                egui::Color32::from_rgb(214, 92, 64),
+            )
+        } else {
+            (
+                egui::Color32::from_rgb(222, 255, 236),
+                egui::Color32::from_rgb(22, 70, 48),
+                egui::Color32::from_rgb(86, 186, 128),
+            )
+        };
+        let btn = egui::Button::new(
+            egui::RichText::new(label)
+                .size(scaled_size(ui, 11.5))
+                .color(fg)
+                .strong(),
+        )
+        .fill(bg)
+        .stroke(egui::Stroke::new(1.0_f32, border))
+        .rounding(egui::Rounding::same(4.0));
+        if ui.add(btn).on_hover_text(hover).clicked() {
+            self.active_modal = ActiveModal::UpdateDialog;
+        }
+    }
+
+    /// 儲存工作階段後以新版替換並重啟。
+    fn apply_downloaded_update(&mut self, ctx: &egui::Context, path: PathBuf) {
+        if self.has_user_session || self.dirty_since.is_some() {
+            self.save_session_now();
+        }
+        match crate::updater::apply_update_and_restart(&path) {
+            Ok(()) => {
+                self.status_message = "已套用新版，正在重新啟動…".to_string();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Err(err) => {
+                self.update_state.phase = crate::updater::UpdatePhase::Failed(err);
+            }
+        }
+    }
+
+    /// GitHub Releases 更新彈窗（固定深色配色，不跟隨系統主題）；回傳 `true` 代表關閉。
+    fn ui_update_dialog(&mut self, ctx: &egui::Context, max_modal_w: f32, max_modal_h: f32) -> bool {
+        use crate::updater::UpdatePhase;
+        let Some(rel) = self.update_state.release.clone() else {
+            return true;
+        };
+        let phase = self.update_state.phase.clone();
+        let locked = self.update_state.blocks_dismiss();
+        let win_w = 560.0_f32.min(max_modal_w);
+        let win_h = 470.0_f32.min(max_modal_h);
+
+        let mut close = false;
+        let mut trigger_download = false;
+        let mut trigger_apply: Option<PathBuf> = None;
+        let mut trigger_open_page = false;
+
+        const CARD_BG: egui::Color32 = egui::Color32::from_rgb(22, 25, 35);
+        const DANGER: egui::Color32 = egui::Color32::from_rgb(236, 110, 90);
+
+        egui::Window::new("⬆ 軟體更新")
+            .title_bar(false)
+            .order(egui::Order::Foreground)
+            .collapsible(false)
+            .resizable(false)
+            .fixed_size([win_w, win_h])
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .frame(
+                egui::Frame::none()
+                    .fill(egui::Color32::from_rgb(16, 18, 26))
+                    .stroke(egui::Stroke::new(1.6_f32, BRONZE_BORDER))
+                    .rounding(egui::Rounding::same(10.0))
+                    .inner_margin(egui::Margin::same(16.0)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(win_w - 32.0);
+                ui.horizontal(|ui| {
+                    let title = if rel.force_update { "⚠ 必須更新才能繼續使用" } else { "⬆ 發現新版本" };
+                    ui.colored_label(
+                        if rel.force_update { DANGER } else { EMBER_GOLD },
+                        egui::RichText::new(title).size(scaled_size(ui, 16.0)).strong(),
+                    );
+                    if !locked {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("✖ 關閉").clicked() {
+                                close = true;
+                            }
+                        });
+                    }
+                });
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(
+                        TEXT_MUTED,
+                        egui::RichText::new(format!("目前版本 v{}", crate::updater::CURRENT_VERSION))
+                            .size(scaled_size(ui, 13.0)),
+                    );
+                    ui.colored_label(TEXT_MUTED, egui::RichText::new("→").size(scaled_size(ui, 13.0)));
+                    ui.colored_label(
+                        GREEN_UP,
+                        egui::RichText::new(format!("最新版本 v{}", rel.version))
+                            .size(scaled_size(ui, 13.0))
+                            .strong(),
+                    );
+                });
+                if rel.force_update {
+                    if let Some(min) = rel.min_version.as_deref() {
+                        ui.colored_label(
+                            DANGER,
+                            egui::RichText::new(format!(
+                                "目前版本低於最低支援版本 v{}，請下載更新後再繼續使用。",
+                                min
+                            ))
+                            .size(scaled_size(ui, 12.0)),
+                        );
+                    }
+                }
+                ui.add_space(8.0);
+
+                ui.colored_label(
+                    TEXT_LIGHT,
+                    egui::RichText::new("更新內容").size(scaled_size(ui, 12.5)).strong(),
+                );
+                ui.add_space(4.0);
+                egui::Frame::none()
+                    .fill(CARD_BG)
+                    .stroke(egui::Stroke::new(1.0_f32, STEEL_DARK))
+                    .rounding(egui::Rounding::same(6.0))
+                    .inner_margin(egui::Margin::same(10.0))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        egui::ScrollArea::vertical()
+                            .id_salt("update_release_notes_scroll")
+                            .max_height((win_h - 250.0).max(90.0))
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                let notes = if rel.notes.trim().is_empty() {
+                                    "（此版本未提供更新說明）"
+                                } else {
+                                    rel.notes.trim()
+                                };
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(notes)
+                                            .size(scaled_size(ui, 12.0))
+                                            .color(TEXT_LIGHT),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                    });
+                ui.add_space(10.0);
+
+                match &phase {
+                    UpdatePhase::Downloading { downloaded, total } => {
+                        let mb = |b: u64| b as f64 / 1_048_576.0;
+                        let (frac, text) = match total.filter(|t| *t > 0) {
+                            Some(t) => (
+                                (*downloaded as f32 / t as f32).clamp(0.0, 1.0),
+                                format!("{:.1} / {:.1} MB", mb(*downloaded), mb(t)),
+                            ),
+                            None => (0.0, format!("{:.1} MB", mb(*downloaded))),
+                        };
+                        ui.add(
+                            egui::ProgressBar::new(frac)
+                                .desired_width(ui.available_width())
+                                .fill(egui::Color32::from_rgb(46, 140, 96))
+                                .text(format!("下載中 {:.0}%（{}）", frac * 100.0, text)),
+                        );
+                    }
+                    UpdatePhase::ReadyToApply(_) => {
+                        ui.colored_label(
+                            GREEN_UP,
+                            egui::RichText::new(if rel.sha256_url.is_some() {
+                                "✅ 下載完成，SHA-256 校驗通過。"
+                            } else {
+                                "✅ 下載完成（此版本未提供校驗檔）。"
+                            })
+                            .size(scaled_size(ui, 12.0)),
+                        );
+                        if cfg!(debug_assertions) {
+                            ui.colored_label(
+                                TEXT_MUTED,
+                                egui::RichText::new("開發版已停用自我覆蓋，套用將回報錯誤。")
+                                    .size(scaled_size(ui, 11.0)),
+                            );
+                        }
+                    }
+                    UpdatePhase::Failed(err) => {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!("❌ 更新失敗：{}", err))
+                                    .size(scaled_size(ui, 12.0))
+                                    .color(DANGER),
+                            )
+                            .wrap(),
+                        );
+                    }
+                    _ => {}
+                }
+                ui.add_space(8.0);
+
+                ui.horizontal(|ui| {
+                    let primary = |text: &str, size: f32| {
+                        egui::Button::new(
+                            egui::RichText::new(text)
+                                .size(size)
+                                .color(egui::Color32::WHITE)
+                                .strong(),
+                        )
+                        .fill(egui::Color32::from_rgb(28, 78, 102))
+                        .stroke(egui::Stroke::new(1.2_f32, ARCANE_CYAN))
+                        .rounding(egui::Rounding::same(5.0))
+                    };
+                    let btn_size = scaled_size(ui, 13.0);
+                    match &phase {
+                        UpdatePhase::Available => {
+                            if ui.add(primary("⬇ 立即下載更新", btn_size)).clicked() {
+                                trigger_download = true;
+                            }
+                        }
+                        UpdatePhase::Downloading { .. } => {
+                            ui.add_enabled(false, primary("下載中…", btn_size));
+                        }
+                        UpdatePhase::ReadyToApply(path) => {
+                            if ui.add(primary("↻ 立即套用並重啟", btn_size)).clicked() {
+                                trigger_apply = Some(path.clone());
+                            }
+                        }
+                        UpdatePhase::Failed(_) => {
+                            if ui.add(primary("🔄 重試下載", btn_size)).clicked() {
+                                trigger_download = true;
+                            }
+                            if ui.button("🌐 開啟下載頁").clicked() {
+                                trigger_open_page = true;
+                            }
+                        }
+                        _ => {}
+                    }
+                    if !locked && !matches!(phase, UpdatePhase::Failed(_)) {
+                        ui.add_space(6.0);
+                        if ui.button("稍後再說").clicked() {
+                            close = true;
+                        }
+                    }
+                });
+            });
+
+        if trigger_download {
+            self.update_state.phase = UpdatePhase::Downloading {
+                downloaded: 0,
+                total: rel.exe_size,
+            };
+            crate::updater::spawn_download(rel.clone(), self.update_tx.clone(), ctx.clone());
+        }
+        if let Some(path) = trigger_apply {
+            self.apply_downloaded_update(ctx, path);
+        }
+        if trigger_open_page {
+            let url = if rel.html_url.is_empty() {
+                crate::updater::releases_page_url().to_string()
+            } else {
+                rel.html_url.clone()
+            };
+            ctx.open_url(egui::OpenUrl::new_tab(url));
+        }
+        close && !self.update_state.blocks_dismiss()
     }
 
     /// 互動式「無敵二號 · 模擬打樁」視窗（支援木樁等級切換、即時三行官方 DPS、即時曲線與浮動傷害字）
@@ -8997,7 +9568,7 @@ impl TliDesktopApp {
                 ui.horizontal_wrapped(|ui| {
                     ui.colored_label(
                         ARCANE_CYAN,
-                        egui::RichText::new("🤖 AI 模型連線與 API Key 設定").strong(),
+                        egui::RichText::new("◈ AI 模型連線與 API Key 設定").strong(),
                     );
                     let (badge_text, badge_color) = match &self.llm_test_status {
                         Some(Ok(_)) => ("● 已驗證可用", GREEN_UP),
@@ -9477,6 +10048,9 @@ fn apply_style_c_theme(ctx: &egui::Context) {
 }
 
 fn configure_cjk_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let mut changed = false;
+
     let candidates = [
         r"C:\Windows\Fonts\msjh.ttc",
         r"C:\Windows\Fonts\msyh.ttc",
@@ -9484,7 +10058,6 @@ fn configure_cjk_fonts(ctx: &egui::Context) {
     ];
     for path in candidates {
         if let Ok(font_bytes) = std::fs::read(path) {
-            let mut fonts = egui::FontDefinitions::default();
             fonts.font_data.insert(
                 "cjk_font".to_owned(),
                 egui::FontData::from_owned(font_bytes),
@@ -9499,9 +10072,32 @@ fn configure_cjk_fonts(ctx: &egui::Context) {
                 .entry(egui::FontFamily::Monospace)
                 .or_default()
                 .push("cjk_font".to_owned());
-            ctx.set_fonts(fonts);
+            changed = true;
             break;
         }
+    }
+
+    // 加入 Windows 內建符號字型作為 fallback，避免箭頭與單色符號缺字出現方框
+    if let Ok(sym_bytes) = std::fs::read(r"C:\Windows\Fonts\seguisym.ttf") {
+        fonts.font_data.insert(
+            "symbol_fallback".to_owned(),
+            egui::FontData::from_owned(sym_bytes),
+        );
+        fonts
+            .families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .push("symbol_fallback".to_owned());
+        fonts
+            .families
+            .entry(egui::FontFamily::Monospace)
+            .or_default()
+            .push("symbol_fallback".to_owned());
+        changed = true;
+    }
+
+    if changed {
+        ctx.set_fonts(fonts);
     }
 }
 

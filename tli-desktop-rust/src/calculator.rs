@@ -3463,6 +3463,11 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
     // 6. Custom Modifiers（提前於賦予輔助與光環計算前收集，確保自訂詞條中的技能等級加成、魔力封印補償與光環效果會完整套用）
     collect_text_block(&mut agg, &ctx.custom_mods_text, "自訂詞條", &skill, include_unverified);
 
+    // 6-follower. 追隨者（僅納入已啟用、通過主語過濾、且右欄開關勾選為 ON 的詞條）
+    for f_line in crate::tlidb_followers::active_player_calc_lines(&ctx.follower) {
+        collect_text_block(&mut agg, &f_line, "追隨者", &skill, include_unverified);
+    }
+
     // 6-sup. 裝備 / 高塔序列 / 天賦 / 神格石板 / 追憶 / 特性 / 自訂詞條賦予的「核心技能被 X 級的 Y 輔助」
     // 遊戲規則：凡「被…輔助」皆受符合標籤的技能等級加成影響，並依有效等級縮放效果數值。
     let mut granted_supports: Vec<GrantedSupportInfo> = Vec::new();
@@ -7838,6 +7843,11 @@ fn collect_all_active_texts(ctx: &BuildContext) -> Vec<String> {
     }
     if !ctx.custom_mods_text.trim().is_empty() {
         texts.push(ctx.custom_mods_text.clone());
+    }
+    for f_line in crate::tlidb_followers::active_player_calc_lines(&ctx.follower) {
+        if !f_line.trim().is_empty() {
+            texts.push(f_line);
+        }
     }
     texts
 }

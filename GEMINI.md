@@ -56,5 +56,6 @@
    - 僅暫存（`git add`）本次修改的相關原始碼、測試與文件（排除建置產物、`.exe` 與無關的本地未追蹤檔）。
 4. **嚴禁手動建立 Git Tag 與自動發布機制**：
    - 無論位於 `feature/*`、`temp/*` 或 `main`，**嚴禁手動執行 `git tag`**（包含本地與遠端標籤）。
-   - 版本號計算、Git Tag 建立、Changelog 生成與正式 Windows `.exe` 打包發布，**一律只在「`main` 合併至 `release`」時交由 GitHub Actions（`semantic-release`）自動處理**。
+   - 版本號計算、Git Tag 建立、Changelog 生成與正式 Windows `.exe` 打包發布，**一律只在「`main` 合併至 `release`」時交由 GitHub Actions（`scripts/release.mjs`）自動處理**。
+   - **賽季版號規則**：版號格式為 `<賽季>.<minor>.<patch>`，**主版號只跟隨火炬之光賽季**（`tli-desktop-rust/src/season.rs` 的 `CURRENT_SEASON`，SS14 → `14.x.y`）；`feat` 遞增 minor、`fix`／`perf` 遞增 patch，`BREAKING CHANGE` 亦只遞增 minor；換賽季後首版自動從 `<新賽季>.0.0` 起算。提交內文寫 `MIN_VERSION: x.y.z` 會寫入 Release Notes，作為程式內強制更新門檻。本地可執行 `node scripts/release.mjs`（dry-run）預覽下一版號，`--publish` 僅限 GitHub Actions。
    - 推送至 `main` 不會觸發對外發布；若使用者未要求推送遠端，預設僅在本地完成分支提交與合併，不主動 `git push`。
