@@ -10,7 +10,7 @@ use crate::tlidb_crafted::{
     CraftAffixFamily, TlidbCraftBase, TLIDB_BELT_BLENDING,
 };
 use crate::tlidb_gear::{legendaries_for_slot, TlidbLegendaryGear, TLIDB_LEGENDARY_GEAR};
-use crate::tlidb_legendary_randoms::{legendary_random_pool, LegendaryRandomPool};
+use crate::tlidb_legendary_randoms::{legendary_random_pool, LegendaryRandomPool, TLIDB_LEGENDARY_RANDOM_POOLS};
 use crate::ui_widgets::{
     paint_image_contain, scaled_size, ui_font_scale, ARCANE_BLUE, ARCANE_CYAN, BG_INNER_CARD,
     BG_PANEL_DARK, BRONZE_DARK, EMBER_GOLD, EMBER_ORANGE, GREEN_UP, RARITY_LEGENDARY,
@@ -1083,7 +1083,7 @@ fn show_item_editor_view(
                     if state.kind == GearKind::Vorax {
                         egui::Frame::none()
                             .fill(egui::Color32::from_rgb(44, 18, 24))
-                            .stroke(egui::Stroke::new(1.2, VORAX_CRIMSON))
+                            .stroke(egui::Stroke::new(1.2_f32, VORAX_CRIMSON))
                             .rounding(egui::Rounding::same(6.0))
                             .inner_margin(egui::Margin::same(8.0))
                             .show(ui, |ui| {
@@ -1118,7 +1118,7 @@ fn show_item_editor_view(
                     .max_height(panel_h)
                     .show(ui, |ui| {
                         // 1. Corroded Base Affix Section (available for Legendary, Crafted, and Vorax!)
-                        show_corroded_base_section(ui, state);
+                        show_corroded_base_section(ui, slot, state);
                         ui.add_space(6.0);
 
                         // 1.2 Belt Blending Section (腰帶調香 — available for Belt slot!)
@@ -1156,7 +1156,7 @@ fn show_item_editor_view(
                 egui::Frame::none()
                     .fill(BG_PANEL_DARK)
                     .stroke(egui::Stroke::new(
-                        1.6,
+                        1.6_f32,
                         if state.corroded {
                             CORRODED_RED
                         } else {
@@ -1192,7 +1192,9 @@ fn show_item_editor_view(
     });
 }
 
-fn show_corroded_base_section(ui: &mut egui::Ui, state: &mut GearEditorState) {
+const MAX_CORRODED_BASE_AFFIXES: usize = 4;
+
+fn show_corroded_base_section(ui: &mut egui::Ui, slot: GearSlot, state: &mut GearEditorState) {
     let corr_pool = corroded_base_affixes_for_base_type(&state.base_type);
     let corr_indices: Vec<usize> = state
         .entries
@@ -1201,22 +1203,35 @@ fn show_corroded_base_section(ui: &mut egui::Ui, state: &mut GearEditorState) {
         .filter(|(_, e)| e.section == GearAffixSection::CorrodedBase)
         .map(|(i, _)| i)
         .collect();
+    let is_first_aember_glove = slot == GearSlot::Gloves && state.kind == GearKind::Legendary;
 
     egui::Frame::none()
         .fill(egui::Color32::from_rgb(28, 16, 22))
-        .stroke(egui::Stroke::new(1.0, CORRODED_RED.gamma_multiply(0.65)))
+        .stroke(egui::Stroke::new(1.0_f32, CORRODED_RED.gamma_multiply(0.65)))
         .rounding(egui::Rounding::same(6.0))
         .inner_margin(egui::Margin::same(8.0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.colored_label(
-                    CORRODED_RED,
-                    egui::RichText::new(format!("🔥 侵蝕基礎詞綴（{}/1）", corr_indices.len())).strong(),
-                );
+                let title = if is_first_aember_glove {
+                    format!(
+                        "🔥 侵蝕／災燼基礎詞綴（{}/{} · 支援原初災燼轉換）",
+                        corr_indices.len(),
+                        MAX_CORRODED_BASE_AFFIXES
+                    )
+                } else {
+                    format!(
+                        "🔥 侵蝕基礎詞綴（{}/{}）",
+                        corr_indices.len(),
+                        MAX_CORRODED_BASE_AFFIXES
+                    )
+                };
+                ui.colored_label(CORRODED_RED, egui::RichText::new(title).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if corr_indices.is_empty() {
-                        let btn_lbl = if corr_pool.is_empty() {
+                    if corr_indices.len() < MAX_CORRODED_BASE_AFFIXES {
+                        let btn_lbl = if is_first_aember_glove {
+                            "+ 添加災燼基礎詞"
+                        } else if corr_pool.is_empty() {
                             "+ 選擇通用侵蝕基底"
                         } else {
                             "+ 添加侵蝕基礎詞"
@@ -1228,8 +1243,15 @@ fn show_corroded_base_section(ui: &mut egui::Ui, state: &mut GearEditorState) {
                     }
                 });
             });
+            if is_first_aember_glove {
+                ui.colored_label(
+                    EMBER_GOLD,
+                    egui::RichText::new("原初災燼經褻瀆侵蝕可轉換為稀世傳奇手套並保留最多 4 條災燼基礎詞綴。")
+                        .size(scaled_size(ui, 10.5)),
+                );
+            }
             if corr_indices.is_empty() {
-                ui.weak("侵蝕有可能為裝備新增一條「侵蝕基礎詞」（編年史依裝備底材提供專屬詞池）。");
+                ui.weak("支援多選添加「侵蝕基礎詞」（最多 4 條；編年史依裝備底材提供專屬詞池）。");
             } else {
                 let mut to_remove: Option<usize> = None;
                 for idx in corr_indices {
@@ -1300,7 +1322,7 @@ fn show_legendary_affix_editor(ui: &mut egui::Ui, state: &mut GearEditorState) {
 
     egui::Frame::none()
         .fill(BG_INNER_CARD)
-        .stroke(egui::Stroke::new(1.0, RARITY_LEGENDARY.gamma_multiply(0.6)))
+        .stroke(egui::Stroke::new(1.0_f32, RARITY_LEGENDARY.gamma_multiply(0.6)))
         .rounding(egui::Rounding::same(6.0))
         .inner_margin(egui::Margin::same(8.0))
         .show(ui, |ui| {
@@ -1348,7 +1370,15 @@ fn show_legendary_affix_editor(ui: &mut egui::Ui, state: &mut GearEditorState) {
                 let maybe_pool = if placeholder_key.starts_with('<') && placeholder_key.ends_with('>') {
                     legendary_random_pool(&item_name, &placeholder_key)
                 } else {
-                    None
+                    let cur_norm = state.entries[idx].normal_template.trim();
+                    let matched = TLIDB_LEGENDARY_RANDOM_POOLS.iter().find(|p| {
+                        p.item_name == item_name
+                            && p.options.iter().any(|o| o.normal == cur_norm || o.corroded == cur_norm)
+                    });
+                    if let Some(p) = matched {
+                        state.entries[idx].lib = p.placeholder.to_string();
+                    }
+                    matched
                 };
                 if let Some(pool) = maybe_pool {
                     if show_legendary_random_entry_row(ui, &mut state.entries[idx], idx, pool) {
@@ -1499,7 +1529,7 @@ fn show_crafted_affix_editor(ui: &mut egui::Ui, state: &mut GearEditorState, is_
         .collect();
     egui::Frame::none()
         .fill(BG_INNER_CARD)
-        .stroke(egui::Stroke::new(1.0, ARCANE_CYAN.gamma_multiply(0.45)))
+        .stroke(egui::Stroke::new(1.0_f32, ARCANE_CYAN.gamma_multiply(0.45)))
         .rounding(egui::Rounding::same(6.0))
         .inner_margin(egui::Margin::same(8.0))
         .show(ui, |ui| {
@@ -1613,7 +1643,7 @@ fn show_prefix_or_suffix_section(
 
     egui::Frame::none()
         .fill(BG_INNER_CARD)
-        .stroke(egui::Stroke::new(1.0, STEEL_BORDER))
+        .stroke(egui::Stroke::new(1.0_f32, STEEL_BORDER))
         .rounding(egui::Rounding::same(6.0))
         .inner_margin(egui::Margin::same(8.0))
         .show(ui, |ui| {
@@ -1645,7 +1675,7 @@ fn show_prefix_or_suffix_section(
                 egui::Frame::none()
                     .fill(egui::Color32::from_rgb(20, 26, 38))
                     .stroke(egui::Stroke::new(
-                        1.0,
+                        1.0_f32,
                         if entry.is_corroded {
                             CORRODED_RED
                         } else {
@@ -1703,7 +1733,7 @@ fn show_prefix_or_suffix_section(
                                     entry.sync_values_to_active_template();
                                 }
 
-                                // Quick 侵蝕升階 T0+ Toggle (matching 91TOB's 未侵蚀 switch!)
+                                // Quick 侵蝕升階 T0+ Toggle (matching 91TOB's 未侵蝕 switch!)
                                 if fam.has_t0_plus() {
                                     let btn = egui::Button::new(
                                         egui::RichText::new(if entry.is_corroded {
@@ -1783,7 +1813,7 @@ fn show_vorax_organ_section(ui: &mut egui::Ui, state: &mut GearEditorState) {
 
     egui::Frame::none()
         .fill(egui::Color32::from_rgb(34, 16, 22))
-        .stroke(egui::Stroke::new(1.1, VORAX_CRIMSON))
+        .stroke(egui::Stroke::new(1.1_f32, VORAX_CRIMSON))
         .rounding(egui::Rounding::same(6.0))
         .inner_margin(egui::Margin::same(8.0))
         .show(ui, |ui| {
@@ -1835,7 +1865,7 @@ fn show_affix_entry_row(
     egui::Frame::none()
         .fill(egui::Color32::from_rgb(20, 25, 36))
         .stroke(egui::Stroke::new(
-            1.0,
+            1.0_f32,
             if is_red { CORRODED_RED } else { STEEL_DARK },
         ))
         .rounding(egui::Rounding::same(5.0))
@@ -1937,7 +1967,7 @@ fn show_inline_affix_picker(
 
     egui::Frame::none()
         .fill(BG_INNER_CARD)
-        .stroke(egui::Stroke::new(1.4, ARCANE_CYAN))
+        .stroke(egui::Stroke::new(1.4_f32, ARCANE_CYAN))
         .rounding(egui::Rounding::same(6.0))
         .inner_margin(egui::Margin::same(8.0))
         .show(ui, |ui| {
@@ -2044,7 +2074,7 @@ fn show_inline_affix_picker(
                                     .color(CORRODED_RED),
                             )
                             .fill(egui::Color32::from_rgb(32, 16, 22))
-                            .stroke(egui::Stroke::new(0.8, CORRODED_RED.gamma_multiply(0.5)))
+                            .stroke(egui::Stroke::new(0.8_f32, CORRODED_RED.gamma_multiply(0.5)))
                             .min_size(egui::vec2(ui.available_width() - 8.0, 26.0));
                             if ui.add(btn).clicked() {
                                 state.entries.push(GearAffixEntry::from_template(
@@ -2332,7 +2362,7 @@ fn show_right_live_preview_card(
             i_rect,
             egui::Rounding::same(6.0),
             BG_INNER_CARD,
-            egui::Stroke::new(1.5, if state.corroded { CORRODED_RED } else { rarity_col }),
+            egui::Stroke::new(1.5_f32, if state.corroded { CORRODED_RED } else { rarity_col }),
         );
         let url = if state.icon_url.is_empty() {
             default_gear_slot_icon_url(slot)

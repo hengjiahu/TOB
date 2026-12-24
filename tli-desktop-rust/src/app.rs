@@ -1,12 +1,13 @@
 use crate::assets::{
     default_gear_slot_icon_url, format_memory_base_stat_scaled, memory_base_options,
     memory_enhance_meta, memory_icon_for_level, skill_tags_match_all, traits_for_hero, IconCache,
-    HERO_PRESETS, MEMORY_FIXED_AFFIXES, MEMORY_RANDOM_AFFIXES, PASSIVE_SKILL_FILTER_TAGS,
-    SKILL_FILTER_TAGS,
+    DUMMY_SPRITE_ICON, HERO_PRESETS, MEMORY_FIXED_AFFIXES, MEMORY_RANDOM_AFFIXES,
+    PASSIVE_SKILL_FILTER_TAGS, SKILL_FILTER_TAGS,
 };
 use crate::gear_ui::{show_gear_editor_modal, GearEditorState, GearModalAction};
 use crate::calculator::{
-    calculate_marginal_gains, compare_builds, BucketSourceItem, BuildDiff, MarginalGainEntry,
+    calculate_marginal_gains, compare_builds, support_level_seal_and_aura_summary,
+    BucketSourceItem, BuildDiff, MarginalGainEntry,
 };
 use crate::capture::{capture_clipboard_image_base64, capture_primary_screen_base64};
 use crate::llm::{
@@ -19,6 +20,7 @@ use crate::models::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
+use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -34,6 +36,7 @@ use crate::tlidb_traits::find_hero_trait_spec;
 use crate::ui_widgets::{
     beveled_panel, memory_quality_colors, paint_91tob_memory_slot, paint_91tob_trait_icon,
     paint_beveled_frame, paint_constellation_web, paint_gradient_bar, paint_image_contain,
+    paint_licorice_elixir_capsule,
     paint_image_cover, paint_skill_hex_slot, paint_support_hex_slot, revival_tier_color,
     scaled_font, scaled_size, set_ctx_font_scale, titled_bronze_panel, ui_font_scale, ARCANE_BLUE,
     ARCANE_CYAN, BG_CANVAS, BG_INNER_CARD, BG_PANEL_DARK, BG_RAIL, BRONZE_BORDER, BRONZE_DARK,
@@ -90,6 +93,280 @@ enum ActiveModal {
     Equipment(GearSlot),
     #[allow(dead_code)]
     SlateEditor,
+    DummySim,
+    ConfirmReset,
+}
+
+/// 火炬之光：無限 訓練木樁「無敵二號」4 檔等級（抗性% / 護甲減傷%，非物理護甲有效率預設 60%）
+const DUMMY_LEVEL_PRESETS: &[(u8, &str, f64, f64)] = &[
+    (40, "Lv.40 木樁（抗性 0% · 護甲 20%）", 0.0, 20.0),
+    (60, "Lv.60 木樁（抗性 20% · 護甲 40%）", 20.0, 40.0),
+    (75, "Lv.75 木樁（抗性 40% · 護甲 60%）", 40.0, 60.0),
+    (85, "Lv.85 木樁（抗性 60% · 護甲 80%）", 60.0, 80.0),
+];
+
+#[derive(Debug, Clone)]
+struct FloatingDmgText {
+    x_norm: f32,
+    y_offset: f32,
+    age: f32,
+    max_age: f32,
+    text: String,
+    color: egui::Color32,
+    font_size: f32,
+}
+
+#[derive(Debug, Clone)]
+struct DummySimState {
+    running: bool,
+    speed_mult: f32,
+    dummy_level: u8,
+    elapsed_sec: f64,
+    total_damage: f64,
+    hit_count: u64,
+    crit_count: u64,
+    double_count: u64,
+    hit_accumulator: f64,
+    sample_accumulator: f64,
+    peak_sample_accumulator: f64,
+    hit_flash: f32,
+    rng_state: u64,
+    recent_hits: VecDeque<(f64, f64)>,
+    recent_1s_samples: VecDeque<(f64, f64)>,
+    dps_history: VecDeque<(f64, f64)>,
+    floating_nums: Vec<FloatingDmgText>,
+    last_frame_time: Option<Instant>,
+}
+
+impl Default for DummySimState {
+    fn default() -> Self {
+        Self {
+            running: false,
+            speed_mult: 1.0,
+            dummy_level: 85,
+            elapsed_sec: 0.0,
+            total_damage: 0.0,
+            hit_count: 0,
+            crit_count: 0,
+            double_count: 0,
+            hit_accumulator: 0.0,
+            sample_accumulator: 0.0,
+            peak_sample_accumulator: 0.0,
+            hit_flash: 0.0,
+            rng_state: 0x9E37_79B9_7F4A_7C15,
+            recent_hits: VecDeque::new(),
+            recent_1s_samples: VecDeque::new(),
+            dps_history: VecDeque::new(),
+            floating_nums: Vec::new(),
+            last_frame_time: None,
+        }
+    }
+}
+
+impl DummySimState {
+    fn reset(&mut self) {
+        self.elapsed_sec = 0.0;
+        self.total_damage = 0.0;
+        self.hit_count = 0;
+        self.crit_count = 0;
+        self.double_count = 0;
+        self.hit_accumulator = 0.0;
+        self.sample_accumulator = 0.0;
+        self.peak_sample_accumulator = 0.0;
+        self.hit_flash = 0.0;
+        self.recent_hits.clear();
+        self.recent_1s_samples.clear();
+        self.dps_history.clear();
+        self.floating_nums.clear();
+        self.last_frame_time = if self.running { Some(Instant::now()) } else { None };
+    }
+
+    fn next_rand_f64(&mut self) -> f64 {
+        let mut x = if self.rng_state == 0 { 0x9E37_79B9_7F4A_7C15 } else { self.rng_state };
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.rng_state = x;
+        ((x >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
+    }
+
+    fn cycle_avg_dps(&self) -> f64 {
+        if self.elapsed_sec > 0.05 {
+            self.total_damage / self.elapsed_sec
+        } else {
+            0.0
+        }
+    }
+
+    fn avg_5s_dps(&self) -> f64 {
+        if self.elapsed_sec <= 0.05 {
+            return 0.0;
+        }
+        let sum: f64 = self.recent_hits.iter().map(|(_, d)| *d).sum();
+        sum / self.elapsed_sec.min(5.0).max(0.1)
+    }
+
+    fn peak_5s_dps(&self) -> f64 {
+        self.recent_1s_samples
+            .iter()
+            .map(|(_, v)| *v)
+            .fold(0.0_f64, f64::max)
+            .max(self.avg_5s_dps())
+    }
+
+    fn current_1s_dps(&self) -> f64 {
+        if self.elapsed_sec <= 0.05 {
+            return 0.0;
+        }
+        let cutoff = self.elapsed_sec - 1.0;
+        let sum: f64 = self
+            .recent_hits
+            .iter()
+            .rev()
+            .take_while(|(t, _)| *t >= cutoff)
+            .map(|(_, d)| *d)
+            .sum();
+        sum / self.elapsed_sec.min(1.0).max(0.1)
+    }
+
+    fn step(
+        &mut self,
+        avg_hit: f64,
+        effective_speed: f64,
+        crit_factor: f64,
+        crit_chance_pct: f64,
+        crit_dmg_pct: f64,
+        double_factor: f64,
+        double_chance_pct: f64,
+        lucky_damage: bool,
+    ) {
+        let now = Instant::now();
+        let real_dt = match self.last_frame_time {
+            Some(prev) => now.duration_since(prev).as_secs_f64().min(0.1),
+            None => 0.016,
+        };
+        self.last_frame_time = Some(now);
+
+        // Update floating text animations even on small dt
+        for f in &mut self.floating_nums {
+            f.age += real_dt as f32;
+            f.y_offset += (real_dt as f32) * 44.0;
+        }
+        self.floating_nums.retain(|f| f.age < f.max_age);
+        self.hit_flash = (self.hit_flash - (real_dt as f32) * 5.0).max(0.0);
+
+        if !self.running || avg_hit <= 0.0 || effective_speed <= 0.0 {
+            return;
+        }
+
+        let sim_dt = real_dt * (self.speed_mult as f64);
+        let start_t = self.elapsed_sec;
+        self.elapsed_sec += sim_dt;
+        self.hit_accumulator += sim_dt * effective_speed;
+
+        let hits_to_fire = (self.hit_accumulator.floor() as u32).min(250);
+        self.hit_accumulator -= hits_to_fire as f64;
+
+        let non_crit_base =
+            avg_hit / (crit_factor.max(1e-6) * double_factor.max(1e-6));
+        let crit_p = (crit_chance_pct / 100.0).clamp(0.0, 1.0);
+        let crit_mult = (crit_dmg_pct / 100.0).max(1.0);
+        let dd_p = (double_chance_pct / 100.0).clamp(0.0, 1.0);
+
+        for i in 0..hits_to_fire {
+            let frac = if hits_to_fire > 1 {
+                (i as f64 + 1.0) / (hits_to_fire as f64)
+            } else {
+                1.0
+            };
+            let hit_t = start_t + sim_dt * frac;
+
+            let r1 = 0.88 + self.next_rand_f64() * 0.24;
+            let roll = if lucky_damage {
+                let r2 = 0.88 + self.next_rand_f64() * 0.24;
+                r1.max(r2)
+            } else {
+                r1
+            };
+
+            let is_crit = self.next_rand_f64() < crit_p;
+            let is_double = self.next_rand_f64() < dd_p;
+
+            let mut dmg = non_crit_base * roll;
+            if is_crit {
+                dmg *= crit_mult;
+                self.crit_count += 1;
+            }
+            if is_double {
+                dmg *= 2.0;
+                self.double_count += 1;
+            }
+
+            self.hit_count += 1;
+            self.total_damage += dmg;
+            self.recent_hits.push_back((hit_t, dmg));
+            self.hit_flash = 1.0;
+
+            // Spawn floating combat damage number (cap at 24 on screen for crisp readability)
+            if self.floating_nums.len() < 24 && (hits_to_fire <= 4 || i == hits_to_fire - 1 || is_double) {
+                let x_norm = 0.22 + (self.next_rand_f64() as f32) * 0.56;
+                let (label, color, font_size) = if is_double && is_crit {
+                    (format!("{} 雙倍暴擊!!", format_dps_human(dmg)), egui::Color32::from_rgb(255, 118, 66), 17.0)
+                } else if is_double {
+                    (format!("{} 雙倍!!", format_dps_human(dmg)), EMBER_ORANGE, 15.5)
+                } else if is_crit {
+                    (format!("{} 暴擊!", format_dps_human(dmg)), EMBER_GOLD, 15.0)
+                } else {
+                    (format_dps_human(dmg), TEXT_LIGHT, 13.0)
+                };
+                self.floating_nums.push(FloatingDmgText {
+                    x_norm,
+                    y_offset: 0.0,
+                    age: 0.0,
+                    max_age: 1.05,
+                    text: label,
+                    color,
+                    font_size,
+                });
+            }
+        }
+
+        // Trim rolling 5s hit window
+        let cutoff_5s = self.elapsed_sec - 5.0;
+        while let Some(&(t, _)) = self.recent_hits.front() {
+            if t < cutoff_5s {
+                self.recent_hits.pop_front();
+            } else {
+                break;
+            }
+        }
+
+        // Sample 1s DPS for 5s peak tracking (every 0.1s sim time)
+        self.peak_sample_accumulator += sim_dt;
+        if self.peak_sample_accumulator >= 0.1 {
+            self.peak_sample_accumulator = 0.0;
+            let cur_1s = self.current_1s_dps();
+            self.recent_1s_samples.push_back((self.elapsed_sec, cur_1s));
+            while let Some(&(t, _)) = self.recent_1s_samples.front() {
+                if t < cutoff_5s {
+                    self.recent_1s_samples.pop_front();
+                } else {
+                    break;
+                }
+            }
+        }
+
+        // Sample live DPS chart point every 0.25s sim time (keep last 60s)
+        self.sample_accumulator += sim_dt;
+        if self.sample_accumulator >= 0.25 {
+            self.sample_accumulator = 0.0;
+            let cur_plot_dps = self.avg_5s_dps().max(self.current_1s_dps() * 0.35 + self.avg_5s_dps() * 0.65);
+            self.dps_history.push_back((self.elapsed_sec, cur_plot_dps));
+            while self.dps_history.len() > 240 {
+                self.dps_history.pop_front();
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -206,6 +483,9 @@ pub struct TliDesktopApp {
     llm_config: LlmConfig,
     pub font_scale: f32,
     status_message: String,
+
+    // Interactive Training Dummy Simulator (無敵二號 · 模擬打樁)
+    dummy_sim: DummySimState,
 
     // Automated visual verification runner (--verify-ui <dir>)
     visual_verify: Option<VisualVerifyState>,
@@ -345,6 +625,7 @@ impl TliDesktopApp {
             } else {
                 "全新空白構築：請先選擇英雄、技能與裝備（操作後將自動本地暫存）。".to_string()
             },
+            dummy_sim: DummySimState::default(),
             visual_verify: None,
         }
     }
@@ -1073,9 +1354,14 @@ fn item_rarity_color(item: Option<&EquipmentItem>) -> egui::Color32 {
 }
 
 fn format_dps_human(dps: f64) -> String {
-    if dps >= 1_000_000.0 {
+    let abs = dps.abs();
+    if abs >= 1_000_000_000_000.0 {
+        format!("{:.2}T", dps / 1_000_000_000_000.0)
+    } else if abs >= 1_000_000_000.0 {
+        format!("{:.2}B", dps / 1_000_000_000.0)
+    } else if abs >= 1_000_000.0 {
         format!("{:.2}M", dps / 1_000_000.0)
-    } else if dps >= 10_000.0 {
+    } else if abs >= 10_000.0 {
         format!("{:.1}K", dps / 1_000.0)
     } else {
         format!("{:.2}", dps)
@@ -1209,7 +1495,7 @@ impl TliDesktopApp {
 
                             ui.separator();
 
-                            // Live DPS + Snapshot Diff Pill
+                            // Live Estimated DPS + Training Dummy Button
                             ui.colored_label(
                                 EMBER_ORANGE,
                                 egui::RichText::new(format_dps_human(diff.sandbox_dps))
@@ -1218,95 +1504,38 @@ impl TliDesktopApp {
                             );
                             ui.colored_label(TEXT_LIGHT, egui::RichText::new("DPS").size(scaled_size(ui, 15.0)).strong());
 
-                            let (pill_bg, pill_fg) = if diff.delta_pct > 0.05 {
-                                (egui::Color32::from_rgb(18, 66, 42), GREEN_UP)
-                            } else if diff.delta_pct < -0.05 {
-                                (egui::Color32::from_rgb(76, 22, 26), RED_DOWN)
-                            } else {
-                                (egui::Color32::from_rgb(28, 36, 48), TEXT_MUTED)
-                            };
-                            egui::Frame::none()
-                                .fill(pill_bg)
-                                .stroke(egui::Stroke::new(1.0_f32, pill_fg.gamma_multiply(0.6)))
-                                .rounding(egui::Rounding::same(12.0))
-                                .inner_margin(egui::Margin::symmetric(8.0, 2.5))
-                                .show(ui, |ui| {
-                                    ui.colored_label(
-                                        pill_fg,
-                                        egui::RichText::new(format!("{:+.1}%", diff.delta_pct))
-                                            .size(scaled_size(ui, 12.5))
-                                            .strong(),
-                                    );
-                                });
-
-                            ui.add_space(6.0);
-                            let calc_hud_btn = egui::Button::new(
+                            ui.add_space(8.0);
+                            let dummy_hud_btn = egui::Button::new(
                                 egui::RichText::new(if self.calc_pending {
-                                    "⚡ 計算傷害 ●"
+                                    "🔥 打樁 ●"
                                 } else {
-                                    "⚡ 計算傷害"
+                                    "🔥 打樁"
                                 })
-                                .size(scaled_size(ui, 12.5))
-                                .color(TEXT_LIGHT)
+                                .size(scaled_size(ui, 13.0))
+                                .color(egui::Color32::from_rgb(255, 248, 236))
                                 .strong(),
                             )
-                            .fill(if self.calc_pending {
-                                egui::Color32::from_rgb(132, 54, 18)
-                            } else {
-                                egui::Color32::from_rgb(20, 62, 56)
-                            })
-                            .stroke(egui::Stroke::new(
-                                1.4_f32,
-                                if self.calc_pending { EMBER_ORANGE } else { GREEN_UP },
-                            ))
+                            .fill(egui::Color32::from_rgb(164, 62, 20))
+                            .stroke(egui::Stroke::new(1.5_f32, EMBER_GOLD))
                             .rounding(egui::Rounding::same(6.0));
                             if ui
-                                .add(calc_hud_btn)
-                                .on_hover_text("調整完裝備/技能/追憶/石板後點擊計算（快捷鍵 F5）")
+                                .add(dummy_hud_btn)
+                                .on_hover_text("同步最新構築數值並開啟「無敵二號 · 模擬打樁」實測傷害（F5 亦可快速重算）")
                                 .clicked()
                             {
                                 self.trigger_recalculate_now();
-                            }
-                            if ui.button("📌 鎖定初版").clicked() {
-                                self.baseline_bd = self.sandbox_bd.clone();
-                                self.trigger_recalculate_now();
-                                self.status_message = "已將目前構築鎖定為「初版 BD 基準快照」。".to_string();
-                            }
-                            if ui.button("↩ 還原").clicked() {
-                                self.sandbox_bd = self.baseline_bd.clone();
-                                self.trigger_recalculate_now();
-                                self.status_message = "已還原至初版 BD 基準快照。".to_string();
-                            }
-                            if ui
-                                .button("🗑 重置")
-                                .on_hover_text("清空為全新空白構築並清除本地暫存紀錄")
-                                .clicked()
-                            {
-                                let init = default_initial_build();
-                                self.sandbox_bd = init.clone();
-                                self.baseline_bd = init;
-                                self.selected_skill = SkillSlotRef::Active(0);
-                                let h = compute_build_hash(
-                                    &self.baseline_bd,
-                                    &self.sandbox_bd,
-                                    self.include_unverified,
-                                );
-                                self.cached_diff = compare_builds(
-                                    &self.baseline_bd,
-                                    &self.sandbox_bd,
-                                    self.include_unverified,
-                                );
-                                self.cached_gains =
-                                    calculate_marginal_gains(&self.sandbox_bd, self.include_unverified);
-                                self.last_calc_hash = h;
-                                self.last_seen_hash = h;
-                                self.last_saved_hash = h;
-                                self.calc_pending = false;
-                                self.dirty_since = None;
-                                self.has_user_session = false;
-                                let _ = std::fs::remove_file(session_file_path());
-                                self.status_message =
-                                    "已清空為全新空白構築，並清除本地暫存。".to_string();
+                                // Sync dummy level to current enemy resistance & armor if it matches a preset
+                                if let Some(&(lv, _, _, _)) = DUMMY_LEVEL_PRESETS.iter().find(|&&(_, _, r, a)| {
+                                    (self.sandbox_bd.baseline.enemy_resistance_pct - r).abs() < 0.5
+                                        && (self.sandbox_bd.baseline.enemy_armor_mit_pct - a).abs() < 0.5
+                                }) {
+                                    self.dummy_sim.dummy_level = lv;
+                                }
+                                if self.dummy_sim.elapsed_sec == 0.0 {
+                                    self.dummy_sim.running = true;
+                                    self.dummy_sim.last_frame_time = Some(Instant::now());
+                                }
+                                self.active_modal = ActiveModal::DummySim;
                             }
 
                             // Right side: OCR + Import/Export
@@ -1515,6 +1744,47 @@ impl TliDesktopApp {
                         ui.add_space(6.0);
                     }
                 });
+
+                // Bottom-left Reset button (far from 🔥 打樁 to prevent accidental clicks) + confirmation modal
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+                    ui.add_space(4.0);
+                    let (rect, resp) =
+                        ui.allocate_exact_size(egui::vec2(62.0, 50.0), egui::Sense::click());
+                    let resp = resp.on_hover_text(
+                        "清空目前構築並清除本地暫存紀錄（點擊後將跳出確認視窗）",
+                    );
+                    let bg = if resp.hovered() {
+                        egui::Color32::from_rgb(68, 24, 28)
+                    } else {
+                        egui::Color32::from_rgb(24, 18, 22)
+                    };
+                    let stroke_col = if resp.hovered() {
+                        RED_DOWN
+                    } else {
+                        RED_DOWN.gamma_multiply(0.35)
+                    };
+                    ui.painter().rect_filled(rect, egui::Rounding::same(8.0), bg);
+                    ui.painter()
+                        .rect_stroke(rect, egui::Rounding::same(8.0), egui::Stroke::new(1.0_f32, stroke_col));
+                    let fg = if resp.hovered() { RED_DOWN } else { TEXT_MUTED };
+                    ui.painter().text(
+                        egui::pos2(rect.center().x, rect.center().y - 8.0),
+                        egui::Align2::CENTER_CENTER,
+                        "🗑",
+                        scaled_font(ui, 16.0),
+                        fg,
+                    );
+                    ui.painter().text(
+                        egui::pos2(rect.center().x, rect.center().y + 12.0),
+                        egui::Align2::CENTER_CENTER,
+                        "重置",
+                        scaled_font(ui, 11.0),
+                        fg,
+                    );
+                    if resp.clicked() {
+                        self.active_modal = ActiveModal::ConfirmReset;
+                    }
+                });
             });
 
         // 4. Center Content Area (2×2 Quadrant Layout on Armory page!)
@@ -1558,7 +1828,7 @@ impl TliDesktopApp {
                         .show(ui, |ui| {
                             ui.set_max_width((left_w - 10.0).max(200.0));
                             titled_bronze_panel(ui, "英雄特性與追憶", |ui| {
-                                self.ui_memories_quadrant(ui);
+                                self.ui_memories_quadrant(ui, diff);
                             });
                             ui.add_space(8.0);
                             titled_bronze_panel(ui, "技能五連星陣", |ui| {
@@ -1614,7 +1884,7 @@ impl TliDesktopApp {
 
     /// 左上：91TOB 風格 4 欄「英雄特性與追憶」（Lv.1 核心 + Lv.45 本源 / Lv.60 守己 / Lv.75 奮進）
     /// 規則：前置追憶未安裝，後續追憶不可安裝；對應追憶安裝後才解鎖該階英雄特性天賦選擇！
-    fn ui_memories_quadrant(&mut self, ui: &mut egui::Ui) {
+    fn ui_memories_quadrant(&mut self, ui: &mut egui::Ui, diff: &BuildDiff) {
         let total_w = ui.available_width();
         let gap = 6.0_f32;
         let col_w = ((total_w - gap * 3.0) / 4.0).max(66.0);
@@ -1626,6 +1896,8 @@ impl TliDesktopApp {
         let tier_names = ["本源", "守己", "奮進"];
         let prereq_names = ["", "Lv.45 本源追憶", "Lv.60 守己追憶"];
         let lv1_extra_grant = self.sandbox_bd.hero.lv1_extra_slot_grant();
+        let sh = &diff.sandbox_result.sheet;
+        let trait_levels = sh.trait_levels;
 
         let mut clicked_mem: Option<usize> = None;
         let mut locked_mem_hint: Option<String> = None;
@@ -1689,15 +1961,16 @@ impl TliDesktopApp {
                                     true,
                                     true,
                                     false,
+                                    Some(trait_levels[0]),
                                 );
                                 let moon_note = if moon_active {
-                                    "\n\n🌙 人造月亮已啟用：基礎特性達最高級獲得額外詞綴"
+                                    "\n\n🌙 人造月亮已啟用：基礎特性達最高級（Lv.5）獲得額外詞綴"
                                 } else {
                                     ""
                                 };
                                 lv1_resp.on_hover_text(format!(
-                                    "【Lv.1 核心特性】{}\n{}{}",
-                                    lv1_name, lv1_desc, moon_note
+                                    "【Lv.1 核心特性】{}（當前特性等級：Lv.{}）\n{}{}",
+                                    lv1_name, trait_levels[0], lv1_desc, moon_note
                                 ));
                                 ui.add_space(2.0);
                                 ui.colored_label(
@@ -1705,8 +1978,232 @@ impl TliDesktopApp {
                                     egui::RichText::new(lv1_name).size(scaled_size(ui, 9.5)),
                                 );
 
-                                // Spacer to align bottom memory slot with Lv.45/60/75 columns
-                                ui.add_space(44.0);
+                                // 甘草前調：在名稱與底部追憶槽之間嵌入緊湊膠囊槽（連動技能 #2 + 三個扇形點 + 點擊彈窗），完全不撐高欄位！
+                                if self.sandbox_bd.hero.trait_name == "甘草前調" {
+                                    let slot2 = self.sandbox_bd.active_skills.get(1);
+                                    let slot2_name = slot2
+                                        .map(|s| s.name.trim())
+                                        .filter(|n| !n.is_empty())
+                                        .unwrap_or("")
+                                        .to_string();
+                                    let slot2_icon = slot2
+                                        .map(|s| s.icon_url.trim())
+                                        .unwrap_or("")
+                                        .to_string();
+                                    let slot2_label = if slot2_name.is_empty() {
+                                        "未裝備靈藥".to_string()
+                                    } else {
+                                        slot2_name.clone()
+                                    };
+                                    let licorice_lv = trait_levels[0];
+                                    let elixir_inc_pct = sh.elixir_effect_inc_pct;
+                                    let elixir_more_mult = 1.0 + sh.elixir_effect_more_pct / 100.0;
+                                    let has_pharmacology = sh.elixir_has_pharmacology;
+                                    let bottle_moon_mult = if sh.elixir_bottle_moon_active { 1.12 } else { 1.0 };
+                                    let elixir_mult = sh.elixir_effect_mult * bottle_moon_mult;
+                                    let pharma_mult = if has_pharmacology { 1.80 } else { 1.0 };
+                                    let lv45_unlocked = self.sandbox_bd.hero.is_trait_tier_unlocked(0);
+
+                                    let herb_active = [
+                                        self.sandbox_bd.hero.herb_choices[0].is_some(),
+                                        self.sandbox_bd.hero.herb_choices[1].is_some(),
+                                        lv45_unlocked && self.sandbox_bd.hero.herb_choices[2].is_some(),
+                                    ];
+                                    let herb_summary: Vec<String> = [
+                                        ("傷害藥材", 0usize),
+                                        ("防禦藥材", 1usize),
+                                        ("功能藥材", 2usize),
+                                    ]
+                                    .iter()
+                                    .map(|(cat_lbl, idx)| {
+                                        if *idx == 2 && !lv45_unlocked {
+                                            format!("• {}：🔒 需裝備 Lv.45 追憶", cat_lbl)
+                                        } else if let Some(ref sel) = self.sandbox_bd.hero.herb_choices[*idx] {
+                                            if let Some(def) = crate::models::find_herb_def(&sel.herb_id) {
+                                                let is_u = def.category == crate::models::HerbCategory::Utility;
+                                                let bv = def.value_at(licorice_lv);
+                                                let fv = if is_u { bv } else { bv * elixir_mult * pharma_mult };
+                                                if is_u {
+                                                    format!("• {}：{} Lv.{}（{}）", cat_lbl, def.name, licorice_lv, def.format_desc(licorice_lv))
+                                                } else {
+                                                    format!("• {}：{} Lv.{}（基礎 {:.0}% → 最終 {:.1}%）", cat_lbl, def.name, licorice_lv, bv, fv)
+                                                }
+                                            } else {
+                                                format!("• {}：未選擇", cat_lbl)
+                                            }
+                                        } else {
+                                            format!("• {}：未選擇", cat_lbl)
+                                        }
+                                    })
+                                    .collect();
+
+                                    ui.add_space(4.0);
+                                    let cap_resp = paint_licorice_elixir_capsule(
+                                        ui,
+                                        &mut self.icon_cache,
+                                        col_w - 14.0,
+                                        lv1_icon,
+                                        &slot2_icon,
+                                        &slot2_name,
+                                        herb_active,
+                                        lv45_unlocked,
+                                    )
+                                    .on_hover_text(format!(
+                                        "【藥香瓶 · 連動主動技能 #2：{}】\n特性等級：Lv.{}（自動同步甘草前調）\n藥香瓶靈藥倍率：×{:.2}（Inc {:+.0}% × More ×{:.2}{}）{}\n{}\n\n（點擊開啟藥材選擇彈窗）",
+                                        slot2_label,
+                                        licorice_lv,
+                                        elixir_mult,
+                                        elixir_inc_pct,
+                                        elixir_more_mult,
+                                        if sh.elixir_bottle_moon_active {
+                                            " × 人造月亮 ×1.12"
+                                        } else {
+                                            ""
+                                        },
+                                        if has_pharmacology {
+                                            "\n[基礎藥理學抄本] 基礎藥香瓶藥材效果 ×1.80"
+                                        } else {
+                                            ""
+                                        },
+                                        herb_summary.join("\n")
+                                    ));
+                                    ui.add_space(4.0);
+
+                                    let popup_id = ui.make_persistent_id("licorice_elixir_capsule_popup");
+                                    if cap_resp.clicked() {
+                                        ui.memory_mut(|m| m.toggle_popup(popup_id));
+                                    }
+                                    egui::popup_below_widget(
+                                        ui,
+                                        popup_id,
+                                        &cap_resp,
+                                        egui::PopupCloseBehavior::CloseOnClickOutside,
+                                        |ui| {
+                                            ui.set_min_width(196.0);
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "連動技能 #2 · {} (Lv.{})",
+                                                    slot2_label, licorice_lv
+                                                ))
+                                                .size(scaled_size(ui, 10.5))
+                                                .color(TEXT_MUTED),
+                                            );
+                                            ui.separator();
+
+                                            let cat_rows = [
+                                                (
+                                                    0usize,
+                                                    crate::models::HerbCategory::Damage,
+                                                    egui::Color32::from_rgb(0xF8, 0x71, 0x71),
+                                                    "傷害藥材",
+                                                    true,
+                                                ),
+                                                (
+                                                    1usize,
+                                                    crate::models::HerbCategory::Defense,
+                                                    egui::Color32::from_rgb(0x60, 0xA5, 0xFA),
+                                                    "防禦藥材",
+                                                    true,
+                                                ),
+                                                (
+                                                    2usize,
+                                                    crate::models::HerbCategory::Utility,
+                                                    egui::Color32::from_rgb(0x4A, 0xDE, 0x80),
+                                                    "功能藥材",
+                                                    lv45_unlocked,
+                                                ),
+                                            ];
+
+                                            for (slot_i, cat, col, cat_label, unlocked_row) in cat_rows {
+                                                if !unlocked_row {
+                                                    ui.colored_label(
+                                                        TEXT_MUTED,
+                                                        egui::RichText::new(format!("🔒 {}（需 Lv.45 追憶）", cat_label))
+                                                            .size(scaled_size(ui, 10.5)),
+                                                    );
+                                                    continue;
+                                                }
+                                                let cur_sel = self.sandbox_bd.hero.herb_choices[slot_i].clone();
+                                                let cur_name = cur_sel
+                                                    .as_ref()
+                                                    .and_then(|s| crate::models::find_herb_def(&s.herb_id))
+                                                    .map(|d| d.name)
+                                                    .unwrap_or("未選擇");
+                                                ui.menu_button(
+                                                    egui::RichText::new(format!(
+                                                        "{}    ● {}   ›",
+                                                        cat_label, cur_name
+                                                    ))
+                                                    .color(if cur_sel.is_some() { col } else { TEXT_LIGHT })
+                                                    .size(scaled_size(ui, 11.0)),
+                                                    |ui| {
+                                                        ui.set_min_width(250.0);
+                                                        for h in crate::models::LICORICE_HERB_DEFS
+                                                            .iter()
+                                                            .filter(|h| h.category == cat)
+                                                        {
+                                                            let is_sel = cur_sel
+                                                                .as_ref()
+                                                                .is_some_and(|s| s.herb_id == h.id);
+                                                            if ui
+                                                                .selectable_label(
+                                                                    is_sel,
+                                                                    format!(
+                                                                        "{}{} (Lv.{})  {}",
+                                                                        if is_sel { "✓ " } else { "" },
+                                                                        h.name,
+                                                                        licorice_lv,
+                                                                        h.format_desc(licorice_lv)
+                                                                    ),
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                self.sandbox_bd.hero.herb_choices[slot_i] =
+                                                                    Some(crate::models::HerbSelection {
+                                                                        herb_id: h.id.to_string(),
+                                                                        level: licorice_lv,
+                                                                    });
+                                                                self.refresh_cache_and_autosave();
+                                                                ui.close_menu();
+                                                                ui.memory_mut(|m| m.close_popup());
+                                                            }
+                                                        }
+                                                        if cur_sel.is_some() {
+                                                            ui.separator();
+                                                            if ui
+                                                                .button(
+                                                                    egui::RichText::new("✕ 卸下此格藥材")
+                                                                        .color(egui::Color32::from_rgb(0xEF, 0x44, 0x44)),
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                self.sandbox_bd.hero.herb_choices[slot_i] = None;
+                                                                self.refresh_cache_and_autosave();
+                                                                ui.close_menu();
+                                                                ui.memory_mut(|m| m.close_popup());
+                                                            }
+                                                        }
+                                                    },
+                                                );
+                                            }
+                                            ui.separator();
+                                            if ui
+                                                .button(
+                                                    egui::RichText::new("🗑 清除全部藥材")
+                                                        .color(egui::Color32::from_rgb(0xEF, 0x44, 0x44)),
+                                                )
+                                                .clicked()
+                                            {
+                                                self.sandbox_bd.hero.herb_choices = [None, None, None];
+                                                self.refresh_cache_and_autosave();
+                                                ui.memory_mut(|m| m.close_popup());
+                                            }
+                                        },
+                                    );
+                                } else {
+                                    // Spacer to align bottom memory slot with Lv.45/60/75 columns
+                                    ui.add_space(44.0);
+                                }
 
                                 // Optional Lv.1 Extra Memory Slot (unlocked by 復甦詞綴!)
                                 if let Some(grant) = lv1_extra_grant {
@@ -1761,7 +2258,6 @@ impl TliDesktopApp {
                                         egui::RichText::new(sub_lbl).size(scaled_size(ui, 9.0)),
                                     );
                                 } else {
-                                    // Clean empty space (matching 91TOB when no extra slot revival is active)
                                     ui.allocate_exact_size(
                                         egui::vec2(mem_slot_sz, mem_slot_sz + 14.0),
                                         egui::Sense::hover(),
@@ -1853,6 +2349,7 @@ impl TliDesktopApp {
                                             } else if tier_nodes.len() <= 2 {
                                                 for (n_idx, node) in tier_nodes.iter().enumerate() {
                                                     let is_sel = trait_unlocked && selected_node == n_idx;
+                                                    let tier_trait_lv = trait_levels[idx + 1];
                                                     let resp = paint_91tob_trait_icon(
                                                         ui,
                                                         &mut self.icon_cache,
@@ -1862,15 +2359,20 @@ impl TliDesktopApp {
                                                         trait_unlocked,
                                                         is_sel,
                                                         true,
+                                                        if is_sel || !trait_unlocked {
+                                                            Some(tier_trait_lv)
+                                                        } else {
+                                                            None
+                                                        },
                                                     );
                                                     let tip = if trait_unlocked {
                                                         format!(
-                                                            "【{} {}特性天賦】{}\n{}\n\n（點擊切換此天賦）",
-                                                            tier_lv_labels[idx], tier_names[idx], node.name, node.desc
+                                                            "【{} {}特性天賦】{}（當前特性等級：Lv.{}）\n{}\n\n（點擊切換此天賦）",
+                                                            tier_lv_labels[idx], tier_names[idx], node.name, tier_trait_lv, node.desc
                                                         )
                                                     } else {
                                                         format!(
-                                                            "🔒 需先裝備「{} {}追憶」才能啟用此特性天賦\n\n【{}】\n{}",
+                                                            "🔒 需先裝備「{} {}追憶」才能啟用此特性天賦（當前特性等級：Lv.0）\n\n【{}】\n{}",
                                                             tier_lv_labels[idx], tier_names[idx], node.name, node.desc
                                                         )
                                                     };
@@ -1890,6 +2392,7 @@ impl TliDesktopApp {
                                             } else {
                                                 // 3+ branches (e.g. 賓2 / 希雅1 / 尤加3 / 賽琳娜2): show active icon + next icon + cycle pill
                                                 let cur_n = &tier_nodes[selected_node];
+                                                let tier_trait_lv = trait_levels[idx + 1];
                                                 let resp = paint_91tob_trait_icon(
                                                     ui,
                                                     &mut self.icon_cache,
@@ -1899,19 +2402,21 @@ impl TliDesktopApp {
                                                     trait_unlocked,
                                                     trait_unlocked,
                                                     true,
+                                                    Some(tier_trait_lv),
                                                 );
                                                 let tip = if trait_unlocked {
                                                     format!(
-                                                        "【{} 特性 ({}/{})】{}\n{}\n\n（點擊輪換下一個分支天賦）",
+                                                        "【{} 特性 ({}/{})】{}（當前特性等級：Lv.{}）\n{}\n\n（點擊輪換下一個分支天賦）",
                                                         tier_lv_labels[idx],
                                                         selected_node + 1,
                                                         tier_nodes.len(),
                                                         cur_n.name,
+                                                        tier_trait_lv,
                                                         cur_n.desc
                                                     )
                                                 } else {
                                                     format!(
-                                                        "🔒 需先裝備「{} {}追憶」才能啟用\n\n【{}】\n{}",
+                                                        "🔒 需先裝備「{} {}追憶」才能啟用（當前特性等級：Lv.0）\n\n【{}】\n{}",
                                                         tier_lv_labels[idx], tier_names[idx], cur_n.name, cur_n.desc
                                                     )
                                                 };
@@ -2043,9 +2548,57 @@ impl TliDesktopApp {
             .map(|s| s.level)
             .unwrap_or(20);
         let mut new_lv = cur_lv;
-        ui.horizontal(|ui| {
+        let eff_lv_badge: Option<(String, String)> = match self.selected_skill {
+            SkillSlotRef::Active(0) => {
+                let sh = &self.cached_diff.sandbox_result.sheet;
+                let bonus = sh.skill_level_bonus;
+                let label = if bonus != 0 {
+                    format!("→ 實際 Lv.{} ({:+})", sh.main_skill_effective_level, bonus)
+                } else {
+                    format!("→ 實際 Lv.{}", sh.main_skill_effective_level)
+                };
+                let tip = if sh.three_saints_blocked_elem_levels != 0 {
+                    format!(
+                        "基礎 Lv.{} + 有效詞綴 {:+} 等\n（三聖已將 {:+} 等冰/雷/火元素技能等級轉化為元素法術額外傷害，法術/核心/全部等其餘等級仍正常生效）",
+                        sh.main_skill_base_level, bonus, sh.three_saints_blocked_elem_levels
+                    )
+                } else {
+                    format!(
+                        "基礎 Lv.{} + 詞綴 {:+} 等（含法術/核心/全部/主動/元素等符合標籤的等級詞綴）",
+                        sh.main_skill_base_level, bonus
+                    )
+                };
+                Some((label, tip))
+            }
+            SkillSlotRef::Passive(i) => self
+                .sandbox_bd
+                .passive_skills
+                .get(i)
+                .and_then(|slot| {
+                    self.cached_diff
+                        .sandbox_result
+                        .sheet
+                        .aura_statuses
+                        .iter()
+                        .find(|a| a.name == slot.name)
+                })
+                .map(|a| {
+                    let label = if a.level_bonus != 0 {
+                        format!("→ 實際 Lv.{} ({:+})", a.effective_level, a.level_bonus)
+                    } else {
+                        format!("→ 實際 Lv.{}", a.effective_level)
+                    };
+                    let tip = format!(
+                        "基礎 Lv.{} + 詞綴 {:+} 等（全部/被動及符合此光環標籤的技能等級詞綴）",
+                        a.base_level, a.level_bonus
+                    );
+                    (label, tip)
+                }),
+            _ => None,
+        };
+        ui.horizontal_wrapped(|ui| {
             ui.weak("技能等級:");
-            ui.spacing_mut().slider_width = 140.0;
+            ui.spacing_mut().slider_width = 120.0;
             ui.add(egui::Slider::new(&mut new_lv, 1..=30).text("級"));
             for preset_lv in [20u32, 25, 30] {
                 if ui
@@ -2054,6 +2607,9 @@ impl TliDesktopApp {
                 {
                     new_lv = preset_lv;
                 }
+            }
+            if let Some((badge, tip)) = eff_lv_badge {
+                ui.colored_label(GREEN_UP, badge).on_hover_text(tip);
             }
         });
         if new_lv != cur_lv {
@@ -2144,7 +2700,38 @@ impl TliDesktopApp {
                             Some(passive_badges[i]),
                         );
                         let tip = if let Some(s) = slot.filter(|s| !s.name.is_empty()) {
-                            format!("被動/光環 [{}]：{}\n點擊檢視/編輯五連輔助", passive_badges[i], s.name)
+                            let st_line = self
+                                .cached_diff
+                                .sandbox_result
+                                .sheet
+                                .aura_statuses
+                                .iter()
+                                .find(|a| a.name == s.name)
+                                .map(|a| {
+                                    let kind = if a.is_life_seal { "生命封印" } else { "魔力封印" };
+                                    let state = if !a.enabled {
+                                        "已停用"
+                                    } else if a.over_budget {
+                                        "⚠ 封印超限（無法開啟）"
+                                    } else {
+                                        "開啟中"
+                                    };
+                                    let lv_str = if a.level_bonus != 0 {
+                                        format!("Lv.{} ({:+})", a.effective_level, a.level_bonus)
+                                    } else {
+                                        format!("Lv.{}", a.effective_level)
+                                    };
+                                    if a.base_seal_pct > 0.0 {
+                                        format!(
+                                            "\n等級：{}｜狀態：{}｜{}: {:.1}%（基礎 {:.0}%）｜光環效果 ×{:.2}",
+                                            lv_str, state, kind, a.actual_seal_pct, a.base_seal_pct, a.aura_effect_mult
+                                        )
+                                    } else {
+                                        format!("\n等級：{}｜狀態：{}｜光環效果 ×{:.2}", lv_str, state, a.aura_effect_mult)
+                                    }
+                                })
+                                .unwrap_or_default();
+                            format!("被動/光環 [{}]：{}{}\n點擊檢視/編輯五連輔助", passive_badges[i], s.name, st_line)
                         } else {
                             format!("被動/光環 [{}]：空槽位（點擊選取並配置光環）", passive_badges[i])
                         };
@@ -2261,6 +2848,73 @@ impl TliDesktopApp {
                         scaled_font(ui, 10.5),
                         if is_passive { RARITY_PRECIOUS } else { ARCANE_CYAN },
                     );
+                    if let SkillSlotRef::Passive(pi) = self.selected_skill {
+                        if let Some(p_name) = current_slot
+                            .as_ref()
+                            .filter(|s| !s.name.is_empty())
+                            .map(|s| s.name.clone())
+                        {
+                            let is_en = current_slot.as_ref().map(|s| s.enabled).unwrap_or(true);
+                            let st_opt = self
+                                .cached_diff
+                                .sandbox_result
+                                .sheet
+                                .aura_statuses
+                                .iter()
+                                .find(|a| a.name == p_name);
+                            let (btn_text, btn_col) = if !is_en {
+                                ("○ 已停用（點擊開啟）".to_string(), TEXT_MUTED)
+                            } else if let Some(st) = st_opt {
+                                if st.over_budget {
+                                    (
+                                        format!("⚠ 封印超限 {:.1}%", st.actual_seal_pct),
+                                        RED_DOWN,
+                                    )
+                                } else if st.base_seal_pct > 0.0 {
+                                    let kind = if st.is_life_seal { "血" } else { "魔" };
+                                    (
+                                        format!("● 開啟 · 封{:.1}%{}", st.actual_seal_pct, kind),
+                                        GREEN_UP,
+                                    )
+                                } else {
+                                    ("● 開啟中（點擊停用）".to_string(), GREEN_UP)
+                                }
+                            } else {
+                                ("● 開啟中（點擊停用）".to_string(), GREEN_UP)
+                            };
+                            let toggle_rect = egui::Rect::from_center_size(
+                                egui::pos2(center.x, center.y + center_r + 52.0),
+                                egui::vec2(128.0, 20.0),
+                            );
+                            let toggle_resp = ui.interact(
+                                toggle_rect,
+                                ui.id().with(("passive_aura_toggle", pi)),
+                                egui::Sense::click(),
+                            );
+                            ui.painter().rect(
+                                toggle_rect,
+                                egui::Rounding::same(10.0),
+                                egui::Color32::from_rgb(20, 26, 38),
+                                egui::Stroke::new(1.0_f32, btn_col),
+                            );
+                            ui.painter().text(
+                                toggle_rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                btn_text,
+                                scaled_font(ui, 10.0),
+                                btn_col,
+                            );
+                            if toggle_resp
+                                .on_hover_text("點擊切換此光環／被動技能的開啟或停用狀態")
+                                .clicked()
+                            {
+                                if let Some(slot) = self.sandbox_bd.passive_skills.get_mut(pi) {
+                                    slot.enabled = !slot.enabled;
+                                    self.refresh_cache_and_autosave();
+                                }
+                            }
+                        }
+                    }
 
                     // 3. Draw 5 Surrounding Support Gem Hexagons (with real TLIDB icons!)
                     let sup_r = 25.0_f32;
@@ -2286,10 +2940,13 @@ impl TliDesktopApp {
                             } else {
                                 format!("{:+.1}%", g.more_pct)
                             };
+                            let seal_line = support_level_seal_and_aura_summary(&g.name, g.level, &g.desc)
+                                .map(|s| format!("\n{}", s))
+                                .unwrap_or_default();
                             if g.desc.is_empty() {
-                                format!("{} ({})\n{}\n點擊更換或清空", g.name, more_txt, slot_rule_hint)
+                                format!("{} Lv.{} ({}){}\n{}\n點擊調整等級、更換或清空", g.name, g.level, more_txt, seal_line, slot_rule_hint)
                             } else {
-                                format!("{} ({})\n{}\n\n{}\n點擊更換或清空", g.name, more_txt, g.desc, slot_rule_hint)
+                                format!("{} Lv.{} ({}){}\n{}\n\n{}\n點擊調整等級、更換或清空", g.name, g.level, more_txt, seal_line, g.desc, slot_rule_hint)
                             }
                         } else {
                             format!("{}\n點擊一鍵選擇輔助技能", slot_rule_hint)
@@ -2588,29 +3245,90 @@ impl TliDesktopApp {
         let b = &res.buckets;
         let sh = &res.sheet;
 
+        let lookup_sources = |label: &str| -> &[crate::calculator::BucketSourceItem] {
+            if let Some(items) = res.stat_sources.get(label) {
+                return items.as_slice();
+            }
+            match label {
+                "傷害加成 (Inc 加算)" => res.sources.inc.as_slice(),
+                "額外傷害總倍率 (More 疊乘)" => res.sources.more.as_slice(),
+                "暴擊率" | "法術暴擊率" | "主手攻擊暴擊率" | "最終暴擊值" | "法術暴擊傷害" | "攻擊暴擊傷害" => {
+                    res.sources.crit.as_slice()
+                }
+                "雙倍傷害機率" => res.sources.double_dmg.as_slice(),
+                "施法速度" | "攻擊速度" | "主手攻擊速度" | "施法速度加成 (Inc)" | "攻擊速度加成 (Inc)" | "施法速度額外加成 (More)" | "攻擊速度額外加成 (More)" => {
+                    res.sources.speed.as_slice()
+                }
+                "法術迸發充能時間" | "法術迸發觸發頻率" => {
+                    res.stat_sources.get("法術迸發充能恢復速度").map(|v| v.as_slice()).unwrap_or(&[])
+                }
+                "火焰穿透" | "冰冷穿透" | "閃電穿透" | "腐蝕穿透" | "護甲減傷穿透" => {
+                    res.sources.penetration.as_slice()
+                }
+                "護甲值加成" | "護甲值額外加成" | "護甲物理傷害減免" => {
+                    res.stat_sources.get("護甲值").map(|v| v.as_slice()).unwrap_or(&[])
+                }
+                "閃避值加成" | "閃避值額外加成" | "攻擊閃避率" | "法術閃避率" => {
+                    res.stat_sources.get("閃避值").map(|v| v.as_slice()).unwrap_or(&[])
+                }
+                "最大生命加成 (Inc)" | "最大生命額外加成" => {
+                    res.stat_sources.get("生命").map(|v| v.as_slice()).unwrap_or(&[])
+                }
+                "最大護盾" | "最大護盾加成 (Inc)" | "最大護盾額外加成" => {
+                    res.stat_sources.get("護盾").map(|v| v.as_slice()).unwrap_or(&[])
+                }
+                "最大魔力加成 (Inc)" | "最大魔力額外加成" => {
+                    res.stat_sources.get("魔力").map(|v| v.as_slice()).unwrap_or(&[])
+                }
+                "移動速度 (米/秒)" => {
+                    res.stat_sources.get("移動速度加成").map(|v| v.as_slice()).unwrap_or(&[])
+                }
+                l if l.contains("附加") => res.sources.flat.as_slice(),
+                _ => &[],
+            }
+        };
+
         let render_attr_row = |ui: &mut egui::Ui,
                                label: &str,
                                value: &str,
                                val_col: egui::Color32,
                                tip: &str| {
+            let sources = lookup_sources(label);
+            let expand_id = ui.make_persistent_id(("stat_row_expand", label));
+            let is_expanded = ui.data_mut(|d| d.get_temp::<bool>(expand_id).unwrap_or(false));
             let row_h = 19.0;
             let avail_w = ui.available_width();
             let (rect, resp) =
-                ui.allocate_exact_size(egui::vec2(avail_w, row_h), egui::Sense::hover());
+                ui.allocate_exact_size(egui::vec2(avail_w, row_h), egui::Sense::click());
             let painter = ui.painter();
 
-            if resp.hovered() {
+            if resp.hovered() || is_expanded {
                 painter.rect_filled(
                     rect,
                     egui::Rounding::same(3.0),
-                    egui::Color32::from_rgba_unmultiplied(255, 190, 90, 18),
+                    egui::Color32::from_rgba_unmultiplied(
+                        255,
+                        190,
+                        90,
+                        if is_expanded { 28 } else { 18 },
+                    ),
                 );
             }
+            if resp.clicked() {
+                ui.data_mut(|d| d.insert_temp(expand_id, !is_expanded));
+            }
+
+            let arrow = if is_expanded { "v " } else if !sources.is_empty() { "> " } else { "" };
+            let display_lbl = if arrow.is_empty() {
+                label.to_string()
+            } else {
+                format!("{}{}", arrow, label)
+            };
 
             let font_lbl = scaled_font(ui, 11.5);
             let font_val = scaled_font(ui, 11.5);
 
-            let lbl_galley = painter.layout_no_wrap(label.to_string(), font_lbl, TEXT_MUTED);
+            let lbl_galley = painter.layout_no_wrap(display_lbl, font_lbl, if is_expanded { EMBER_GOLD } else { TEXT_MUTED });
             let val_galley = painter.layout_no_wrap(value.to_string(), font_val, val_col);
 
             let lbl_w = lbl_galley.size().x;
@@ -2620,7 +3338,7 @@ impl TliDesktopApp {
             painter.galley(
                 egui::pos2(rect.left() + 2.0, cy - lbl_galley.size().y * 0.5),
                 lbl_galley,
-                TEXT_MUTED,
+                if is_expanded { EMBER_GOLD } else { TEXT_MUTED },
             );
             painter.galley(
                 egui::pos2(rect.right() - val_w - 2.0, cy - val_galley.size().y * 0.5),
@@ -2641,10 +3359,53 @@ impl TliDesktopApp {
                 }
             }
 
-            if !tip.is_empty() {
-                resp.on_hover_text(tip);
+            let hover_msg = if !tip.is_empty() {
+                format!("{}\n（點擊展開/收合屬性來源）", tip)
             } else {
-                resp.on_hover_text(format!("{}: {}", label, value));
+                format!("{}: {}\n（點擊展開/收合屬性來源）", label, value)
+            };
+            resp.on_hover_text(hover_msg);
+
+            if is_expanded {
+                egui::Frame::none()
+                    .fill(egui::Color32::from_rgb(0x11, 0x13, 0x18))
+                    .stroke(egui::Stroke::new(0.8_f32, STEEL_DARK))
+                    .rounding(egui::Rounding::same(4.0))
+                    .inner_margin(egui::Margin::symmetric(8.0, 5.0))
+                    .show(ui, |ui| {
+                        ui.set_width((avail_w - 16.0).max(120.0));
+                        if sources.is_empty() {
+                            ui.label(
+                                egui::RichText::new("無額外詞綴來源（僅基礎值或尚無對應詞綴）")
+                                    .size(scaled_size(ui, 10.0))
+                                    .color(TEXT_MUTED),
+                            );
+                        } else {
+                            for item in sources {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(format!("[{}]", item.source))
+                                            .size(scaled_size(ui, 10.0))
+                                            .color(ARCANE_CYAN),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(&item.value_text)
+                                            .size(scaled_size(ui, 10.0))
+                                            .strong()
+                                            .color(EMBER_GOLD),
+                                    );
+                                    if !item.detail.is_empty() {
+                                        ui.label(
+                                            egui::RichText::new(&item.detail)
+                                                .size(scaled_size(ui, 9.5))
+                                                .color(TEXT_MUTED),
+                                        );
+                                    }
+                                });
+                            }
+                        }
+                    });
+                ui.add_space(2.0);
             }
         };
 
@@ -2688,10 +3449,13 @@ impl TliDesktopApp {
             render_attr_row(
                 ui,
                 speed_label,
-                &format!("{:.2} /s", b.effective_speed),
+                &format!(
+                    "{:.2} /s ({:+.0}% × {:.2})",
+                    b.effective_speed, b.total_speed_inc_pct, b.speed_more_factor
+                ),
                 ARCANE_CYAN,
                 &format!(
-                    "{}: {:.2}/s（加成 +{:.1}% Inc × 額外 ×{:.2} More）",
+                    "{}: {:.2}/s（加成 {:+.1}% Inc × 額外 ×{:.2} More）",
                     speed_label, b.effective_speed, b.total_speed_inc_pct, b.speed_more_factor
                 ),
             );
@@ -2711,6 +3475,32 @@ impl TliDesktopApp {
                 &format!("{} (+{:.1}%)", sh.main_attr_label, sh.main_attr_more_pct),
                 if sh.main_attr_more_pct > 0.0 { GREEN_UP } else { TEXT_MUTED },
                 "編年史官方規則：每 1 點主屬性額外 +0.5% 傷害（多主屬性先疊加後計算一次額外）",
+            );
+            let lv_val_str = if sh.skill_level_bonus != 0 {
+                format!(
+                    "Lv.{} (基礎 {} {:+})",
+                    sh.main_skill_effective_level, sh.main_skill_base_level, sh.skill_level_bonus
+                )
+            } else {
+                format!("Lv.{}", sh.main_skill_effective_level)
+            };
+            let lv_tip = if sh.three_saints_blocked_elem_levels != 0 {
+                format!(
+                    "主技能有效等級：Lv.{}（基礎 Lv.{} + 詞綴 {:+} 等）\n三聖例外：冰/雷/火元素技能等級 ({:+}) 已轉為元素法術額外傷害，不計入技能等級；法術/核心/全部/主動等其餘等級詞綴照常生效（點擊展開來源）",
+                    sh.main_skill_effective_level, sh.main_skill_base_level, sh.skill_level_bonus, sh.three_saints_blocked_elem_levels
+                )
+            } else {
+                format!(
+                    "主技能有效等級：Lv.{}（基礎 Lv.{} + 詞綴 {:+} 等；點擊展開各來源明細）",
+                    sh.main_skill_effective_level, sh.main_skill_base_level, sh.skill_level_bonus
+                )
+            };
+            render_attr_row(
+                ui,
+                "技能等級",
+                &lv_val_str,
+                if sh.skill_level_bonus > 0 { GREEN_UP } else { TEXT_LIGHT },
+                &lv_tip,
             );
         });
 
@@ -2757,10 +3547,42 @@ impl TliDesktopApp {
             );
             render_attr_row(
                 ui,
+                "已封印魔力",
+                &format!("{:.1}%（剩餘 {:.1}%）", sh.sealed_mana_pct, (100.0 - sh.sealed_mana_pct).max(0.0)),
+                if sh.sealed_mana_pct > 100.0 { RED_DOWN } else if sh.sealed_mana_pct > 0.0 { ARCANE_BLUE } else { TEXT_LIGHT },
+                "",
+            );
+            if sh.sealed_life_pct > 0.0 || sh.aura_statuses.iter().any(|a| a.is_life_seal) {
+                render_attr_row(
+                    ui,
+                    "已封印生命",
+                    &format!("{:.1}%（剩餘 {:.1}%）", sh.sealed_life_pct, (100.0 - sh.sealed_life_pct).max(0.0)),
+                    if sh.sealed_life_pct >= 100.0 { RED_DOWN } else { GREEN_UP },
+                    "",
+                );
+            }
+            render_attr_row(
+                ui,
                 "光環效果",
                 &format!("{:.1}%", sh.aura_effect_pct),
                 TEXT_LIGHT,
                 "",
+            );
+            render_attr_row(
+                ui,
+                "靈藥效果",
+                &format!(
+                    "×{:.2} ({:+.0}% / 額外 {:+.0}%)",
+                    sh.elixir_effect_mult, sh.elixir_effect_inc_pct, sh.elixir_effect_more_pct
+                ),
+                if sh.elixir_effect_mult > 1.001 { GREEN_UP } else { TEXT_LIGHT },
+                &format!(
+                    "靈藥效果最終倍率：×{:.2}\n靈藥效果加成 (Inc)：{:+.1}%\n額外靈藥效果 (More)：{:+.1}%（×{:.2}）\n影響藥香師特性（甘草前調藥香瓶）與所有主動靈藥技能",
+                    sh.elixir_effect_mult,
+                    sh.elixir_effect_inc_pct,
+                    sh.elixir_effect_more_pct,
+                    1.0 + sh.elixir_effect_more_pct / 100.0
+                ),
             );
             render_attr_row(
                 ui,
@@ -2859,6 +3681,52 @@ impl TliDesktopApp {
                 TEXT_LIGHT,
                 "",
             );
+            if sh.is_spell || sh.spell_burst_max > 0 || sh.has_play_safe || sh.has_insatiable_greed {
+                render_attr_row(
+                    ui,
+                    "法術迸發上限",
+                    &format!("{} 層", sh.spell_burst_max),
+                    if sh.spell_burst_max > 0 { ARCANE_CYAN } else { TEXT_MUTED },
+                    "編年史官方規則：法術迸發上限初始為 0，至少需 1 層上限才會啟動法術迸發充能與釋放",
+                );
+                render_attr_row(
+                    ui,
+                    "法術迸發充能速度 (Inc)",
+                    &format!("{:+.1}%", sh.spell_burst_charge_inc_pct),
+                    TEXT_LIGHT,
+                    "含直接充能速度詞綴；裝備【穩紮穩打】會將 100% 施法速度加成納入；裝備【慾求無厭】會將 150% 攻擊速度加成納入",
+                );
+                render_attr_row(
+                    ui,
+                    "法術迸發充能速度 (More)",
+                    &format!("{:+.1}%", sh.spell_burst_charge_more_pct),
+                    TEXT_LIGHT,
+                    "所有「額外法術迸發充能速度」詞綴疊乘（含【穩紮穩打】100% 額外施法速度與 額外 -33%）",
+                );
+                render_attr_row(
+                    ui,
+                    "法術迸發充能恢復速度",
+                    &format!("{:.1}%", sh.spell_burst_charge_speed_pct),
+                    if sh.spell_burst_charge_speed_pct >= 230.0 { EMBER_GOLD } else { ARCANE_CYAN },
+                    "編年史官方公式：充能恢復速度 = (1 + 充能速度 Inc%) × Π(1 + 充能速度 More%) × 100%（基礎 100%）",
+                );
+                render_attr_row(
+                    ui,
+                    "法術迸發充能時間",
+                    &format!("{:.2} 秒", sh.spell_burst_charge_time_sec),
+                    TEXT_LIGHT,
+                    "編年史官方公式：充能時間 = 2.0 秒 ÷ 充能恢復速度倍率（從 0 充能至上限所需時間）",
+                );
+                if sh.spell_burst_max > 0 {
+                    render_attr_row(
+                        ui,
+                        "法術迸發觸發頻率",
+                        &format!("{:.2} 次/秒", sh.spell_burst_casts_per_sec),
+                        EMBER_GOLD,
+                        "法術迸發上限 ÷ 充能時間（滿充能時單次連續釋放次數的平均每秒施放次數）",
+                    );
+                }
+            }
             render_attr_row(
                 ui,
                 if sh.is_spell { "法術暴擊率" } else { "主手攻擊暴擊率" },
@@ -2930,7 +3798,74 @@ impl TliDesktopApp {
             );
             render_attr_row(ui, "技能範圍加成", &format!("{:+.1}%", sh.skill_area_pct), TEXT_LIGHT, "");
             render_attr_row(ui, "投射物數量", &format!("{:+}", sh.projectile_count), TEXT_LIGHT, "");
+            render_attr_row(
+                ui,
+                "投射物速度",
+                &format!("{:+.1}%", sh.effective_proj_speed_pct),
+                if sh.effective_proj_speed_pct.abs() > 0.1 { ARCANE_CYAN } else { TEXT_LIGHT },
+                &format!("增加 {:+.1}% × 額外 {:+.1}%（狂風僅取增加%之 60%）", sh.proj_speed_inc_pct, sh.proj_speed_more_pct),
+            );
+            render_attr_row(
+                ui,
+                "單次命中次數",
+                &format!("×{}", sh.hit_count_per_cast.max(1)),
+                if sh.hit_count_per_cast > 1 { EMBER_GOLD } else { TEXT_MUTED },
+                "多投射物散彈重疊或分段命中次數",
+            );
             render_attr_row(ui, "收割回復速度", &format!("{:+.1}%", sh.reap_recovery_pct), TEXT_LIGHT, "");
+            if sh.focus_blessing_stacks > 0 || sh.agility_blessing_stacks > 0 || sh.tenacity_blessing_stacks > 0 {
+                render_attr_row(
+                    ui,
+                    "聚能 / 靈動 / 堅韌祝福",
+                    &format!(
+                        "{}/{} · {}/{} · {}/{}",
+                        sh.focus_blessing_stacks,
+                        sh.focus_blessing_max,
+                        sh.agility_blessing_stacks,
+                        sh.agility_blessing_max,
+                        sh.tenacity_blessing_stacks,
+                        sh.tenacity_blessing_max
+                    ),
+                    EMBER_GOLD,
+                    "聚能：每層額外+5%傷害；靈動：每層+4%攻施速與額外+2%傷害；堅韌：每層額外-4%承受傷害",
+                );
+            }
+            if sh.fervor_rating > 0.0 {
+                render_attr_row(
+                    ui,
+                    "戰意值",
+                    &format!("{:.0} 點（效果 {:+.0}%）", sh.fervor_rating, sh.fervor_effect_pct),
+                    EMBER_ORANGE,
+                    "每點戰意值 +2% 攻擊與法術暴擊值（受戰意效果加成）",
+                );
+            }
+            if sh.affliction_max_pct > 0.0 {
+                render_attr_row(
+                    ui,
+                    "加劇滿層持續承傷",
+                    &format!("+{:.1}%", sh.affliction_max_pct),
+                    RARITY_PRECIOUS,
+                    "滿層加劇對敵人造成的額外持續承受傷害（真實之焰取其 65% 轉為擊中火焰額外傷害）",
+                );
+            }
+            if sh.estimated_dot_dps > 0.0 {
+                render_attr_row(
+                    ui,
+                    "持續 / 異常 DPS 估算",
+                    &format_dps_human(sh.estimated_dot_dps),
+                    EMBER_ORANGE,
+                    "含持續/異常傷害 Inc/More、加劇、苦痛糾纏詛咒與收割回復速度加成",
+                );
+            }
+            if sh.estimated_minion_dps > 0.0 {
+                render_attr_row(
+                    ui,
+                    "召喚物 / 哨衛 DPS 估算",
+                    &format_dps_human(sh.estimated_minion_dps),
+                    ARCANE_CYAN,
+                    "含召喚物/哨衛傷害、攻施速、數量上限與 [同頻共振] 攻施速連動",
+                );
+            }
         });
 
         // 5. 生存
@@ -3048,20 +3983,40 @@ impl TliDesktopApp {
                         ))
                         .strong(),
                     );
+                    ui.add_space(10.0);
+                    ui.weak("單次命中:");
+                    ui.add(
+                        egui::DragValue::new(&mut self.sandbox_bd.main_skill.hit_count_per_cast)
+                            .speed(0.1)
+                            .range(1..=20)
+                            .suffix(" 次"),
+                    )
+                    .on_hover_text("多投射物重疊命中（散彈效應）/ 單次施放或攻擊命中的次數，直接乘算至總 DPS");
                 });
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
-                    ui.weak("敵人抗性:");
+                    ui.weak("抗性:");
                     ui.add(
                         egui::DragValue::new(&mut self.sandbox_bd.baseline.enemy_resistance_pct)
                             .speed(1.0)
                             .range(-50.0..=90.0)
                             .suffix("%"),
                     );
-                    for (lbl, val) in [("木樁 0%", 0.0_f64), ("刻7 40%", 40.0), ("刻8 60%", 60.0)] {
-                        let cur = (self.sandbox_bd.baseline.enemy_resistance_pct - val).abs() < 0.1;
-                        if ui.selectable_label(cur, lbl).clicked() {
-                            self.sandbox_bd.baseline.enemy_resistance_pct = val;
+                    ui.weak("護甲:");
+                    ui.add(
+                        egui::DragValue::new(&mut self.sandbox_bd.baseline.enemy_armor_mit_pct)
+                            .speed(1.0)
+                            .range(0.0..=90.0)
+                            .suffix("%"),
+                    );
+                    for &(lv, _, res_v, arm_v) in DUMMY_LEVEL_PRESETS {
+                        let cur = (self.sandbox_bd.baseline.enemy_resistance_pct - res_v).abs() < 0.1
+                            && (self.sandbox_bd.baseline.enemy_armor_mit_pct - arm_v).abs() < 0.1;
+                        if ui.selectable_label(cur, format!("Lv.{}", lv)).clicked() {
+                            self.sandbox_bd.baseline.enemy_resistance_pct = res_v;
+                            self.sandbox_bd.baseline.enemy_armor_mit_pct = arm_v;
+                            self.sandbox_bd.baseline.enemy_non_phys_armor_eff = 0.6;
+                            self.dummy_sim.dummy_level = lv;
                         }
                     }
                 });
@@ -3077,31 +4032,14 @@ impl TliDesktopApp {
             .inner_margin(egui::Margin::same(10.0))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.weak("估算面板 DPS");
-                        ui.colored_label(
-                            EMBER_GOLD,
-                            egui::RichText::new(format_dps_human(res.estimated_dps))
-                                .size(scaled_size(ui, 24.0))
-                                .strong(),
-                        );
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let col = if diff.delta_pct > 0.05 {
-                            GREEN_UP
-                        } else if diff.delta_pct < -0.05 {
-                            RED_DOWN
-                        } else {
-                            TEXT_MUTED
-                        };
-                        ui.colored_label(
-                            col,
-                            egui::RichText::new(format!("{:+.2}%", diff.delta_pct))
-                                .size(scaled_size(ui, 13.5))
-                                .strong(),
-                        );
-                    });
+                ui.vertical(|ui| {
+                    ui.weak("估算面板 DPS");
+                    ui.colored_label(
+                        EMBER_GOLD,
+                        egui::RichText::new(format_dps_human(res.estimated_dps))
+                            .size(scaled_size(ui, 24.0))
+                            .strong(),
+                    );
                 });
                 ui.colored_label(
                     TEXT_MUTED,
@@ -3120,7 +4058,7 @@ impl TliDesktopApp {
                                   title: &str,
                                   val_str: String,
                                   val_col: egui::Color32,
-                                  delta_pct: f64,
+                                  _delta_pct: f64,
                                   base_lines: &[(&str, String)],
                                   sources: &[BucketSourceItem]| {
             egui::Frame::none()
@@ -3130,14 +4068,9 @@ impl TliDesktopApp {
                 .inner_margin(egui::Margin::symmetric(8.0, 4.0))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    let delta_txt = if delta_pct.abs() > 0.05 {
-                        format!(" ({:+.1}%)", delta_pct)
-                    } else {
-                        String::new()
-                    };
                     let header = egui::RichText::new(format!(
-                        "{}   {}   {}",
-                        title, val_str, delta_txt
+                        "{}   {}",
+                        title, val_str
                     ))
                     .color(val_col)
                     .strong();
@@ -3232,19 +4165,115 @@ impl TliDesktopApp {
             &res.sources.taken,
         );
 
-        render_bucket_node(
-            ui,
-            "calc_node_crit",
-            "5. 暴擊期望 (Crit)",
-            format!("×{:.3}", b.crit_factor),
-            EMBER_GOLD,
-            diff.crit_delta_pct,
-            &[
-                ("有效暴擊率", format!("{:.1}%", b.effective_crit_chance_pct)),
-                ("有效暴擊傷害", format!("{:.0}%", b.effective_crit_damage_pct)),
-            ],
-            &res.sources.crit,
-        );
+        egui::Frame::none()
+            .fill(BG_INNER_CARD)
+            .stroke(egui::Stroke::new(1.0_f32, STEEL_DARK))
+            .rounding(egui::Rounding::same(5.0))
+            .inner_margin(egui::Margin::symmetric(8.0, 4.0))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let delta_txt = if diff.crit_delta_pct.abs() > 0.05 {
+                    format!(" ({:+.1}%)", diff.crit_delta_pct)
+                } else {
+                    String::new()
+                };
+                let header = egui::RichText::new(format!(
+                    "5. 暴擊期望 (Crit)   ×{:.3}   {}",
+                    b.crit_factor, delta_txt
+                ))
+                .color(EMBER_GOLD)
+                .strong();
+                egui::CollapsingHeader::new(header)
+                    .id_salt("calc_node_crit")
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.colored_label(TEXT_MUTED, "├ 有效暴擊率");
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.colored_label(EMBER_GOLD, format!("{:.2}%", b.effective_crit_chance_pct));
+                            });
+                        });
+                        ui.horizontal(|ui| {
+                            ui.colored_label(TEXT_MUTED, "├ 有效暴擊傷害");
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.colored_label(EMBER_GOLD, format!("{:.0}%", b.effective_crit_damage_pct));
+                            });
+                        });
+
+                        // 可展開：暴擊值加總（基礎 + 各來源固定暴擊值）
+                        let flat_hdr = egui::RichText::new(format!(
+                            "暴擊值加總   {:.0}",
+                            b.base_crit_rating_sum
+                        ))
+                        .color(TEXT_LIGHT);
+                        egui::CollapsingHeader::new(flat_hdr)
+                            .id_salt("calc_node_crit_rating_flat")
+                            .default_open(false)
+                            .show(ui, |ui| {
+                                if res.sources.crit_rating_flat.is_empty() {
+                                    ui.weak("└ （目前無額外暴擊值來源）");
+                                } else {
+                                    for item in &res.sources.crit_rating_flat {
+                                        ui.horizontal(|ui| {
+                                            ui.colored_label(ARCANE_CYAN, format!("├ [{}]", item.source));
+                                            let det_w = (ui.available_width() - 95.0).max(60.0);
+                                            ui.add_sized(
+                                                [det_w, 16.0],
+                                                egui::Label::new(
+                                                    egui::RichText::new(&item.detail).color(TEXT_MUTED).size(scaled_size(ui, 11.0)),
+                                                )
+                                                .truncate(),
+                                            );
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                ui.colored_label(EMBER_GOLD, egui::RichText::new(&item.value_text).size(scaled_size(ui, 11.0)));
+                                            });
+                                        });
+                                    }
+                                }
+                            });
+
+                        // 可展開：暴擊值%加總（+% 暴擊值加算與額外 % 疊乘）
+                        let pct_hdr = if (b.crit_rating_more_factor - 1.0).abs() > 0.001 {
+                            egui::RichText::new(format!(
+                                "暴擊值%加總   {:+.1}%  (額外 ×{:.2})",
+                                b.crit_rating_inc_pct, b.crit_rating_more_factor
+                            ))
+                            .color(TEXT_LIGHT)
+                        } else {
+                            egui::RichText::new(format!(
+                                "暴擊值%加總   {:+.1}%",
+                                b.crit_rating_inc_pct
+                            ))
+                            .color(TEXT_LIGHT)
+                        };
+                        egui::CollapsingHeader::new(pct_hdr)
+                            .id_salt("calc_node_crit_rating_pct")
+                            .default_open(false)
+                            .show(ui, |ui| {
+                                if res.sources.crit_rating_pct.is_empty() {
+                                    ui.weak("└ （目前無額外暴擊值%來源）");
+                                } else {
+                                    for item in &res.sources.crit_rating_pct {
+                                        ui.horizontal(|ui| {
+                                            ui.colored_label(ARCANE_CYAN, format!("├ [{}]", item.source));
+                                            let det_w = (ui.available_width() - 95.0).max(60.0);
+                                            ui.add_sized(
+                                                [det_w, 16.0],
+                                                egui::Label::new(
+                                                    egui::RichText::new(&item.detail).color(TEXT_MUTED).size(scaled_size(ui, 11.0)),
+                                                )
+                                                .truncate(),
+                                            );
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                ui.colored_label(EMBER_GOLD, egui::RichText::new(&item.value_text).size(scaled_size(ui, 11.0)));
+                                            });
+                                        });
+                                    }
+                                }
+                            });
+                    });
+            });
+        ui.add_space(4.0);
 
         render_bucket_node(
             ui,
@@ -3257,10 +4286,12 @@ impl TliDesktopApp {
             &res.sources.double_dmg,
         );
 
+        let non_phys_arm_mit =
+            self.sandbox_bd.baseline.enemy_armor_mit_pct * self.sandbox_bd.baseline.enemy_non_phys_armor_eff;
         render_bucket_node(
             ui,
             "calc_node_res",
-            "7. 抗性與穿透 (Res)",
+            "7. 抗性、護甲與穿透 (Res/Armor)",
             format!("×{:.3}", b.resistance_factor),
             ARCANE_BLUE,
             diff.res_delta_pct,
@@ -3268,6 +4299,11 @@ impl TliDesktopApp {
                 ("敵人基礎抗性", format!("{:.0}%", self.sandbox_bd.baseline.enemy_resistance_pct)),
                 ("總抗性穿透", format!("-{:.1}%", b.total_penetration_pct)),
                 ("敵人有效抗性", format!("{:.1}%", b.effective_enemy_res_pct)),
+                ("敵人物理護甲減傷", format!("{:.0}%", self.sandbox_bd.baseline.enemy_armor_mit_pct)),
+                (
+                    "非物理護甲減傷 (有效率 60%)",
+                    format!("{:.1}% ({:.0}% × 0.6)", non_phys_arm_mit, self.sandbox_bd.baseline.enemy_armor_mit_pct),
+                ),
             ],
             &res.sources.penetration,
         );
@@ -3311,15 +4347,6 @@ impl TliDesktopApp {
             ui.add_space(6.0);
         }
 
-        // 5. Quick baseline snapshot button inside 計算 tab
-        if ui
-            .button("📌 鎖定當前為對比基準快照")
-            .clicked()
-        {
-            self.baseline_bd = self.sandbox_bd.clone();
-            self.trigger_recalculate_now();
-            self.status_message = "已鎖定當前計算結果為初版基準快照並寫入本地暫存。".to_string();
-        }
     }
 
     fn ui_right_conditions_view(&mut self, ui: &mut egui::Ui) {
@@ -3333,6 +4360,25 @@ impl TliDesktopApp {
             });
         });
         ui.add_space(4.0);
+
+        // 自動偵測裝備中含條件觸發的目標減抗／額外承傷詞條並同步至條件清單
+        let detected = crate::calculator::discover_conditional_debuffs(&self.sandbox_bd);
+        for (label, raw_txt) in detected {
+            if !self
+                .sandbox_bd
+                .conditions
+                .iter()
+                .any(|c| c.raw_text.trim() == raw_txt.trim())
+            {
+                self.sandbox_bd.conditions.push(crate::models::ConditionBuff {
+                    id: format!("auto_cond_{}", self.sandbox_bd.conditions.len()),
+                    name: label,
+                    description: "由裝備詞條自動偵測之條件效果".to_string(),
+                    enabled: false,
+                    raw_text: raw_txt,
+                });
+            }
+        }
 
         for cond in &mut self.sandbox_bd.conditions {
             let border = if cond.enabled { EMBER_ORANGE } else { STEEL_DARK };
@@ -3932,31 +4978,49 @@ impl TliDesktopApp {
                                         });
                                 });
 
-                                // 2. 強化等級 (20/30/40/50, or 10..=max for Lv.1 extra slot)
-                                cols[0].horizontal(|ui| {
-                                    ui.strong("強化等級:");
-                                    if ui
-                                        .add(egui::Slider::new(&mut mem.enhance_level, min_enh..=max_enh))
-                                        .changed()
-                                    {
-                                        changed = true;
-                                    }
-                                });
-                                cols[0].horizontal(|ui| {
-                                    ui.weak("快捷等級:");
-                                    let presets: &[u32] = if is_lv1_extra {
-                                        &[10, 20, 30, 40, 50]
+                                // 2. 品質／等級快選（20/30/40/50，或 Lv.1 額外槽 10～上限）
+                                cols[0].horizontal_wrapped(|ui| {
+                                    ui.strong("品質／等級:");
+                                    let presets: &[(u32, &str)] = if is_lv1_extra {
+                                        &[
+                                            (10, "普通 Lv.10"),
+                                            (20, "魔法 Lv.20"),
+                                            (30, "稀有 Lv.30"),
+                                            (40, "卓越 Lv.40"),
+                                            (50, "至臻 Lv.50"),
+                                        ]
                                     } else {
-                                        &[20, 30, 40, 50]
+                                        &[
+                                            (20, "魔法 Lv.20"),
+                                            (30, "稀有 Lv.30"),
+                                            (40, "卓越 Lv.40"),
+                                            (50, "至臻 Lv.50"),
+                                        ]
                                     };
-                                    for &lv in presets {
-                                        if lv <= max_enh
-                                            && ui
-                                                .selectable_label(mem.enhance_level == lv, format!("Lv.{}", lv))
+                                    for &(lv, lbl) in presets {
+                                        if lv <= max_enh {
+                                            let (_, _, q_col) = memory_quality_colors(lv);
+                                            let selected = match lv {
+                                                10 => mem.enhance_level < 20,
+                                                20 => (20..=29).contains(&mem.enhance_level),
+                                                30 => (30..=39).contains(&mem.enhance_level),
+                                                40 => (40..=49).contains(&mem.enhance_level),
+                                                _ => mem.enhance_level >= 50,
+                                            };
+                                            if ui
+                                                .selectable_label(
+                                                    selected,
+                                                    egui::RichText::new(lbl).color(if selected {
+                                                        q_col
+                                                    } else {
+                                                        TEXT_LIGHT
+                                                    }),
+                                                )
                                                 .clicked()
-                                        {
-                                            mem.enhance_level = lv;
-                                            changed = true;
+                                            {
+                                                mem.enhance_level = lv;
+                                                changed = true;
+                                            }
                                         }
                                     }
                                 });
@@ -3980,7 +5044,7 @@ impl TliDesktopApp {
                                         let other_lbl = ["Lv.45 本源", "Lv.60 守己", "Lv.75 奮進"][other_idx];
                                         egui::Frame::none()
                                             .fill(egui::Color32::from_rgb(36, 26, 20))
-                                            .stroke(egui::Stroke::new(1.0, EMBER_ORANGE.gamma_multiply(0.7)))
+                                            .stroke(egui::Stroke::new(1.0_f32, EMBER_ORANGE.gamma_multiply(0.7)))
                                             .rounding(egui::Rounding::same(4.0))
                                             .inner_margin(egui::Margin::same(6.0))
                                             .show(&mut cols[0], |ui| {
@@ -4139,7 +5203,7 @@ impl TliDesktopApp {
                                     ui.strong(format!("隨機詞綴 ({}/2):", rand_count));
                                     ui.add(
                                         egui::TextEdit::singleline(&mut self.memory_random_search)
-                                            .hint_text("搜尋隨機詞 (T0/攻擊/爆擊/貫注)...")
+                                            .hint_text("搜尋隨機詞 (T0/攻擊/暴擊/貫注)...")
                                             .desired_width(215.0),
                                     );
                                     if !self.memory_random_search.is_empty() && ui.small_button("×").clicked() {
@@ -4314,7 +5378,7 @@ impl TliDesktopApp {
                                             let t_col = revival_tier_color(cur_rev.tier);
                                             egui::Frame::none()
                                                 .fill(egui::Color32::from_rgba_unmultiplied(255, 255, 255, 10))
-                                                .stroke(egui::Stroke::new(1.0, t_col.gamma_multiply(0.55)))
+                                                .stroke(egui::Stroke::new(1.0_f32, t_col.gamma_multiply(0.55)))
                                                 .rounding(egui::Rounding::same(5.0))
                                                 .inner_margin(egui::Margin::same(7.0))
                                                 .show(ui, |ui| {
@@ -4597,13 +5661,18 @@ impl TliDesktopApp {
                                                     || p.tags.to_lowercase().contains(&q))
                                         })
                                         .collect();
+                                    let avail_w = (ui.available_width() - 12.0).max(210.0);
+                                    let spacing = 10.0_f32;
+                                    let cols = ((avail_w + spacing) / 235.0).floor().clamp(1.0, 4.0) as usize;
+                                    let card_w = ((avail_w - spacing * (cols.saturating_sub(1) as f32)) / (cols as f32)).max(190.0);
+                                    let card_h = 74.0_f32;
                                     egui::Grid::new("passive_skill_full_grid")
-                                        .spacing([10.0, 10.0])
+                                        .spacing([spacing, spacing])
                                         .show(ui, |ui| {
                                             for (i, p) in filtered.iter().enumerate() {
                                                 let selected = cur_name == p.name;
                                                 let (rect, r) = ui.allocate_exact_size(
-                                                    egui::vec2(215.0, 62.0),
+                                                    egui::vec2(card_w, card_h),
                                                     egui::Sense::click(),
                                                 );
                                                 let hovered = r.hovered();
@@ -4623,7 +5692,7 @@ impl TliDesktopApp {
                                                     ),
                                                 );
                                                 let icon_r = egui::Rect::from_min_size(
-                                                    egui::pos2(rect.left() + 6.0, rect.top() + 7.0),
+                                                    egui::pos2(rect.left() + 8.0, rect.center().y - 24.0),
                                                     egui::vec2(48.0, 48.0),
                                                 );
                                                 if ui.is_rect_visible(icon_r) {
@@ -4633,26 +5702,42 @@ impl TliDesktopApp {
                                                         paint_image_cover(ui, tex, icon_r, 6.0, 0.5);
                                                     }
                                                 }
-                                                ui.painter().text(
-                                                    egui::pos2(icon_r.right() + 8.0, rect.top() + 18.0),
-                                                    egui::Align2::LEFT_CENTER,
-                                                    p.name,
-                                                    scaled_font(ui, 13.0),
+                                                let text_x = icon_r.right() + 8.0;
+                                                let text_max_w = (rect.right() - text_x - 8.0).max(60.0);
+                                                let text_clip = egui::Rect::from_min_max(
+                                                    egui::pos2(text_x, rect.top() + 5.0),
+                                                    egui::pos2(rect.right() - 6.0, rect.bottom() - 5.0),
+                                                );
+                                                let clipped = ui.painter().with_clip_rect(text_clip);
+                                                let name_galley = clipped.layout(
+                                                    p.name.to_string(),
+                                                    scaled_font(ui, 12.5),
                                                     if selected { EMBER_GOLD } else { TEXT_LIGHT },
+                                                    text_max_w,
+                                                );
+                                                let name_h = name_galley.size().y;
+                                                clipped.galley(
+                                                    egui::pos2(text_x, rect.top() + 8.0),
+                                                    name_galley,
+                                                    TEXT_LIGHT,
                                                 );
                                                 let sub = if p.default_mod_text.is_empty() {
                                                     p.tags
                                                 } else {
                                                     p.default_mod_text
                                                 };
-                                                ui.painter().text(
-                                                    egui::pos2(icon_r.right() + 8.0, rect.top() + 40.0),
-                                                    egui::Align2::LEFT_CENTER,
-                                                    sub,
-                                                    scaled_font(ui, 10.5),
+                                                let sub_galley = clipped.layout(
+                                                    sub.to_string(),
+                                                    scaled_font(ui, 10.2),
+                                                    ARCANE_CYAN,
+                                                    text_max_w,
+                                                );
+                                                clipped.galley(
+                                                    egui::pos2(text_x, rect.top() + 8.0 + name_h + 3.0),
+                                                    sub_galley,
                                                     ARCANE_CYAN,
                                                 );
-                                                if r.on_hover_text(format!("{} ({})", p.name, p.tags)).clicked() {
+                                                if r.on_hover_text(format!("{}\n標籤：{}\n{}", p.name, p.tags, sub)).clicked() {
                                                     if let Some(slot) = self.get_skill_slot_mut(sref) {
                                                         slot.name = p.name.to_string();
                                                         slot.icon_url = p.icon_url.to_string();
@@ -4663,7 +5748,7 @@ impl TliDesktopApp {
                                                         format!("已裝備被動/光環：{}", p.name);
                                                     close = true;
                                                 }
-                                                if (i + 1) % 4 == 0 {
+                                                if (i + 1) % cols == 0 {
                                                     ui.end_row();
                                                 }
                                             }
@@ -4679,13 +5764,17 @@ impl TliDesktopApp {
                                         })
                                         .collect();
                                     let mut picked: Option<&ActiveSkillEntry> = None;
+                                    let avail_w = (ui.available_width() - 12.0).max(200.0);
+                                    let spacing = 8.0_f32;
+                                    let cols = ((avail_w + spacing) / 112.0).floor().clamp(3.0, 8.0) as usize;
+                                    let card_w = ((avail_w - spacing * (cols.saturating_sub(1) as f32)) / (cols as f32)).max(92.0);
                                     egui::Grid::new("active_skill_full_grid")
-                                        .spacing([8.0, 8.0])
+                                        .spacing([spacing, spacing])
                                         .show(ui, |ui| {
                                             for (i, s) in filtered.iter().enumerate() {
                                                 let selected = cur_name == s.name;
                                                 let (rect, r) = ui.allocate_exact_size(
-                                                    egui::vec2(104.0, 96.0),
+                                                    egui::vec2(card_w, 96.0),
                                                     egui::Sense::click(),
                                                 );
                                                 let hovered = r.hovered();
@@ -4715,7 +5804,7 @@ impl TliDesktopApp {
                                                         paint_image_cover(ui, tex, icon_r, 6.0, 0.5);
                                                     }
                                                 }
-                                                ui.painter().text(
+                                                ui.painter().with_clip_rect(rect.shrink(4.0)).text(
                                                     egui::pos2(rect.center().x, rect.bottom() - 14.0),
                                                     egui::Align2::CENTER_CENTER,
                                                     s.name,
@@ -4732,7 +5821,7 @@ impl TliDesktopApp {
                                                 if r.on_hover_text(tip).clicked() {
                                                     picked = Some(*s);
                                                 }
-                                                if (i + 1) % 8 == 0 {
+                                                if (i + 1) % cols == 0 {
                                                     ui.end_row();
                                                 }
                                             }
@@ -4815,15 +5904,33 @@ impl TliDesktopApp {
                             });
                         });
 
-                        // Row 2: 當前已裝備輔助與 More 微調（若有裝備才顯示）
+                        // Row 2: 當前已裝備輔助、輔助等級調整（1..=30）與 More 微調（若有裝備才顯示）
                         let mut sync_main_after_more = false;
                         if let Some(Some(gem)) = self
                             .get_skill_slot_mut(skill)
                             .and_then(|s| s.supports.get_mut(support_idx))
                         {
+                            let base_lv20_more = FULL_SUPPORT_SKILLS
+                                .iter()
+                                .find(|e| e.name == gem.name)
+                                .map(|e| e.default_more_pct)
+                                .unwrap_or(0.0);
+                            let prev_lv = gem.level;
                             ui.horizontal_wrapped(|ui| {
                                 ui.weak("已裝備輔助:");
                                 ui.colored_label(EMBER_GOLD, &gem.name);
+                                ui.separator();
+                                ui.label("等級:");
+                                ui.spacing_mut().slider_width = 96.0;
+                                ui.add(egui::Slider::new(&mut gem.level, 1..=30).text("級"));
+                                for preset_lv in [1u32, 20, 21, 25, 30] {
+                                    if ui
+                                        .selectable_label(gem.level == preset_lv, format!("Lv.{}", preset_lv))
+                                        .clicked()
+                                    {
+                                        gem.level = preset_lv;
+                                    }
+                                }
                                 ui.separator();
                                 ui.label("More:");
                                 if ui
@@ -4833,6 +5940,17 @@ impl TliDesktopApp {
                                     sync_main_after_more = true;
                                 }
                             });
+                            if gem.level != prev_lv {
+                                if base_lv20_more.abs() > 0.05 {
+                                    gem.more_pct = SupportGem::scale_more_pct_for_level(base_lv20_more, gem.level);
+                                }
+                                sync_main_after_more = true;
+                            }
+                            if let Some(summary) = support_level_seal_and_aura_summary(&gem.name, gem.level, &gem.desc) {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.colored_label(ARCANE_CYAN, format!("⚡ {}", summary));
+                                });
+                            }
                         }
                         if sync_main_after_more && matches!(skill, SkillSlotRef::Active(0)) {
                             self.sandbox_bd.sync_main_skill_from_active_slot0();
@@ -4933,8 +6051,12 @@ impl TliDesktopApp {
                             .id_salt("support_picker_full_scroll")
                             .max_height((max_modal_h - 140.0).max(260.0))
                             .show(ui, |ui| {
+                                let avail_w = (ui.available_width() - 12.0).max(210.0);
+                                let spacing = 10.0_f32;
+                                let cols = ((avail_w + spacing) / 230.0).floor().clamp(1.0, 4.0) as usize;
+                                let card_w = ((avail_w - spacing * (cols.saturating_sub(1) as f32)) / (cols as f32)).max(190.0);
                                 egui::Grid::new("support_full_1click_grid")
-                                    .spacing([10.0, 10.0])
+                                    .spacing([spacing, spacing])
                                     .show(ui, |ui| {
                                         for (i, p) in filtered.iter().enumerate() {
                                             let selected = cur_gem_name == p.name;
@@ -4946,7 +6068,7 @@ impl TliDesktopApp {
                                                 SupportCategory::NormalActive => BRONZE_BORDER,
                                             };
                                             let (rect, r) = ui.allocate_exact_size(
-                                                egui::vec2(215.0, 68.0),
+                                                egui::vec2(card_w, 68.0),
                                                 egui::Sense::click(),
                                             );
                                             let hovered = r.hovered();
@@ -4980,12 +6102,24 @@ impl TliDesktopApp {
                                                     paint_image_cover(ui, tex, icon_r, 6.0, 0.5);
                                                 }
                                             }
-                                            ui.painter().text(
-                                                egui::pos2(icon_r.right() + 8.0, rect.top() + 20.0),
-                                                egui::Align2::LEFT_CENTER,
-                                                p.name,
+                                            let text_x = icon_r.right() + 8.0;
+                                            let text_max_w = (rect.right() - text_x - 8.0).max(60.0);
+                                            let text_clip = egui::Rect::from_min_max(
+                                                egui::pos2(text_x, rect.top() + 4.0),
+                                                egui::pos2(rect.right() - 6.0, rect.bottom() - 4.0),
+                                            );
+                                            let clipped = ui.painter().with_clip_rect(text_clip);
+                                            let name_galley = clipped.layout(
+                                                p.name.to_string(),
                                                 scaled_font(ui, 12.0),
                                                 if selected { EMBER_GOLD } else { TEXT_LIGHT },
+                                                text_max_w,
+                                            );
+                                            let name_h = name_galley.size().y;
+                                            clipped.galley(
+                                                egui::pos2(text_x, rect.top() + 10.0),
+                                                name_galley,
+                                                TEXT_LIGHT,
                                             );
                                             let more_txt = if p.default_more_pct.abs() < 0.05 {
                                                 "功能/詞綴".to_string()
@@ -5000,11 +6134,15 @@ impl TliDesktopApp {
                                                 SupportCategory::ActivationMedium => format!("◆觸媒 · {}", more_txt),
                                                 _ => format!("{} More", more_txt),
                                             };
-                                            ui.painter().text(
-                                                egui::pos2(icon_r.right() + 8.0, rect.top() + 44.0),
-                                                egui::Align2::LEFT_CENTER,
+                                            let badge_galley = clipped.layout(
                                                 badge_txt,
                                                 scaled_font(ui, 10.5),
+                                                cat_col,
+                                                text_max_w,
+                                            );
+                                            clipped.galley(
+                                                egui::pos2(text_x, rect.top() + 10.0 + name_h + 4.0),
+                                                badge_galley,
                                                 cat_col,
                                             );
                                             let tip = if p.desc.is_empty() {
@@ -5018,6 +6156,7 @@ impl TliDesktopApp {
                                                         name: p.name.to_string(),
                                                         icon_url: p.icon_url.to_string(),
                                                         more_pct: p.default_more_pct,
+                                                        level: 20,
                                                         category: p.category,
                                                         desc: p.desc.to_string(),
                                                     });
@@ -5031,7 +6170,7 @@ impl TliDesktopApp {
                                                 );
                                                 close = true;
                                             }
-                                            if (i + 1) % 4 == 0 {
+                                            if (i + 1) % cols == 0 {
                                                 ui.end_row();
                                             }
                                         }
@@ -5143,11 +6282,659 @@ impl TliDesktopApp {
                         }
                     });
             }
+            ActiveModal::DummySim => {
+                if self.ui_dummy_sim_modal(ctx, max_modal_w, max_modal_h) {
+                    close = true;
+                }
+            }
+            ActiveModal::ConfirmReset => {
+                egui::Window::new("⚠ 確認重置構築")
+                    .title_bar(false)
+                    .order(egui::Order::Foreground)
+                    .collapsible(false)
+                    .resizable(false)
+                    .fixed_size([380.0, 168.0])
+                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                    .frame(
+                        egui::Frame::none()
+                            .fill(egui::Color32::from_rgb(16, 18, 26))
+                            .stroke(egui::Stroke::new(1.6_f32, RED_DOWN.gamma_multiply(0.85)))
+                            .rounding(egui::Rounding::same(10.0))
+                            .inner_margin(egui::Margin::same(16.0)),
+                    )
+                    .show(ctx, |ui| {
+                        ui.colored_label(
+                            RED_DOWN,
+                            egui::RichText::new("⚠ 確認清空並重置構築？")
+                                .size(scaled_size(ui, 16.0))
+                                .strong(),
+                        );
+                        ui.add_space(8.0);
+                        ui.colored_label(
+                            TEXT_LIGHT,
+                            egui::RichText::new(
+                                "確定要清空目前的英雄、技能、裝備、天賦、神格石板與契靈設定，並清除本地暫存嗎？\n此操作無法復原。",
+                            )
+                            .size(scaled_size(ui, 12.5)),
+                        );
+                        ui.add_space(16.0);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let confirm_btn = egui::Button::new(
+                                egui::RichText::new("🗑 確認重置")
+                                    .size(scaled_size(ui, 13.0))
+                                    .color(egui::Color32::WHITE)
+                                    .strong(),
+                            )
+                            .fill(egui::Color32::from_rgb(156, 36, 42))
+                            .stroke(egui::Stroke::new(1.2_f32, RED_DOWN))
+                            .rounding(egui::Rounding::same(6.0));
+                            if ui.add(confirm_btn).clicked() {
+                                let init = default_initial_build();
+                                self.sandbox_bd = init.clone();
+                                self.baseline_bd = init;
+                                self.selected_skill = SkillSlotRef::Active(0);
+                                let h = compute_build_hash(
+                                    &self.baseline_bd,
+                                    &self.sandbox_bd,
+                                    self.include_unverified,
+                                );
+                                self.cached_diff = compare_builds(
+                                    &self.baseline_bd,
+                                    &self.sandbox_bd,
+                                    self.include_unverified,
+                                );
+                                self.cached_gains =
+                                    calculate_marginal_gains(&self.sandbox_bd, self.include_unverified);
+                                self.last_calc_hash = h;
+                                self.last_seen_hash = h;
+                                self.last_saved_hash = h;
+                                self.calc_pending = false;
+                                self.dirty_since = None;
+                                self.has_user_session = false;
+                                self.dummy_sim.running = false;
+                                self.dummy_sim.reset();
+                                let _ = std::fs::remove_file(session_file_path());
+                                self.status_message =
+                                    "已清空為全新空白構築，並清除本地暫存。".to_string();
+                                close = true;
+                            }
+                            ui.add_space(8.0);
+                            if ui.button("取消").clicked() {
+                                close = true;
+                            }
+                        });
+                    });
+            }
         }
 
         if close {
+            if self.active_modal == ActiveModal::DummySim {
+                self.dummy_sim.running = false;
+                self.dummy_sim.last_frame_time = None;
+            }
             self.active_modal = ActiveModal::None;
         }
+    }
+
+    /// 互動式「無敵二號 · 模擬打樁」視窗（支援木樁等級切換、即時三行官方 DPS、即時曲線與浮動傷害字）
+    fn ui_dummy_sim_modal(&mut self, ctx: &egui::Context, max_modal_w: f32, max_modal_h: f32) -> bool {
+        let mut close = false;
+        let win_w = 820.0_f32.min(max_modal_w);
+        let win_h = 540.0_f32.min(max_modal_h);
+
+        // Pull current calculated DPS stats & advance simulation
+        let res = self.cached_diff.sandbox_result.clone();
+        let b = &res.buckets;
+        let panel_dps = res.estimated_dps;
+        let skill_name = self.sandbox_bd.main_skill.name.clone();
+        let skill_lv = self.sandbox_bd.main_skill.level;
+
+        self.dummy_sim.step(
+            res.avg_hit,
+            b.effective_speed,
+            b.crit_factor,
+            b.effective_crit_chance_pct,
+            b.effective_crit_damage_pct,
+            b.double_damage_factor,
+            b.double_damage_chance_pct,
+            res.sheet.lucky_damage,
+        );
+
+        if self.dummy_sim.running || !self.dummy_sim.floating_nums.is_empty() {
+            ctx.request_repaint();
+        }
+
+        let cycle_avg = self.dummy_sim.cycle_avg_dps();
+        let peak_5s = self.dummy_sim.peak_5s_dps();
+        let avg_5s = self.dummy_sim.avg_5s_dps();
+
+        egui::Window::new("🔥 無敵二號 · 模擬打樁")
+            .title_bar(false)
+            .order(egui::Order::Foreground)
+            .collapsible(false)
+            .resizable(false)
+            .fixed_size([win_w, win_h])
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .frame(
+                egui::Frame::none()
+                    .fill(egui::Color32::from_rgb(13, 17, 25))
+                    .stroke(egui::Stroke::new(1.8_f32, BRONZE_BORDER))
+                    .rounding(egui::Rounding::same(10.0))
+                    .inner_margin(egui::Margin::same(14.0)),
+            )
+            .show(ctx, |ui| {
+                // 1. Modal Title Header
+                ui.horizontal(|ui| {
+                    ui.colored_label(
+                        EMBER_GOLD,
+                        egui::RichText::new(format!("🔥 無敵二號 · 模擬打樁（{} Lv.{}）", skill_name, skill_lv))
+                            .size(scaled_size(ui, 16.5))
+                            .strong(),
+                    );
+                    ui.add_space(6.0);
+                    egui::Frame::none()
+                        .fill(egui::Color32::from_rgb(24, 32, 46))
+                        .stroke(egui::Stroke::new(1.0_f32, STEEL_BORDER))
+                        .rounding(egui::Rounding::same(4.0))
+                        .inner_margin(egui::Margin::symmetric(6.0, 2.0))
+                        .show(ui, |ui| {
+                            ui.colored_label(
+                                ARCANE_CYAN,
+                                egui::RichText::new(format!(
+                                    "木樁 Lv.{} · 抗性 {:.0}% · 護甲 {:.0}%（非物 {:.0}%）",
+                                    self.dummy_sim.dummy_level,
+                                    self.sandbox_bd.baseline.enemy_resistance_pct,
+                                    self.sandbox_bd.baseline.enemy_armor_mit_pct,
+                                    self.sandbox_bd.baseline.enemy_armor_mit_pct
+                                        * self.sandbox_bd.baseline.enemy_non_phys_armor_eff,
+                                ))
+                                .size(scaled_size(ui, 11.5)),
+                            );
+                        });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("✖ 關閉").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+
+                ui.add_space(10.0);
+
+                // 2. Top 3 Official In-Game Dummy DPS Cards (explicit vertical layout inside each card!)
+                let card_gap = 10.0_f32;
+                let card_w = ((ui.available_width() - card_gap * 2.0) / 3.0).max(160.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = card_gap;
+                    let draw_metric_card = |ui: &mut egui::Ui,
+                                            title: &str,
+                                            val: f64,
+                                            border_col: egui::Color32,
+                                            val_col: egui::Color32,
+                                            sub: &str| {
+                        egui::Frame::none()
+                            .fill(egui::Color32::from_rgb(19, 25, 36))
+                            .stroke(egui::Stroke::new(1.5_f32, border_col))
+                            .rounding(egui::Rounding::same(8.0))
+                            .inner_margin(egui::Margin::symmetric(12.0, 9.0))
+                            .show(ui, |ui| {
+                                ui.vertical(|ui| {
+                                    ui.set_min_width(card_w - 26.0);
+                                    ui.set_max_width(card_w - 26.0);
+                                    ui.colored_label(
+                                        TEXT_MUTED,
+                                        egui::RichText::new(title).size(scaled_size(ui, 12.0)),
+                                    );
+                                    ui.add_space(2.0);
+                                    ui.colored_label(
+                                        val_col,
+                                        egui::RichText::new(format_dps_human(val))
+                                            .size(scaled_size(ui, 24.0))
+                                            .strong(),
+                                    );
+                                    ui.add_space(2.0);
+                                    ui.colored_label(
+                                        TEXT_MUTED,
+                                        egui::RichText::new(sub).size(scaled_size(ui, 10.5)),
+                                    );
+                                });
+                            });
+                    };
+
+                    draw_metric_card(
+                        ui,
+                        "週期內平均 DPS",
+                        cycle_avg,
+                        STEEL_BORDER,
+                        TEXT_LIGHT,
+                        "總傷害 ÷ 累計打樁時間",
+                    );
+                    draw_metric_card(
+                        ui,
+                        "5 秒內最高 DPS",
+                        peak_5s,
+                        EMBER_GOLD,
+                        EMBER_GOLD,
+                        "近 5 秒內單秒峰值傷害",
+                    );
+                    draw_metric_card(
+                        ui,
+                        "5 秒內平均 DPS",
+                        avg_5s,
+                        ARCANE_CYAN,
+                        ARCANE_CYAN,
+                        "近 5 秒滾動平均傷害",
+                    );
+                });
+
+                ui.add_space(10.0);
+
+                // 3. Middle Split: Left Live Training Dummy Arena | Right Live DPS Curve
+                let mid_h = (ui.available_height() - 48.0).max(260.0);
+                let total_w = ui.available_width();
+                let left_w = (total_w * 0.42).max(270.0);
+                let right_w = (total_w - left_w - 10.0).max(320.0);
+
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+
+                    // Left: Live Dummy Arena (explicit ui.vertical inside Frame!)
+                    egui::Frame::none()
+                        .fill(egui::Color32::from_rgb(15, 20, 30))
+                        .stroke(egui::Stroke::new(1.2_f32, STEEL_DARK))
+                        .rounding(egui::Rounding::same(8.0))
+                        .inner_margin(egui::Margin::same(10.0))
+                        .show(ui, |ui| {
+                            let inner_w = left_w - 22.0;
+                            let inner_h = mid_h - 22.0;
+                            ui.vertical(|ui| {
+                                ui.set_min_size(egui::vec2(inner_w, inner_h));
+                                ui.set_max_size(egui::vec2(inner_w, inner_h));
+
+                                // Timer + Status row
+                                let mins = (self.dummy_sim.elapsed_sec / 60.0).floor() as u32;
+                                let secs = self.dummy_sim.elapsed_sec % 60.0;
+                                ui.horizontal(|ui| {
+                                    ui.colored_label(
+                                        if self.dummy_sim.running { GREEN_UP } else { TEXT_MUTED },
+                                        egui::RichText::new(if self.dummy_sim.running {
+                                            "● 打樁進行中"
+                                        } else {
+                                            "⏸ 已暫停"
+                                        })
+                                        .size(scaled_size(ui, 11.5))
+                                        .strong(),
+                                    );
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.colored_label(
+                                            TEXT_LIGHT,
+                                            egui::RichText::new(format!("⏱ {:02}:{:04.1}", mins, secs))
+                                                .size(scaled_size(ui, 12.5))
+                                                .monospace()
+                                                .strong(),
+                                        );
+                                    });
+                                });
+
+                                // Live Training Dummy Canvas with real transparent sprite asset!
+                                let canvas_h = (inner_h - 50.0).max(180.0);
+                                let (arena_rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(inner_w, canvas_h),
+                                    egui::Sense::hover(),
+                                );
+                                let p = ui.painter_at(arena_rect);
+                                let cx = arena_rect.center().x;
+                                let cy = arena_rect.center().y + 4.0;
+                                let flash = self.dummy_sim.hit_flash;
+
+                                // Arena ambient backdrop & glowing ember hit halo
+                                p.circle_filled(
+                                    egui::pos2(cx, cy + 4.0),
+                                    (canvas_h * 0.42).min(96.0),
+                                    egui::Color32::from_rgba_unmultiplied(
+                                        235,
+                                        125,
+                                        38,
+                                        (18.0 + flash * 42.0) as u8,
+                                    ),
+                                );
+                                p.circle_filled(
+                                    egui::pos2(cx, cy + 4.0),
+                                    (canvas_h * 0.25).min(56.0),
+                                    egui::Color32::from_rgba_unmultiplied(
+                                        255,
+                                        178,
+                                        72,
+                                        (22.0 + flash * 58.0) as u8,
+                                    ),
+                                );
+                                p.circle_stroke(
+                                    egui::pos2(cx, arena_rect.bottom() - 22.0),
+                                    (canvas_h * 0.34).min(74.0),
+                                    egui::Stroke::new(1.2, BRONZE_BORDER.gamma_multiply(0.32)),
+                                );
+
+                                // Render real generated Training Dummy PNG sprite with subtle hit shake & flash tint
+                                let sprite_side = (canvas_h * 0.90).min(inner_w * 0.78).max(120.0);
+                                let shake_x = if flash > 0.25 {
+                                    let dir = if self.dummy_sim.hit_count % 2 == 0 { 1.0 } else { -1.0 };
+                                    dir * 3.2 * flash
+                                } else {
+                                    0.0
+                                };
+                                let sprite_rect = egui::Rect::from_center_size(
+                                    egui::pos2(cx + shake_x, cy + 4.0),
+                                    egui::vec2(sprite_side, sprite_side),
+                                );
+                                if let Some(tex) = self.icon_cache.get_or_request(ctx, DUMMY_SPRITE_ICON) {
+                                    let tint = if flash > 0.4 {
+                                        egui::Color32::from_rgb(255, 240, 215)
+                                    } else {
+                                        egui::Color32::WHITE
+                                    };
+                                    p.image(
+                                        tex.id(),
+                                        sprite_rect,
+                                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                                        tint,
+                                    );
+                                }
+
+                                // Floating combat damage numbers with crisp dark outline shadow
+                                for f in &self.dummy_sim.floating_nums {
+                                    let alpha = (1.0 - (f.age / f.max_age)).clamp(0.0, 1.0);
+                                    let fx = arena_rect.left() + arena_rect.width() * f.x_norm;
+                                    let fy = (cy - 10.0) - f.y_offset;
+                                    let shadow_col = egui::Color32::from_rgba_unmultiplied(
+                                        0,
+                                        0,
+                                        0,
+                                        (210.0 * alpha) as u8,
+                                    );
+                                    let col = f.color.gamma_multiply(alpha);
+                                    let fid = egui::FontId::proportional(f.font_size);
+                                    p.text(
+                                        egui::pos2(fx + 1.2, fy + 1.2),
+                                        egui::Align2::CENTER_CENTER,
+                                        &f.text,
+                                        fid.clone(),
+                                        shadow_col,
+                                    );
+                                    p.text(
+                                        egui::pos2(fx, fy),
+                                        egui::Align2::CENTER_CENTER,
+                                        &f.text,
+                                        fid,
+                                        col,
+                                    );
+                                }
+
+                                ui.add_space(4.0);
+                                ui.separator();
+
+                                // Live hit statistics row
+                                let actual_crit = if self.dummy_sim.hit_count > 0 {
+                                    (self.dummy_sim.crit_count as f64 / self.dummy_sim.hit_count as f64) * 100.0
+                                } else {
+                                    0.0
+                                };
+                                let actual_dd = if self.dummy_sim.hit_count > 0 {
+                                    (self.dummy_sim.double_count as f64 / self.dummy_sim.hit_count as f64) * 100.0
+                                } else {
+                                    0.0
+                                };
+                                ui.horizontal(|ui| {
+                                    ui.colored_label(
+                                        TEXT_MUTED,
+                                        egui::RichText::new(format!("實測暴擊 {:.1}%", actual_crit))
+                                            .size(scaled_size(ui, 11.5)),
+                                    );
+                                    ui.weak("·");
+                                    ui.colored_label(
+                                        TEXT_MUTED,
+                                        egui::RichText::new(format!("雙倍 {:.1}%", actual_dd))
+                                            .size(scaled_size(ui, 11.5)),
+                                    );
+                                    ui.weak("·");
+                                    ui.colored_label(
+                                        TEXT_MUTED,
+                                        egui::RichText::new(format!("擊中 {} 次", self.dummy_sim.hit_count))
+                                            .size(scaled_size(ui, 11.5)),
+                                    );
+                                });
+                            });
+                        });
+
+                    // Right: Live DPS Line Chart (explicit ui.vertical inside Frame!)
+                    egui::Frame::none()
+                        .fill(egui::Color32::from_rgb(15, 20, 30))
+                        .stroke(egui::Stroke::new(1.2_f32, STEEL_DARK))
+                        .rounding(egui::Rounding::same(8.0))
+                        .inner_margin(egui::Margin::same(10.0))
+                        .show(ui, |ui| {
+                            let inner_w = right_w - 22.0;
+                            let inner_h = mid_h - 22.0;
+                            ui.vertical(|ui| {
+                                ui.set_min_size(egui::vec2(inner_w, inner_h));
+                                ui.set_max_size(egui::vec2(inner_w, inner_h));
+
+                                ui.horizontal(|ui| {
+                                    ui.colored_label(
+                                        TEXT_LIGHT,
+                                        egui::RichText::new("📈 即時 DPS 曲線").size(scaled_size(ui, 12.5)).strong(),
+                                    );
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.colored_label(
+                                            ARCANE_CYAN,
+                                            egui::RichText::new(format!("--- 面板預估: {}", format_dps_human(panel_dps)))
+                                                .size(scaled_size(ui, 11.5)),
+                                        );
+                                    });
+                                });
+
+                                let chart_h = (inner_h - 28.0).max(185.0);
+                                let (chart_rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(inner_w, chart_h),
+                                    egui::Sense::hover(),
+                                );
+                                let cp = ui.painter_at(chart_rect);
+                                let pad_l = 56.0_f32;
+                                let pad_r = 14.0_f32;
+                                let pad_t = 14.0_f32;
+                                let pad_b = 22.0_f32;
+                                let plot = egui::Rect::from_min_max(
+                                    egui::pos2(chart_rect.left() + pad_l, chart_rect.top() + pad_t),
+                                    egui::pos2(chart_rect.right() - pad_r, chart_rect.bottom() - pad_b),
+                                );
+
+                                // Subtle chart inner backdrop
+                                cp.rect_filled(
+                                    plot,
+                                    4.0,
+                                    egui::Color32::from_rgba_unmultiplied(10, 14, 22, 160),
+                                );
+
+                                // Compute dynamic Y scale
+                                let max_hist = self
+                                    .dummy_sim
+                                    .dps_history
+                                    .iter()
+                                    .map(|(_, v)| *v)
+                                    .fold(0.0_f64, f64::max);
+                                let y_max = (max_hist.max(panel_dps) * 1.28).max(100.0);
+
+                                // Horizontal grid lines + Y labels
+                                for step in 0..=4 {
+                                    let frac = step as f32 / 4.0;
+                                    let y = plot.bottom() - frac * plot.height();
+                                    cp.line_segment(
+                                        [egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)],
+                                        egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(120, 140, 170, 38)),
+                                    );
+                                    let val = y_max * (frac as f64);
+                                    cp.text(
+                                        egui::pos2(plot.left() - 6.0, y),
+                                        egui::Align2::RIGHT_CENTER,
+                                        format_dps_human(val),
+                                        egui::FontId::proportional(10.5),
+                                        TEXT_MUTED,
+                                    );
+                                }
+
+                                // Dashed cyan reference line for Panel Estimated DPS
+                                if panel_dps > 0.0 {
+                                    let ref_y = plot.bottom() - ((panel_dps / y_max).clamp(0.0, 1.0) as f32) * plot.height();
+                                    let mut dx = plot.left();
+                                    while dx < plot.right() {
+                                        let seg_end = (dx + 7.0).min(plot.right());
+                                        cp.line_segment(
+                                            [egui::pos2(dx, ref_y), egui::pos2(seg_end, ref_y)],
+                                            egui::Stroke::new(1.5, ARCANE_CYAN.gamma_multiply(0.9)),
+                                        );
+                                        dx += 12.0;
+                                    }
+                                }
+
+                                // Plot DPS curve with soft translucent ember area fill
+                                if self.dummy_sim.dps_history.len() >= 2 {
+                                    let t_min = self.dummy_sim.dps_history.front().map(|(t, _)| *t).unwrap_or(0.0);
+                                    let t_max = self.dummy_sim.dps_history.back().map(|(t, _)| *t).unwrap_or(1.0).max(t_min + 5.0);
+                                    let span = (t_max - t_min).max(1.0);
+                                    let pts: Vec<egui::Pos2> = self
+                                        .dummy_sim
+                                        .dps_history
+                                        .iter()
+                                        .map(|(t, v)| {
+                                            let x = plot.left() + (((t - t_min) / span) as f32) * plot.width();
+                                            let y = plot.bottom() - ((v / y_max).clamp(0.0, 1.0) as f32) * plot.height();
+                                            egui::pos2(x, y)
+                                        })
+                                        .collect();
+
+                                    // Area fill quads beneath each curve segment
+                                    let fill_col = egui::Color32::from_rgba_unmultiplied(245, 130, 42, 34);
+                                    for seg in pts.windows(2) {
+                                        let p0 = seg[0];
+                                        let p1 = seg[1];
+                                        let b1 = egui::pos2(p1.x, plot.bottom());
+                                        let b0 = egui::pos2(p0.x, plot.bottom());
+                                        cp.add(egui::Shape::convex_polygon(
+                                            vec![p0, p1, b1, b0],
+                                            fill_col,
+                                            egui::Stroke::NONE,
+                                        ));
+                                    }
+
+                                    // Main glowing orange DPS polyline + live tip dot
+                                    if let Some(&last_pt) = pts.last() {
+                                        cp.add(egui::Shape::line(pts, egui::Stroke::new(2.4, EMBER_ORANGE)));
+                                        cp.circle_filled(last_pt, 4.0, EMBER_GOLD);
+                                    }
+                                } else {
+                                    cp.text(
+                                        plot.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        "點擊「開始打樁」即時繪製 DPS 曲線",
+                                        egui::FontId::proportional(12.5),
+                                        TEXT_MUTED,
+                                    );
+                                }
+
+                                // Bottom X axis hint
+                                cp.text(
+                                    egui::pos2(plot.right(), chart_rect.bottom() - 4.0),
+                                    egui::Align2::RIGHT_BOTTOM,
+                                    format!("累計 {:.1} 秒", self.dummy_sim.elapsed_sec),
+                                    egui::FontId::proportional(10.5),
+                                    TEXT_MUTED,
+                                );
+                            });
+                        });
+                });
+
+                ui.add_space(10.0);
+
+                // 4. Bottom Control Bar (Play/Pause, Reset, 1x/5x Speed, Dummy Level Selector)
+                ui.horizontal(|ui| {
+                    let toggle_txt = if self.dummy_sim.running { "⏸ 暫停" } else { "▶ 開始打樁" };
+                    let toggle_btn = egui::Button::new(
+                        egui::RichText::new(toggle_txt)
+                            .size(scaled_size(ui, 13.0))
+                            .color(TEXT_LIGHT)
+                            .strong(),
+                    )
+                    .fill(if self.dummy_sim.running {
+                        egui::Color32::from_rgb(76, 52, 24)
+                    } else {
+                        egui::Color32::from_rgb(24, 96, 62)
+                    })
+                    .stroke(egui::Stroke::new(
+                        1.4_f32,
+                        if self.dummy_sim.running { EMBER_GOLD } else { GREEN_UP },
+                    ))
+                    .rounding(egui::Rounding::same(6.0));
+                    if ui.add(toggle_btn).clicked() {
+                        self.dummy_sim.running = !self.dummy_sim.running;
+                        self.dummy_sim.last_frame_time = if self.dummy_sim.running {
+                            Some(Instant::now())
+                        } else {
+                            None
+                        };
+                    }
+
+                    if ui.button("↺ 重置木樁").clicked() {
+                        self.dummy_sim.reset();
+                    }
+
+                    ui.add_space(8.0);
+                    ui.colored_label(TEXT_MUTED, "倍速:");
+                    for &(mult, lbl) in &[(1.0_f32, "1x"), (5.0_f32, "5x")] {
+                        let selected = (self.dummy_sim.speed_mult - mult).abs() < 0.01;
+                        if ui.selectable_label(selected, lbl).clicked() {
+                            self.dummy_sim.speed_mult = mult;
+                        }
+                    }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let cur_label = DUMMY_LEVEL_PRESETS
+                            .iter()
+                            .find(|&&(lv, _, _, _)| lv == self.dummy_sim.dummy_level)
+                            .map(|&(_, lbl, _, _)| lbl)
+                            .unwrap_or("Lv.85 木樁（抗性 60% · 護甲 80%）");
+
+                        let mut selected_preset: Option<(u8, f64, f64)> = None;
+                        egui::ComboBox::from_id_salt("dummy_level_selector")
+                            .width(245.0)
+                            .selected_text(cur_label)
+                            .show_ui(ui, |ui| {
+                                for &(lv, lbl, res_pct, armor_pct) in DUMMY_LEVEL_PRESETS {
+                                    let is_sel = self.dummy_sim.dummy_level == lv;
+                                    if ui.selectable_label(is_sel, lbl).clicked() {
+                                        selected_preset = Some((lv, res_pct, armor_pct));
+                                    }
+                                }
+                            });
+                        ui.colored_label(TEXT_MUTED, "木樁等級:");
+
+                        if let Some((lv, res_pct, armor_pct)) = selected_preset {
+                            self.dummy_sim.dummy_level = lv;
+                            self.sandbox_bd.baseline.enemy_resistance_pct = res_pct;
+                            self.sandbox_bd.baseline.enemy_armor_mit_pct = armor_pct;
+                            self.sandbox_bd.baseline.enemy_non_phys_armor_eff = 0.6;
+                            self.trigger_recalculate_now();
+                            self.dummy_sim.reset();
+                            self.status_message = format!(
+                                "已切換至 Lv.{} 木樁（抗性 {:.0}% · 護甲 {:.0}% · 非物理護甲減傷 {:.0}%）並同步重算 DPS。",
+                                lv,
+                                res_pct,
+                                armor_pct,
+                                armor_pct * 0.6
+                            );
+                        }
+                    });
+                });
+            });
+
+        close
     }
 
     /// 獨立分頁 1：神格石板（滿版設計，精準填滿右側與下方空間且絕不超出版面）

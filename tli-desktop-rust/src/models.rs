@@ -48,11 +48,26 @@ pub enum DamageBucket {
     DamageMitigation,
     SkillAreaPct,
     ProjectileCount,
+    ProjectileSpeedPct,
+    MoreProjectileSpeedPct,
     MoveSpeedPct,
     MoreMoveSpeedPct,
     ReapRecoveryPct,
     AuraEffectPct,
     SealedManaCompPct,
+    BlockRatioPct,
+    DamageBufferPct,
+    DefensePct,
+    NonPhysArmorEffPct,
+    AilmentAvoidPct,
+    SkillLevel,
+    SkillCooldownPct,
+    SkillDurationPct,
+    IncomingDamageConversion,
+    LuckyEffect,
+    SpellBurstMax,
+    SpellBurstChargeSpeed,
+    MoreSpellBurstChargeSpeed,
     #[serde(other)]
     Unclassified,
 }
@@ -97,11 +112,26 @@ impl DamageBucket {
             DamageBucket::DamageMitigation => "傷害減免",
             DamageBucket::SkillAreaPct => "技能範圍",
             DamageBucket::ProjectileCount => "投射物數量",
+            DamageBucket::ProjectileSpeedPct => "投射物速度 (Inc)",
+            DamageBucket::MoreProjectileSpeedPct => "額外投射物速度 (More)",
             DamageBucket::MoveSpeedPct => "移動速度 (Inc)",
             DamageBucket::MoreMoveSpeedPct => "額外移動速度 (More)",
             DamageBucket::ReapRecoveryPct => "收割冷卻回復",
             DamageBucket::AuraEffectPct => "光環效果",
             DamageBucket::SealedManaCompPct => "魔力封印補償",
+            DamageBucket::BlockRatioPct => "格擋比例",
+            DamageBucket::DamageBufferPct => "受傷緩衝",
+            DamageBucket::DefensePct => "防禦值加成",
+            DamageBucket::NonPhysArmorEffPct => "非物理護甲有效率",
+            DamageBucket::AilmentAvoidPct => "避免元素異常狀態",
+            DamageBucket::SkillLevel => "技能等級",
+            DamageBucket::SkillCooldownPct => "冷卻恢復速度",
+            DamageBucket::SkillDurationPct => "技能持續時間",
+            DamageBucket::IncomingDamageConversion => "承受傷害轉化",
+            DamageBucket::LuckyEffect => "幸運效果",
+            DamageBucket::SpellBurstMax => "法術迸發上限",
+            DamageBucket::SpellBurstChargeSpeed => "法術迸發充能速度 (Inc)",
+            DamageBucket::MoreSpellBurstChargeSpeed => "額外法術迸發充能速度 (More)",
             DamageBucket::Unclassified => "未分類",
         }
     }
@@ -125,16 +155,16 @@ pub enum GearSlot {
 impl GearSlot {
     pub fn all() -> &'static [GearSlot] {
         &[
-            GearSlot::WeaponMain,
-            GearSlot::WeaponOff,
             GearSlot::Helm,
             GearSlot::Chest,
-            GearSlot::Gloves,
-            GearSlot::Boots,
-            GearSlot::Belt,
             GearSlot::Necklace,
+            GearSlot::Gloves,
+            GearSlot::Belt,
+            GearSlot::Boots,
             GearSlot::RingLeft,
             GearSlot::RingRight,
+            GearSlot::WeaponMain,
+            GearSlot::WeaponOff,
         ]
     }
 
@@ -452,6 +482,150 @@ fn default_enhance_level() -> u32 {
     50
 }
 
+/// 藥香師 賽琪（甘草前調）藥香瓶單一藥材選擇（連動第 2 主動技能槽位：基礎藥香瓶）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HerbSelection {
+    pub herb_id: String,
+    #[serde(default = "default_herb_level")]
+    pub level: u8,
+}
+
+fn default_herb_level() -> u8 {
+    5
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HerbCategory {
+    Damage,
+    Defense,
+    Utility,
+}
+
+impl HerbCategory {
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            HerbCategory::Damage => "傷害藥材",
+            HerbCategory::Defense => "防禦藥材",
+            HerbCategory::Utility => "功能藥材",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct HerbDef {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub category: HerbCategory,
+    /// Lv.1 ～ Lv.5 數值（依 TLIDB `Licorice_Note`）
+    pub values: [f64; 5],
+    pub desc_fmt: &'static str,
+    /// 用於 calculator.rs 解析的標準繁中詞條模板（`{v}` 會替換為當前等級數值）
+    pub calc_mod_fmt: &'static str,
+}
+
+impl HerbDef {
+    pub fn value_at(&self, level: u8) -> f64 {
+        let idx = (level.clamp(1, 5) - 1) as usize;
+        self.values[idx]
+    }
+
+    pub fn format_desc(&self, level: u8) -> String {
+        let v = self.value_at(level);
+        self.desc_fmt.replace("{v}", &format!("{:.0}", v))
+    }
+
+    pub fn format_calc_mod(&self, level: u8) -> String {
+        if self.calc_mod_fmt.is_empty() {
+            return String::new();
+        }
+        let v = self.value_at(level);
+        self.calc_mod_fmt.replace("{v}", &format!("{:.0}", v))
+    }
+}
+
+/// 藥香師 賽琪（甘草前調）TLIDB 全 9 種藥材（3 傷害 / 3 防禦 / 3 功能）
+pub const LICORICE_HERB_DEFS: &[HerbDef] = &[
+    // 傷害藥材
+    HerbDef {
+        id: "sharp_leaf",
+        name: "銳葉草",
+        category: HerbCategory::Damage,
+        values: [8.0, 9.0, 10.0, 11.0, 12.0],
+        desc_fmt: "你和召喚物暴擊時，額外 +{v}% 傷害",
+        calc_mod_fmt: "額外 +{v}% 傷害",
+    },
+    HerbDef {
+        id: "twin_thorn",
+        name: "雙棘花",
+        category: HerbCategory::Damage,
+        values: [10.0, 11.0, 12.0, 13.0, 14.0],
+        desc_fmt: "收割時，+{v}% 的機率收割兩次",
+        calc_mod_fmt: "",
+    },
+    HerbDef {
+        id: "spore_mist",
+        name: "彌散孢子",
+        category: HerbCategory::Damage,
+        values: [5.0, 6.0, 7.0, 8.0, 9.0],
+        desc_fmt: "施放該技能時，15 米內的敵人額外 +{v}% 受到的傷害，最多 2 層，持續 8 秒",
+        calc_mod_fmt: "敵人額外 +{v}% 受到的傷害",
+    },
+    // 防禦藥材
+    HerbDef {
+        id: "tough_moss",
+        name: "韌苔",
+        category: HerbCategory::Defense,
+        values: [6.0, 7.0, 8.0, 9.0, 10.0],
+        desc_fmt: "存在任意召喚物時，額外 -{v}% 受到的傷害（至多額外 -60%）",
+        calc_mod_fmt: "額外 -{v}% 受到的傷害",
+    },
+    HerbDef {
+        id: "ghost_stamen",
+        name: "幽靈花蕊",
+        category: HerbCategory::Defense,
+        values: [6.0, 7.0, 8.0, 9.0, 10.0],
+        desc_fmt: "{v}% 的傷害優先抵扣魔力",
+        calc_mod_fmt: "",
+    },
+    HerbDef {
+        id: "chameleon_vine",
+        name: "變色藤",
+        category: HerbCategory::Defense,
+        values: [6.0, 7.0, 8.0, 9.0, 10.0],
+        desc_fmt: "{v}% 受到的物理傷害轉化為隨機元素傷害",
+        calc_mod_fmt: "",
+    },
+    // 功能藥材（不受靈藥技能效果影響，間隔 0.5 秒）
+    HerbDef {
+        id: "pod_shell",
+        name: "莢果殼",
+        category: HerbCategory::Utility,
+        values: [3.0, 4.0, 5.0, 5.0, 6.0],
+        desc_fmt: "暴擊時，該技能獲得 {v} 充能進度（不受靈藥技能效果影響，間隔 0.5 秒）",
+        calc_mod_fmt: "",
+    },
+    HerbDef {
+        id: "gladiolus_leaf",
+        name: "劍蘭葉片",
+        category: HerbCategory::Utility,
+        values: [3.0, 4.0, 5.0, 5.0, 6.0],
+        desc_fmt: "造成收割時，該技能獲得 {v} 充能進度（不受靈藥技能效果影響，間隔 0.5 秒）",
+        calc_mod_fmt: "",
+    },
+    HerbDef {
+        id: "tumbleweed_seed",
+        name: "風滾草種籽",
+        category: HerbCategory::Utility,
+        values: [2.0, 3.0, 4.0, 4.0, 5.0],
+        desc_fmt: "每移動 6 米，該技能獲得 {v} 充能進度（不受靈藥技能效果影響，間隔 0.5 秒）",
+        calc_mod_fmt: "",
+    },
+];
+
+pub fn find_herb_def(herb_id: &str) -> Option<&'static HerbDef> {
+    LICORICE_HERB_DEFS.iter().find(|h| h.id == herb_id)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HeroConfig {
     pub hero_name: String,
@@ -466,6 +640,9 @@ pub struct HeroConfig {
     /// Lv.45 / Lv.60 / Lv.75 各階選中的英雄特性天賦節點索引（需對應追憶已裝備才會生效）
     #[serde(default = "default_selected_trait_nodes")]
     pub selected_trait_nodes: [Option<usize>; 3],
+    /// 藥香師 賽琪（甘草前調）藥香瓶藥材特性選擇（槽位 0/1 = 基礎藥香瓶 2 藥材；槽位 2 = Lv.45 辛味通竅鹽額外藥材）
+    #[serde(default)]
+    pub herb_choices: [Option<HerbSelection>; 3],
 }
 
 fn default_selected_trait_nodes() -> [Option<usize>; 3] {
@@ -592,6 +769,7 @@ impl HeroConfig {
             ],
             lv1_extra_memory: None,
             selected_trait_nodes: [None, None, None],
+            herb_choices: [None, None, None],
         }
     }
 }
@@ -646,6 +824,7 @@ impl Default for HeroConfig {
             ],
             lv1_extra_memory: None,
             selected_trait_nodes: default_selected_trait_nodes(),
+            herb_choices: [None, None, None],
         }
     }
 }
@@ -734,6 +913,8 @@ pub enum SupportCategory {
 pub struct SupportGem {
     pub name: String,
     pub icon_url: String,
+    #[serde(default = "default_skill_level")]
+    pub level: u32,
     pub more_pct: f64,
     #[serde(default)]
     pub category: SupportCategory,
@@ -741,11 +922,27 @@ pub struct SupportGem {
     pub desc: String,
 }
 
+impl SupportGem {
+    /// 依輔助技能等級（1–30，以 Lv.20 為編年史基準）換算 More 增傷百分比
+    pub fn scale_more_pct_for_level(base_lv20_more_pct: f64, level: u32) -> f64 {
+        if base_lv20_more_pct.abs() < 1e-6 {
+            return 0.0;
+        }
+        let lv = level.clamp(1, 30) as f64;
+        let mult = (1.0 + 0.025 * (lv - 20.0)).max(0.20);
+        (base_lv20_more_pct * mult * 10.0).round() / 10.0
+    }
+}
+
 fn default_skill_level() -> u32 {
     20
 }
 
 fn default_is_spell() -> bool {
+    true
+}
+
+fn default_true() -> bool {
     true
 }
 
@@ -761,6 +958,9 @@ pub struct SkillLinkSlot {
     /// For passive/aura skills: optional flat/inc/more contribution when equipped
     #[serde(default)]
     pub passive_raw_text: String,
+    /// Whether this passive/aura skill is toggled on
+    #[serde(default = "default_true")]
+    pub enabled: bool,
 }
 
 impl SkillLinkSlot {
@@ -772,6 +972,7 @@ impl SkillLinkSlot {
             level: 20,
             supports: [None, None, None, None, None],
             passive_raw_text: String::new(),
+            enabled: true,
         }
     }
 }
@@ -787,6 +988,7 @@ pub fn default_active_skills() -> Vec<SkillLinkSlot> {
                 Some(SupportGem {
                     name: "法術集中".to_string(),
                     icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/Icon_Support_SpellConcentration_128.webp".to_string(),
+                    level: 20,
                     more_pct: 30.0,
                     category: SupportCategory::NormalActive,
                     desc: "輔助範圍法術技能。；被輔助技能 -15% 技能範圍；被輔助技能額外 +30% 傷害".to_string(),
@@ -794,6 +996,7 @@ pub fn default_active_skills() -> Vec<SkillLinkSlot> {
                 Some(SupportGem {
                     name: "過載".to_string(),
                     icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_Overload_Icon_128.webp".to_string(),
+                    level: 20,
                     more_pct: 32.0,
                     category: SupportCategory::NormalActive,
                     desc: "輔助法術技能。；每有 1 層聚能祝福，被輔助技能額外 +4% 傷害，上限 8 層".to_string(),
@@ -801,6 +1004,7 @@ pub fn default_active_skills() -> Vec<SkillLinkSlot> {
                 Some(SupportGem {
                     name: "提高暴擊傷害".to_string(),
                     icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/Icon_Support_IncreasedCriticalDamage_128.webp".to_string(),
+                    level: 20,
                     more_pct: 35.5,
                     category: SupportCategory::NormalActive,
                     desc: "輔助擊中敵人的技能。；被輔助技能暴擊時，額外 35.5% 傷害".to_string(),
@@ -809,6 +1013,7 @@ pub fn default_active_skills() -> Vec<SkillLinkSlot> {
                 None,
             ],
             passive_raw_text: String::new(),
+            enabled: true,
         },
         SkillLinkSlot::empty(false),
         SkillLinkSlot::empty(false),
@@ -825,7 +1030,8 @@ pub fn default_passive_skills() -> Vec<SkillLinkSlot> {
             icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/Icon_Skill_BoilingMana_128.webp".to_string(),
             level: 20,
             supports: [None, None, None, None, None],
-            passive_raw_text: "額外 +15% 法術傷害".to_string(),
+            passive_raw_text: "額外 +16.65% 法術傷害".to_string(),
+            enabled: true,
         },
         SkillLinkSlot {
             is_passive: true,
@@ -834,6 +1040,7 @@ pub fn default_passive_skills() -> Vec<SkillLinkSlot> {
             level: 20,
             supports: [None, None, None, None, None],
             passive_raw_text: String::new(),
+            enabled: true,
         },
         SkillLinkSlot::empty(true),
         SkillLinkSlot::empty(true),
@@ -859,6 +1066,9 @@ pub struct SkillSetup {
     pub support_more_multipliers_pct: Vec<f64>,
     #[serde(default = "default_support_names")]
     pub support_names: Vec<String>,
+    /// 單次施法命中段數（多投射物霰彈 / 重疊爆炸命中數，預設 1）
+    #[serde(default = "default_hit_count_per_cast")]
+    pub hit_count_per_cast: u32,
     pub verification_status: VerificationStatus,
 }
 
@@ -914,6 +1124,10 @@ fn default_skill_icon_url() -> String {
         .to_string()
 }
 
+fn default_hit_count_per_cast() -> u32 {
+    1
+}
+
 impl SkillSetup {
     /// 全新空白主技能設定（未裝備任何主動技能時使用）
     pub fn blank() -> Self {
@@ -930,6 +1144,7 @@ impl SkillSetup {
             base_crit_damage_pct: 150.0,
             support_more_multipliers_pct: Vec::new(),
             support_names: Vec::new(),
+            hit_count_per_cast: 1,
             verification_status: VerificationStatus::Unverified,
         }
     }
@@ -950,6 +1165,7 @@ impl Default for SkillSetup {
             base_crit_damage_pct: 150.0,
             support_more_multipliers_pct: vec![25.0, 20.0, 15.0],
             support_names: default_support_names(),
+            hit_count_per_cast: 1,
             verification_status: VerificationStatus::Unverified,
         }
     }
@@ -969,12 +1185,24 @@ pub struct BaselineBuckets {
     pub increased_speed_pct: f64,
     pub penetration_pct: f64,
     pub enemy_resistance_pct: f64,
+    #[serde(default = "default_enemy_armor_mit_pct")]
+    pub enemy_armor_mit_pct: f64,
+    #[serde(default = "default_enemy_non_phys_armor_eff")]
+    pub enemy_non_phys_armor_eff: f64,
     #[serde(default)]
     pub double_damage_chance_pct: f64,
 }
 
+fn default_enemy_armor_mit_pct() -> f64 {
+    60.0
+}
+
+fn default_enemy_non_phys_armor_eff() -> f64 {
+    0.6
+}
+
 impl BaselineBuckets {
-    /// 全新空白傷害桶（歸零，僅保留基礎暴傷 150% 與敵人基礎抗性 30%）
+    /// 全新空白傷害桶（歸零，預設 Lv.75 木樁基準：抗性 40%、護甲減傷 60%、非物理護甲有效率 60%）
     pub fn blank() -> Self {
         Self {
             flat_damage_min: 0.0,
@@ -986,7 +1214,9 @@ impl BaselineBuckets {
             crit_damage_pct: 150.0,
             increased_speed_pct: 0.0,
             penetration_pct: 0.0,
-            enemy_resistance_pct: 30.0,
+            enemy_resistance_pct: 40.0,
+            enemy_armor_mit_pct: 60.0,
+            enemy_non_phys_armor_eff: 0.6,
             double_damage_chance_pct: 0.0,
         }
     }
@@ -1004,7 +1234,9 @@ impl Default for BaselineBuckets {
             crit_damage_pct: 150.0,
             increased_speed_pct: 20.0,
             penetration_pct: 0.0,
-            enemy_resistance_pct: 30.0,
+            enemy_resistance_pct: 40.0,
+            enemy_armor_mit_pct: 60.0,
+            enemy_non_phys_armor_eff: 0.6,
             double_damage_chance_pct: 0.0,
         }
     }
@@ -1135,6 +1367,15 @@ impl BuildContext {
             self.main_skill.name = slot0.name.clone();
             self.main_skill.icon_url = slot0.icon_url.clone();
             self.main_skill.level = slot0.level.clamp(1, 30);
+            if let Some(entry) = crate::tlidb_skills::FULL_ACTIVE_SKILLS
+                .iter()
+                .find(|s| s.name == slot0.name)
+            {
+                self.main_skill.is_spell = entry.is_spell;
+                self.main_skill.base_crit_chance_pct = entry.base_crit_pct;
+            } else if self.main_skill.is_spell {
+                self.main_skill.base_crit_chance_pct = 5.0;
+            }
             self.main_skill.support_more_multipliers_pct.clear();
             self.main_skill.support_names.clear();
             for gem in slot0.supports.iter().flatten() {

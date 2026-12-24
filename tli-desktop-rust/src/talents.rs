@@ -94,6 +94,10 @@ pub struct PrismConfig {
     pub rare_gauge_affix_id: String,
     #[serde(default)]
     pub legendary_gauge_affix_id: Option<String>,
+    /// 不替換原核心天賦時的代價（僅 replacement_core_talent 基底適用）：
+    /// None = 替換原核心天賦；Some(0) = -5% 元素抗性；Some(1) = -30 全屬性；Some(2) = -8% 防禦值
+    #[serde(default)]
+    pub keep_original_core_penalty: Option<u8>,
 }
 
 impl PrismConfig {
@@ -124,6 +128,44 @@ impl PrismConfig {
             area_affix_id,
             rare_gauge_affix_id,
             legendary_gauge_affix_id: None,
+            keep_original_core_penalty: None,
+        }
+    }
+
+    pub fn keep_original_penalty_text(idx: u8) -> &'static str {
+        match idx {
+            0 => "-5% 元素抗性",
+            1 => "-30 全屬性",
+            _ => "-8% 防禦值",
+        }
+    }
+
+    /// 取得替換型核心天賦棱鏡對應的完整核心天賦名稱與效果（依火炬編年史 TLIDB）
+    pub fn replacement_core_info(base_affix_id: &str) -> Option<(&'static str, &'static str)> {
+        match base_affix_id {
+            "1204210021" => Some(("一榮俱榮", "獲得 50% 火焰抗性的冰冷與閃電抗性")),
+            "1204210031" => Some(("不動如山", "每隔 10 秒，獲得等同於護甲值 1.5% 的抵禦，抵扣 100% 受到的非真實傷害，再次獲得時刷新抵禦值；最大生命固定為 100，閃避值和最大護盾恆定為 0")),
+            "1204210041" => Some(("所向披靡", "連攜技能的終結技處於連續攻擊狀態時，必定造成相當於最大連續攻擊計數的傷害")),
+            "1204210051" => Some(("動若脫兔", "離開靜止狀態時，獲得 1 層增益，持續 2 秒，上限 5 層；每層額外 +14% 對近處敵人造成的傷害，+8% 攻擊速度")),
+            "1204210061" => Some(("風捲殘雲", "核心遠距離直射投射物技能擊中時，100% 機率額外施放核心技能（環形發射，額外 -60% 傷害，間隔 0.03 秒；無法對哨衛、墜落和引導技能生效）")),
+            "1204210081" => Some(("神機妙算", "每裝備一個主動激發技能，額外 +13% 法術傷害（疊乘）；每裝備一個主動詛咒技能，+6% 元素和腐蝕抗性穿透、+6% 護甲減傷穿透；每裝備一個主動防護技能，額外 +13% 最大魔力（疊乘）；每裝備一個主動位移技能，額外 +13% 施法速度（疊乘）")),
+            "1204210091" => Some(("盛氣凌人", "附加主手武器傷害的 100% 至法術；附加主手武器暴擊值的 75% 至法術技能基礎暴擊值；額外 -99% 異常傷害")),
+            "1204210111" => Some(("推波助瀾", "核心法術技能擊中時，有 50% 機率生成一道脈衝，造成 150% 擊中傷害的真實傷害（間隔 0.03 秒）")),
+            "1204210121" => Some(("勢不可擋", "暴擊時，使敵人額外 -10% 護甲、-2% 元素抗性和腐蝕抗性，持續 8 秒，最多疊加 10 層")),
+            "1204210131" => Some(("剛柔並濟", "如果最近未被擊中，+40% 受傷緩衝（被擊中時繼續生效 4 秒）；如果最近被擊中，每 0.5 秒獲得 1 層偏斜")),
+            "1204210141" => Some(("萬夫之勇", "固定擁有 130 點戰意值")),
+            "1204210151" => Some(("自欺欺人", "敵人每擁有一種控制類狀態，額外 +12% 對其造成的腐蝕傷害；施加的控制類狀態反射自身")),
+            "1204210161" => Some(("變本加厲", "每點加劇值效果替換為：額外 0.1% - +3% 受到的持續傷害，每隔 1 秒刷新一次；受到傷害幸運加成對最大傷害加成與額外加成的 90% 同樣作用於持續傷害")),
+            "1204210181" => Some(("三軍奪帥", "額外 -100% 堅韌祝福、靈動祝福、聚能祝福效果；獲得任意祝福時，周圍 10 米內的召喚物也獲得對應祝福，且祝福上限等同於你的三倍")),
+            "1204210191" => Some(("生生不息", "每隔 1 秒，獲得等同於距離自身最近的魔靈 80% 的生長值；每擁有 10 點生長值，魔靈額外 +1% 傷害，自身額外 +0.1% 體型、+0.5% 技能範圍")),
+            "1204210201" => Some(("妙手回春", "施放靈藥技能時，觸發妙手偶得；靈藥技能每秒獲得 1 充能進度")),
+            "1204210211" => Some(("兵臨城下", "施放黑暗之門時向指定方向位移一段距離；黑暗之門 +3 充能點數上限、額外 +50% 冷卻恢復速度；若最近施放過黑暗之門，額外 +30% 召喚物傷害")),
+            "1204210231" => Some(("運籌帷幄", "+1000 最大能量值")),
+            "1204210241" => Some(("摧枯拉朽", "攻擊或法術擊敗敵人時 25% 機率爆炸，對半徑 6 米內敵人造成被擊敗敵人最大生命 250% 的真實傷害；額外 +30% 對勁敵造成的傷害")),
+            "1204210261" => Some(("叱咤風雲", "每施放一個不同的戰吼，額外 +35% 攻擊傷害，持續 8 秒；額外 -99% 激發技能與防護技能效果")),
+            "1204210271" => Some(("引火上身", "施加燒灼代替點燃；周圍 10 米內的敵人每有 1 層燒灼，-10% 火焰抗性")),
+            "1204210281" => Some(("異想天開", "每擁有 +1% 超過 100% 的點燃機率，額外 +3% 點燃傷害（最多 +150%）；每擁有 +1% 超過 100% 的凋零機率，額外 +3% 凋零傷害（最多 +150%）")),
+            _ => None,
         }
     }
 
@@ -346,11 +388,16 @@ impl TalentBoard {
                 .into_iter()
                 .collect();
             let (rare_target, rare_bonus) = parse_prism_bonus_affix(&cfg.rare_gauge_affix_id);
-            let (leg_extra_target, leg_extra_pts) = cfg
-                .legendary_gauge_affix_id
-                .as_deref()
-                .map(parse_prism_extra_points_affix)
-                .unwrap_or((None, 0));
+            let (leg_extra_target, leg_extra_pts) = if cfg.rarity == PrismRarity::Legendary
+                && cfg.keep_original_core_penalty.is_none()
+            {
+                cfg.legendary_gauge_affix_id
+                    .as_deref()
+                    .map(parse_prism_extra_points_affix)
+                    .unwrap_or((None, 0))
+            } else {
+                (None, 0)
+            };
             ((p.x, p.y), cells, rare_target, rare_bonus, leg_extra_target, leg_extra_pts)
         });
 
@@ -847,6 +894,18 @@ pub fn evaluate_talent_board(board: &TalentBoard) -> TalentBoardEval {
             }
         }
 
+        // 判斷此槽位安裝的異度稜鏡是否會替換核心天賦：
+        // 只有「詭幻」與「朦朧」不會替換核心天賦；其餘有替換功能的稜鏡若未於傳奇詞綴中選擇 [不替換]，則會覆蓋並替換該天賦板的核心天賦。
+        let prism_replaces_core = board
+            .placed_prism_in_slot(slot_idx)
+            .and_then(|(_, cfg)| {
+                let base = find_prism_base_affix(&cfg.base_affix_id)?;
+                let keeps_core = cfg.rarity == PrismRarity::Legendary
+                    && cfg.keep_original_core_penalty.is_some();
+                Some(base.kind == "replacement_core_talent" && !keeps_core)
+            })
+            .unwrap_or(false);
+
         // 2. 核心天賦（12 點 & 24 點）
         if let Some(ref c12) = slot.core_12_id {
             if let Some(core) = find_core_talent(c12) {
@@ -856,22 +915,57 @@ pub fn evaluate_talent_board(board: &TalentBoard) -> TalentBoardEval {
                 ));
             }
         }
-        if let Some(ref c24) = slot.core_24_id {
-            if let Some(core) = find_core_talent(c24) {
-                eval.entries.push((
-                    format!("核心天賦:{}", core.name),
-                    core.effect.to_string(),
-                ));
+        if !prism_replaces_core {
+            if let Some(ref c24) = slot.core_24_id {
+                if let Some(core) = find_core_talent(c24) {
+                    eval.entries.push((
+                        format!("核心天賦:{}", core.name),
+                        core.effect.to_string(),
+                    ));
+                }
             }
         }
 
         // 3. 已安裝於此槽位的異度稜鏡基礎詞條
         if let Some((_, prism_cfg)) = board.placed_prism_in_slot(slot_idx) {
             if let Some(base) = find_prism_base_affix(&prism_cfg.base_affix_id) {
-                eval.entries.push((
-                    format!("異度稜鏡:{}", prism_cfg.display_name()),
-                    base.text.to_string(),
-                ));
+                if base.kind == "replacement_core_talent" {
+                    let core_info = PrismConfig::replacement_core_info(&prism_cfg.base_affix_id);
+                    let active_keep_pen = if prism_cfg.rarity == PrismRarity::Legendary {
+                        prism_cfg.keep_original_core_penalty
+                    } else {
+                        None
+                    };
+                    if let Some(pen_idx) = active_keep_pen {
+                        let pen_txt = PrismConfig::keep_original_penalty_text(pen_idx);
+                        if let Some((cname, ceff)) = core_info {
+                            eval.entries.push((
+                                format!("異度稜鏡[不替換]:{}", cname),
+                                format!("{}\n{}", ceff, pen_txt),
+                            ));
+                        } else {
+                            eval.entries.push((
+                                format!("異度稜鏡[不替換]:{}", prism_cfg.display_name()),
+                                format!("{}\n{}", base.text, pen_txt),
+                            ));
+                        }
+                    } else if let Some((cname, ceff)) = core_info {
+                        eval.entries.push((
+                            format!("異度稜鏡[稜鏡覆蓋]:{}", cname),
+                            ceff.to_string(),
+                        ));
+                    } else {
+                        eval.entries.push((
+                            format!("異度稜鏡:{}", prism_cfg.display_name()),
+                            base.text.to_string(),
+                        ));
+                    }
+                } else {
+                    eval.entries.push((
+                        format!("異度稜鏡:{}", prism_cfg.display_name()),
+                        base.text.to_string(),
+                    ));
+                }
             }
         }
     }

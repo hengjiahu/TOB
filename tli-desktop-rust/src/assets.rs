@@ -48,22 +48,22 @@ pub fn unique_heroes() -> Vec<&'static HeroPreset> {
 }
 
 pub const PASSIVE_SKILL_PRESETS: &[PassiveSkillPreset] = &[
-    PassiveSkillPreset { name: "法術增幅", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_ElementalEnhance_Icon_128.webp", default_mod_text: "額外 +18% 法術傷害", description: "光環：大幅提升法術額外傷害" },
-    PassiveSkillPreset { name: "武器增幅", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_Weapon_Icon_128.webp", default_mod_text: "額外 +18% 攻擊傷害", description: "光環：大幅提升武器攻擊額外傷害" },
-    PassiveSkillPreset { name: "烈焰充能", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_FireAura_Icon_128.webp", default_mod_text: "額外 +16% 火焰傷害", description: "光環：強化火焰輸出與點燃" },
-    PassiveSkillPreset { name: "冰寒領域", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_IceAura_Icon_128.webp", default_mod_text: "額外 +16% 冰冷傷害", description: "光環：強化冰冷傷害與冰結" },
-    PassiveSkillPreset { name: "電能轉化", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_LightingAura_Icon_128.webp", default_mod_text: "額外 +16% 閃電傷害", description: "光環：強化閃電傷害與感電" },
-    PassiveSkillPreset { name: "腐蝕增幅", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_ChaosEnhance_Icon_128.webp", default_mod_text: "額外 +18% 腐蝕傷害", description: "光環：強化腐蝕與凋零輸出" },
-    PassiveSkillPreset { name: "精準投射", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_PreciseProjectile_Icon_128.webp", default_mod_text: "額外 +18% 傷害", description: "光環：強化投射物傷害與速度" },
-    PassiveSkillPreset { name: "疾速", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_Haste_Icon_128.webp", default_mod_text: "+20% 攻擊與施法速度", description: "光環：提升攻擊、施法與移動速度" },
-    PassiveSkillPreset { name: "狂猛", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_Rabid_Icon_128.webp", default_mod_text: "+18% 攻擊速度", description: "光環：提升攻速與近戰手感" },
-    PassiveSkillPreset { name: "暴虐", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_AttackEnhance_Icon_128.webp", default_mod_text: "額外 +16% 物理傷害", description: "光環：強化物理與攻擊輸出" },
-    PassiveSkillPreset { name: "深層苦痛", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_DeepPain_Icon_128.webp", default_mod_text: "敵人承受 +14% 傷害", description: "光環：放大異常狀態與持續傷害" },
+    PassiveSkillPreset { name: "法術增幅", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_ElementalEnhance_Icon_128.webp", default_mod_text: "額外 +35% 法術傷害", description: "光環：大幅提升法術額外傷害" },
+    PassiveSkillPreset { name: "武器增幅", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_Weapon_Icon_128.webp", default_mod_text: "額外 +35% 物理傷害", description: "光環：大幅提升物理額外傷害" },
+    PassiveSkillPreset { name: "烈焰充能", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_FireAura_Icon_128.webp", default_mod_text: "額外 +35% 火焰傷害", description: "光環：強化火焰輸出與點燃" },
+    PassiveSkillPreset { name: "冰寒領域", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_IceAura_Icon_128.webp", default_mod_text: "額外 +35% 冰冷傷害", description: "光環：強化冰冷傷害與冰結" },
+    PassiveSkillPreset { name: "電能轉化", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_LightingAura_Icon_128.webp", default_mod_text: "額外 +35% 閃電傷害", description: "光環：強化閃電傷害與感電" },
+    PassiveSkillPreset { name: "腐蝕增幅", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_ChaosEnhance_Icon_128.webp", default_mod_text: "額外 +35% 腐蝕傷害", description: "光環：強化腐蝕與凋零輸出" },
+    PassiveSkillPreset { name: "精準投射", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_PreciseProjectile_Icon_128.webp", default_mod_text: "額外 +35% 投射物傷害", description: "光環：強化投射物傷害與速度" },
+    PassiveSkillPreset { name: "疾速", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_Haste_Icon_128.webp", default_mod_text: "+15% 移動速度", description: "光環：提升移動速度（基礎魔力封印 10%）" },
+    PassiveSkillPreset { name: "狂猛", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_Rabid_Icon_128.webp", default_mod_text: "+20% 攻擊與施法速度", description: "光環：提升攻速與近戰手感" },
+    PassiveSkillPreset { name: "暴虐", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_AttackEnhance_Icon_128.webp", default_mod_text: "額外 +35% 攻擊傷害", description: "光環：強化物理與攻擊輸出" },
+    PassiveSkillPreset { name: "深層苦痛", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_DeepPain_Icon_128.webp", default_mod_text: "額外 +35% 持續傷害", description: "光環：放大異常狀態與持續傷害" },
     PassiveSkillPreset { name: "銳利貫注", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/Icon_Skill_PhysicalBless_128.webp", default_mod_text: "附加 30 - 60 點物理傷害", description: "貫注：附加物理點傷與破甲" },
     PassiveSkillPreset { name: "寒冰貫注", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/Icon_Skill_IceBless_128.webp", default_mod_text: "附加 30 - 60 點冰冷傷害", description: "貫注：附加冰冷點傷" },
-    PassiveSkillPreset { name: "雷霆貫注", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/Icon_Skill_ThunderBless_128.webp", default_mod_text: "附加 20 - 80 點閃電傷害", description: "貫注：附加閃電點傷" },
+    PassiveSkillPreset { name: "雷霆貫注", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/Icon_Skill_ThunderBless_128.webp", default_mod_text: "附加 12 - 85 點閃電傷害", description: "貫注：附加閃電點傷" },
     PassiveSkillPreset { name: "靈敏", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_Agility_Icon_128.webp", default_mod_text: "+50% 暴擊值", description: "光環：提升閃避與暴擊穩定度" },
-    PassiveSkillPreset { name: "激進號令", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_MinionEnhance_Icon_128.webp", default_mod_text: "額外 +15% 傷害", description: "光環：強化召喚物與友軍輸出" },
+    PassiveSkillPreset { name: "激進號令", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_MinionEnhance_Icon_128.webp", default_mod_text: "額外 +35% 召喚物傷害", description: "光環：強化召喚物與友軍輸出" },
     PassiveSkillPreset { name: "元素抵抗", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_ElementalResistance_Icon_128.webp", default_mod_text: "", description: "防禦光環：大幅提升元素抗性與抗性上限" },
     PassiveSkillPreset { name: "能量壁壘", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_EnergyFort_Icon_128.webp", default_mod_text: "", description: "防禦光環：提升最大護盾與充能" },
     PassiveSkillPreset { name: "魔源", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_SourceOfMana_Icon_128.webp", default_mod_text: "", description: "輔助光環：提供魔力回復與封印補償" },
@@ -400,7 +400,7 @@ pub struct MemoryBaseOption {
 }
 
 pub use crate::tlidb_memory_affixes::{
-    MemoryAffixOption, MEMORY_FIXED_AFFIXES, MEMORY_RANDOM_AFFIXES,
+    MEMORY_FIXED_AFFIXES, MEMORY_RANDOM_AFFIXES,
 };
 
 pub fn memory_base_options(level: u32) -> &'static [MemoryBaseOption] {
@@ -432,10 +432,12 @@ pub fn memory_base_options(level: u32) -> &'static [MemoryBaseOption] {
 pub const MEMORY_ICON_ORIGIN: &str = "embedded://memory/origin";
 pub const MEMORY_ICON_DISCIPLINE: &str = "embedded://memory/discipline";
 pub const MEMORY_ICON_PROGRESS: &str = "embedded://memory/progress";
+pub const DUMMY_SPRITE_ICON: &str = "embedded://dummy_invincible2";
 
 const MEMORY_ORIGIN_BYTES: &[u8] = include_bytes!("../assets/memories/memory-of-origin.webp");
 const MEMORY_DISCIPLINE_BYTES: &[u8] = include_bytes!("../assets/memories/memory-of-discipline.webp");
 const MEMORY_PROGRESS_BYTES: &[u8] = include_bytes!("../assets/memories/memory-of-progress.webp");
+const DUMMY_SPRITE_BYTES: &[u8] = include_bytes!("../assets/dummy_invincible2.png");
 
 pub fn memory_icon_for_level(level: u32) -> &'static str {
     match level {
@@ -447,7 +449,8 @@ pub fn memory_icon_for_level(level: u32) -> &'static str {
 
 pub fn memory_enhance_meta(enhance_level: u32) -> (&'static str, u32, f64) {
     match enhance_level {
-        0..=19 => ("普通", 0, 0.2727),
+        0 => ("普通", 0, 0.0),
+        1..=19 => ("普通", 1, 0.2727),
         20..=29 => ("魔法", 1, 0.4545),
         30..=39 => ("稀有", 2, 0.6364),
         40..=49 => ("卓越", 2, 0.8182),
@@ -814,6 +817,7 @@ impl IconCache {
             MEMORY_ICON_ORIGIN => Some(MEMORY_ORIGIN_BYTES),
             MEMORY_ICON_DISCIPLINE => Some(MEMORY_DISCIPLINE_BYTES),
             MEMORY_ICON_PROGRESS => Some(MEMORY_PROGRESS_BYTES),
+            DUMMY_SPRITE_ICON => Some(DUMMY_SPRITE_BYTES),
             _ => None,
         } {
             if let Ok(dyn_img) = image::load_from_memory(embedded_bytes) {

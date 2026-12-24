@@ -248,42 +248,132 @@ pub const TLIDB_LEGENDARY_RANDOM_POOLS: &[LegendaryRandomPool] = &[
         item_name: "悼神",
         placeholder: "<隨機六神的悼言>",
         options: &[
-            LegendaryRandomOption { normal: "巨力之神的悼言", corroded: "巨力之神的悼言 額外 +(15–20)% 技能範圍" },
-            LegendaryRandomOption { normal: "狩獵之神的悼言", corroded: "狩獵之神的悼言 +(100–200)% 迅捷效果" },
-            LegendaryRandomOption { normal: "知識之神的悼言", corroded: "知識之神的悼言 +(50–100) 全屬性" },
-            LegendaryRandomOption { normal: "征戰之神的悼言", corroded: "征戰之神的悼言 爆擊時，額外 +(15–20)% 傷害" },
-            LegendaryRandomOption { normal: "欺詐之神的悼言", corroded: "欺詐之神的悼言 擊敗時，恢復 2% 最大生命和護盾" },
-            LegendaryRandomOption { normal: "機械之神的悼言", corroded: "機械之神的悼言 +(2–4) 核心技能等級" },
+            LegendaryRandomOption {
+                normal: "巨力之神的悼言：額外 +60% 最大生命和防禦值，+40% 體型",
+                corroded: "巨力之神的悼言：額外 +60% 最大生命和防禦值，+40% 體型\n額外 +(15–20)% 技能範圍",
+            },
+            LegendaryRandomOption {
+                normal: "狩獵之神的悼言：精密疾速獲得額外效果：+120% 攻擊和施法速度",
+                corroded: "狩獵之神的悼言：精密疾速獲得額外效果：+120% 攻擊和施法速度\n+(100–200)% 迅捷效果",
+            },
+            LegendaryRandomOption {
+                normal: "知識之神的悼言：主屬性基礎不再額外增加傷害；每 3 點力量、敏捷和智慧中最低的屬性，額外 +2% 傷害（上限 80%，若最低屬性相等則疊乘計算）",
+                corroded: "知識之神的悼言：主屬性基礎不再額外增加傷害；每 3 點力量、敏捷和智慧中最低的屬性，額外 +2% 傷害（上限 80%，若最低屬性相等則疊乘計算）\n+(50–100) 全屬性",
+            },
+            LegendaryRandomOption {
+                normal: "征戰之神的悼言：必定爆擊",
+                corroded: "征戰之神的悼言：必定爆擊\n爆擊時，額外 +(15–20)% 傷害",
+            },
+            LegendaryRandomOption {
+                normal: "欺詐之神的悼言：攻擊或法術擊敗敵人時 50% 機率爆炸，造成被擊敗敵人最大生命 200% 真實傷害；固定擁有 120 點迷蹤值",
+                corroded: "欺詐之神的悼言：攻擊或法術擊敗敵人時 50% 機率爆炸，造成被擊敗敵人最大生命 200% 真實傷害；固定擁有 120 點迷蹤值\n擊敗時，恢復 2% 最大生命和護盾",
+            },
+            LegendaryRandomOption {
+                normal: "機械之神的悼言：持續觸發核心主動技能，間隔 0.2 秒",
+                corroded: "機械之神的悼言：持續觸發核心主動技能，間隔 0.2 秒\n+(2–4) 核心技能等級",
+            },
         ],
     },
     LegendaryRandomPool {
         item_name: "悼神",
         placeholder: "<隨機六神及次級神明的悼言>",
         options: &[
-            LegendaryRandomOption { normal: "巨力之神的悼言", corroded: "巨力之神的悼言 額外 +(15–20)% 技能範圍" },
-            LegendaryRandomOption { normal: "狩獵之神的悼言", corroded: "狩獵之神的悼言 +(100–200)% 迅捷效果" },
-            LegendaryRandomOption { normal: "知識之神的悼言", corroded: "知識之神的悼言 +(50–100) 全屬性" },
-            LegendaryRandomOption { normal: "征戰之神的悼言", corroded: "征戰之神的悼言 爆擊時，額外 +(15–20)% 傷害" },
-            LegendaryRandomOption { normal: "欺詐之神的悼言", corroded: "欺詐之神的悼言 擊敗時，恢復 2% 最大生命和護盾" },
-            LegendaryRandomOption { normal: "機械之神的悼言", corroded: "機械之神的悼言 +(2–4) 核心技能等級" },
-            LegendaryRandomOption { normal: "勇者的悼言", corroded: "勇者的悼言 +6 戰吼至少影響的敵人數量" },
-            LegendaryRandomOption { normal: "猛襲者的悼言", corroded: "猛襲者的悼言 +15% 主手武器攻擊速度" },
-            LegendaryRandomOption { normal: "督軍的悼言", corroded: "督軍的悼言 +6% 火焰抗性上限" },
-            LegendaryRandomOption { normal: "刀鋒行者的悼言", corroded: "刀鋒行者的悼言 雙持時，每裝備一把不同類型的武器，額外 +8% 攻擊傷害" },
-            LegendaryRandomOption { normal: "德魯伊的悼言", corroded: "德魯伊的悼言 額外 -25% 返還間隔" },
-            LegendaryRandomOption { normal: "刺客的悼言", corroded: "刺客的悼言 額外施加 3 層麻痺" },
-            LegendaryRandomOption { normal: "魔導師的悼言", corroded: "魔導師的悼言 擁有護盾時，免疫冰封" },
-            LegendaryRandomOption { normal: "元素師的悼言", corroded: "元素師的悼言 +35% 機率避免元素異常狀態" },
-            LegendaryRandomOption { normal: "先知的悼言", corroded: "先知的悼言 +40% 冰結效果" },
-            LegendaryRandomOption { normal: "遊俠的悼言", corroded: "遊俠的悼言 額外 +30% 近處敵人受到的傷害" },
-            LegendaryRandomOption { normal: "影舞者的悼言", corroded: "影舞者的悼言 額外 -25% 受到的物理傷害" },
-            LegendaryRandomOption { normal: "鐵衛的悼言", corroded: "鐵衛的悼言 +20% 防護技能效果" },
-            LegendaryRandomOption { normal: "異能者的悼言", corroded: "異能者的悼言 +100 每秒施加加劇值" },
-            LegendaryRandomOption { normal: "暗影術士的悼言", corroded: "暗影術士的悼言 +40% 控制類狀態效果" },
-            LegendaryRandomOption { normal: "巫妖的悼言", corroded: "巫妖的悼言 +1 全部技能等級" },
-            LegendaryRandomOption { normal: "機械師的悼言", corroded: "機械師的悼言 智械召喚物 +18% 機率造成雙倍傷害" },
-            LegendaryRandomOption { normal: "鋼鐵先鋒的悼言", corroded: "鋼鐵先鋒的悼言 額外 +20% 靈藥技能效果持續時間" },
-            LegendaryRandomOption { normal: "煉金術士的悼言", corroded: "煉金術士的悼言 15% 受到的傷害轉移至隨機召喚物" },
+            LegendaryRandomOption {
+                normal: "巨力之神的悼言：額外 +60% 最大生命和防禦值，+40% 體型",
+                corroded: "巨力之神的悼言：額外 +60% 最大生命和防禦值，+40% 體型\n額外 +(15–20)% 技能範圍",
+            },
+            LegendaryRandomOption {
+                normal: "狩獵之神的悼言：精密疾速獲得額外效果：+120% 攻擊和施法速度",
+                corroded: "狩獵之神的悼言：精密疾速獲得額外效果：+120% 攻擊和施法速度\n+(100–200)% 迅捷效果",
+            },
+            LegendaryRandomOption {
+                normal: "知識之神的悼言：主屬性基礎不再額外增加傷害；每 3 點力量、敏捷和智慧中最低的屬性，額外 +2% 傷害（上限 80%，若最低屬性相等則疊乘計算）",
+                corroded: "知識之神的悼言：主屬性基礎不再額外增加傷害；每 3 點力量、敏捷和智慧中最低的屬性，額外 +2% 傷害（上限 80%，若最低屬性相等則疊乘計算）\n+(50–100) 全屬性",
+            },
+            LegendaryRandomOption {
+                normal: "征戰之神的悼言：必定爆擊",
+                corroded: "征戰之神的悼言：必定爆擊\n爆擊時，額外 +(15–20)% 傷害",
+            },
+            LegendaryRandomOption {
+                normal: "欺詐之神的悼言：攻擊或法術擊敗敵人時 50% 機率爆炸，造成被擊敗敵人最大生命 200% 真實傷害；固定擁有 120 點迷蹤值",
+                corroded: "欺詐之神的悼言：攻擊或法術擊敗敵人時 50% 機率爆炸，造成被擊敗敵人最大生命 200% 真實傷害；固定擁有 120 點迷蹤值\n擊敗時，恢復 2% 最大生命和護盾",
+            },
+            LegendaryRandomOption {
+                normal: "機械之神的悼言：持續觸發核心主動技能，間隔 0.2 秒",
+                corroded: "機械之神的悼言：持續觸發核心主動技能，間隔 0.2 秒\n+(2–4) 核心技能等級",
+            },
+            LegendaryRandomOption {
+                normal: "勇者的悼言：進入低血狀態時，額外 +30% 傷害，持續 2 秒；失去低血狀態時，額外 -20% 受到的傷害，持續 2 秒",
+                corroded: "勇者的悼言：進入低血狀態時，額外 +30% 傷害，持續 2 秒；失去低血狀態時，額外 -20% 受到的傷害，持續 2 秒\n+6 戰吼至少影響的敵人數量",
+            },
+            LegendaryRandomOption {
+                normal: "猛襲者的悼言：持雙手武器時，周圍 15 公尺內敵人受到 25 級膽怯詛咒，且免疫詛咒",
+                corroded: "猛襲者的悼言：持雙手武器時，周圍 15 公尺內敵人受到 25 級膽怯詛咒，且免疫詛咒\n+15% 主手武器攻擊速度",
+            },
+            LegendaryRandomOption {
+                normal: "督軍的悼言：對火焰抗性上限增加或減少的 100% 同樣作用於冰冷和閃電抗性上限",
+                corroded: "督軍的悼言：對火焰抗性上限增加或減少的 100% 同樣作用於冰冷和閃電抗性上限\n+6% 火焰抗性上限",
+            },
+            LegendaryRandomOption {
+                normal: "刀鋒行者的悼言：持爪時額外 +10% 攻速；持劍時連續攻擊傷害遞增 40%；持斧時 +100% 技能範圍；持錘時額外 +15% 爆擊值；持匕首時 +100% 爆擊傷害",
+                corroded: "刀鋒行者的悼言：持爪時額外 +10% 攻速；持劍時連續攻擊傷害遞增 40%；持斧時 +100% 技能範圍；持錘時額外 +15% 爆擊值；持匕首時 +100% 爆擊傷害\n雙持時，每裝備一把不同類型的武器，額外 +8% 攻擊傷害",
+            },
+            LegendaryRandomOption {
+                normal: "德魯伊的悼言：額外 -25% 受到的傷害；每秒失去 15% 當前生命與護盾",
+                corroded: "德魯伊的悼言：額外 -25% 受到的傷害；每秒失去 15% 當前生命與護盾\n額外 -25% 返還間隔",
+            },
+            LegendaryRandomOption {
+                normal: "刺客的悼言：麻痺基礎效果轉換為：額外 +8% 受到的傷害",
+                corroded: "刺客的悼言：麻痺基礎效果轉換為：額外 +8% 受到的傷害\n額外施加 3 層麻痺",
+            },
+            LegendaryRandomOption {
+                normal: "魔導師的悼言：造成傷害時護盾立即充能（間隔 0.2 秒）；滿護盾時失去 40% 最大護盾；最近失去滿護盾狀態時，額外 +6% 最大護盾（上限 4 層疊乘）",
+                corroded: "魔導師的悼言：造成傷害時護盾立即充能（間隔 0.2 秒）；滿護盾時失去 40% 最大護盾；最近失去滿護盾狀態時，額外 +6% 最大護盾（上限 4 層疊乘）\n擁有護盾時，免疫冰封",
+            },
+            LegendaryRandomOption {
+                normal: "元素師的悼言：周圍 20 公尺內的敵人 -35% 元素抗性",
+                corroded: "元素師的悼言：周圍 20 公尺內的敵人 -35% 元素抗性\n+35% 機率避免元素異常狀態",
+            },
+            LegendaryRandomOption {
+                normal: "先知的悼言：造成傷害時造成冰結；近期每造成一種物理/元素/腐蝕傷害類型，+20 冰結值上限",
+                corroded: "先知的悼言：造成傷害時造成冰結；近期每造成一種物理/元素/腐蝕傷害類型，+20 冰結值上限\n+40% 冰結效果",
+            },
+            LegendaryRandomOption {
+                normal: "遊俠的悼言：近處沒有敵人時失去戰意；擁有戰意時獲得攻擊激進和法術激進，+200% 攻擊激進和法術激進效果",
+                corroded: "遊俠的悼言：近處沒有敵人時失去戰意；擁有戰意時獲得攻擊激進和法術激進，+200% 攻擊激進和法術激進效果\n額外 +30% 近處敵人受到的傷害",
+            },
+            LegendaryRandomOption {
+                normal: "影舞者的悼言：額外 +20% 物理傷害；周圍 10 米內的敵人受到的物理傷害轉化為閃電傷害",
+                corroded: "影舞者的悼言：額外 +20% 物理傷害；周圍 10 米內的敵人受到的物理傷害轉化為閃電傷害\n額外 -25% 受到的物理傷害",
+            },
+            LegendaryRandomOption {
+                normal: "鐵衛的悼言：烈火神盾持續期間 +20% 格擋比例，20% 受到的物理傷害轉化為火焰傷害",
+                corroded: "鐵衛的悼言：烈火神盾持續期間 +20% 格擋比例，20% 受到的物理傷害轉化為火焰傷害\n+20% 防護技能效果",
+            },
+            LegendaryRandomOption {
+                normal: "異能者的悼言：每 +1% 加劇效果，+1% 收割時間（上限 300%）；額外 -10% 收割恢復速度",
+                corroded: "異能者的悼言：每 +1% 加劇效果，+1% 收割時間（上限 300%）；額外 -10% 收割恢復速度\n+100 每秒施加加劇值",
+            },
+            LegendaryRandomOption {
+                normal: "暗影術士的悼言：+100% 機率造成傷害型異常狀態；附加 1 - 1 異常基礎傷害",
+                corroded: "暗影術士的悼言：+100% 機率造成傷害型異常狀態；附加 1 - 1 異常基礎傷害\n+40% 控制類狀態效果",
+            },
+            LegendaryRandomOption {
+                normal: "巫妖的悼言：每剩餘 1 點能量值額外 -2% 傷害（最多 -50%）；每裝備 1 個非專屬輔助技能 +2% 光環效果（上限 50%）；輔助技能魔力倍率固定為 88%",
+                corroded: "巫妖的悼言：每剩餘 1 點能量值額外 -2% 傷害（最多 -50%）；每裝備 1 個非專屬輔助技能 +2% 光環效果（上限 50%）；輔助技能魔力倍率固定為 88%\n+1 全部技能等級",
+            },
+            LegendaryRandomOption {
+                normal: "機械師的悼言：智械召喚物造成雙倍傷害時，轉而造成三倍傷害",
+                corroded: "機械師的悼言：智械召喚物造成雙倍傷害時，轉而造成三倍傷害\n智械召喚物 +18% 機率造成雙倍傷害",
+            },
+            LegendaryRandomOption {
+                normal: "鋼鐵先鋒的悼言：你擁有 20 級疾速滴露和抵抗滴露",
+                corroded: "鋼鐵先鋒的悼言：你擁有 20 級疾速滴露和抵抗滴露\n額外 +20% 靈藥技能效果持續時間",
+            },
+            LegendaryRandomOption {
+                normal: "煉金術士的悼言：魔靈擊敗的敵人有 20% 機率爆炸，造成被擊敗敵人最大生命 300% 真實傷害；每 5 等級 +8% 魔靈技能範圍",
+                corroded: "煉金術士的悼言：魔靈擊敗的敵人有 20% 機率爆炸，造成被擊敗敵人最大生命 300% 真實傷害；每 5 等級 +8% 魔靈技能範圍\n15% 受到的傷害轉移至隨機召喚物",
+            },
         ],
     },
     LegendaryRandomPool {
@@ -443,6 +533,24 @@ pub const TLIDB_LEGENDARY_RANDOM_POOLS: &[LegendaryRandomPool] = &[
             LegendaryRandomOption { normal: "非暴擊時，獲得 3 點戰意值", corroded: "暴擊時，獲得 3 點戰意值" },
             LegendaryRandomOption { normal: "每 (9–10) 點戰意值， +7% 傷害", corroded: "每 (9–10) 點戰意值， +(9–10)% 傷害" },
             LegendaryRandomOption { normal: "擁有戰意時，免疫創傷", corroded: "擁有戰意時， +20% 體型" },
+        ],
+    },
+    LegendaryRandomPool {
+        item_name: "不軌律",
+        placeholder: "<隨機一條法術迸發上限詞綴>",
+        options: &[
+            LegendaryRandomOption {
+                normal: "每有 1 層法術迸發上限， +(60–80)% 傷害，最多 +320%",
+                corroded: "每有 1 層法術迸發上限， +(90–100)% 傷害，最多 +400%",
+            },
+            LegendaryRandomOption {
+                normal: "每有 1 層法術迸發上限， +(40–60)% 技能範圍，最多 +240%",
+                corroded: "每有 1 層法術迸發上限， +(70–100)% 技能範圍，最多 +320%",
+            },
+            LegendaryRandomOption {
+                normal: "每有 1 層法術迸發上限， +(40–50)% 投射物速度，最多 +200%",
+                corroded: "每有 1 層法術迸發上限， +(55–60)% 投射物速度，最多 +240%",
+            },
         ],
     },
 ];

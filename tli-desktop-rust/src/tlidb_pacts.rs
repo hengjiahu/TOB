@@ -82,7 +82,7 @@ pub const RING_NODE_DEFS: &[RingNodeDef] = &[
     RingNodeDef { id: "r15", is_medium: false, name: "傷害加劇Ⅰ", affix_text: "+10% 加劇 效果", icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Small22_Icon_64.webp" },
     RingNodeDef { id: "r16", is_medium: false, name: "傷害Ⅰ", affix_text: "+12% 傷害 +12% 召喚物傷害", icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Small1_Icon_64.webp" },
     RingNodeDef { id: "r17", is_medium: false, name: "腐蝕抗性Ⅰ", affix_text: "+6% 腐蝕抗性", icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Small55_Icon_64.webp" },
-    RingNodeDef { id: "r18", is_medium: true, name: "控製类狀態Ⅱ", affix_text: "+5% 控製类狀態 效果", icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Middle56_Icon_64.webp" },
+    RingNodeDef { id: "r18", is_medium: true, name: "控制類狀態Ⅱ", affix_text: "+5% 控制類狀態 效果", icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Middle56_Icon_64.webp" },
     RingNodeDef { id: "r19", is_medium: false, name: "投射物傷害Ⅰ", affix_text: "+14% 投射物傷害", icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Small11_Icon_64.webp" },
     RingNodeDef { id: "r20", is_medium: false, name: "投射物速度Ⅰ", affix_text: "+6% 投射物速度", icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Small12_Icon_64.webp" },
     RingNodeDef { id: "r21", is_medium: false, name: "連續攻擊Ⅰ", affix_text: "+22% 攻擊暴擊值", icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Small10_Icon_64.webp" },
@@ -187,7 +187,7 @@ pub const RING_NODE_DEFS: &[RingNodeDef] = &[
     RingNodeDef { id: "r120", is_medium: false, name: "暴擊傷害Ⅰ", affix_text: "+10% 暴擊傷害", icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Small15_Icon_64.webp" },
     RingNodeDef { id: "r121", is_medium: true, name: "暴擊傷害Ⅱ", affix_text: "+20% 暴擊傷害", icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Middle15_Icon_64.webp" },
     RingNodeDef { id: "r122", is_medium: true, name: "腐蝕抗性Ⅱ", affix_text: "+12% 腐蝕抗性", icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Middle55_Icon_64.webp" },
-    RingNodeDef { id: "r123", is_medium: true, name: "控製类狀態Ⅱ", affix_text: "+10% 控製类狀態 效果", icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Middle56_Icon_64.webp" },
+    RingNodeDef { id: "r123", is_medium: true, name: "控制類狀態Ⅱ", affix_text: "+10% 控制類狀態 效果", icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Middle56_Icon_64.webp" },
     RingNodeDef { id: "r124", is_medium: false, name: "魔靈封印解除Ⅰ", affix_text: "魔靈技能 +10% 魔力封印 補償", icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Small52_Icon_64.webp" },
     RingNodeDef { id: "r125", is_medium: true, name: "魔靈封印解除Ⅱ", affix_text: "魔靈技能 +20% 魔力封印 補償", icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Middle52_Icon_64.webp" },
     RingNodeDef { id: "r126", is_medium: false, name: "傷害Ⅰ", affix_text: "+10% 傷害 +10% 召喚物傷害", icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Small1_Icon_64.webp" },
@@ -238,7 +238,7 @@ pub const PACTSPIRIT_DEFS: &[PactspiritDef] = &[
     },
     PactspiritDef {
         slug: "Azure_Gunslinger", name: "蘭心火銃", rarity: "傳奇", category: "攻擊",
-        overview: "攻擊傷害，攻擊爆擊，攻擊速度", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_SSR_LanXinHuoChong_01_116.webp",
+        overview: "攻擊傷害，攻擊暴擊，攻擊速度", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_SSR_LanXinHuoChong_01_116.webp",
         core_name: "七步之內", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large45_Icon_64.webp",
         core_levels: ["使用攻擊位移技能時，獲得一層 蘭心", "使用攻擊位移技能時，獲得一層 蘭心\n獲得 蘭心 時，有 50% 機率額外獲得 1 層 蘭心", "使用攻擊位移技能時，獲得一層 蘭心\n獲得 蘭心 時，有 50% 機率額外獲得 1 層 蘭心\n擁有 蘭心 時，額外 -4% 受到的傷害", "使用攻擊位移技能時，獲得一層 蘭心\n獲得 蘭心 時，有 100% 機率額外獲得 1 層 蘭心\n擁有 蘭心 時，額外 -4% 受到的傷害", "使用攻擊位移技能時，獲得一層 蘭心\n獲得 蘭心 時，有 100% 機率額外獲得 1 層 蘭心\n擁有 蘭心 時，額外 -8% 受到的傷害", "使用攻擊位移技能時，獲得一層 蘭心\n獲得 蘭心 時，有 100% 機率額外獲得 1 層 蘭心\n擁有 蘭心 時，額外 -8% 受到的傷害\n+1 蘭心 層數上限\n+100% 蘭心 持續時間"],
         ring_indices: [21, 21, 27, 22, 22, 28, 23, 23, 29],
@@ -336,9 +336,9 @@ pub const PACTSPIRIT_DEFS: &[PactspiritDef] = &[
     },
     PactspiritDef {
         slug: "Kitty_Express", name: "酷貓宅急便", rarity: "傳奇", category: "攻擊",
-        overview: "攻擊傷害，攻擊爆擊，攻擊速度", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_SSR_KuMaoZhaiJiSong_01_116.webp",
+        overview: "攻擊傷害，攻擊暴擊，攻擊速度", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_SSR_KuMaoZhaiJiSong_01_116.webp",
         core_name: "刺客貓條", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large49_Icon_64.webp",
-        core_levels: ["觸發核心技能時，獲得 1 層 貓用興奋剂", "觸發核心技能時，獲得 1 層 貓用興奋剂\n+1 貓用興奋剂 層數上限", "觸發核心技能時，獲得 1 層 貓用興奋剂\n+1 貓用興奋剂 層數上限\n擁有 貓用興奋剂 時，額外 +4% 攻擊傷害", "觸發核心技能時，獲得 1 層 貓用興奋剂\n+2 貓用興奋剂 層數上限\n擁有 貓用興奋剂 時，額外 +4% 攻擊傷害", "觸發核心技能時，獲得 1 層 貓用興奋剂\n+2 貓用興奋剂 層數上限\n擁有 貓用興奋剂 時，額外 +8% 攻擊傷害", "觸發核心技能時，獲得 1 層 貓用興奋剂\n+2 貓用興奋剂 層數上限\n擁有 貓用興奋剂 時，額外 +8% 攻擊傷害\n貓用興奋剂 層數達到上限時，擁有 攻擊激進"],
+        core_levels: ["觸發核心技能時，獲得 1 層 貓用興奮劑", "觸發核心技能時，獲得 1 層 貓用興奮劑\n+1 貓用興奮劑 層數上限", "觸發核心技能時，獲得 1 層 貓用興奮劑\n+1 貓用興奮劑 層數上限\n擁有 貓用興奮劑 時，額外 +4% 攻擊傷害", "觸發核心技能時，獲得 1 層 貓用興奮劑\n+2 貓用興奮劑 層數上限\n擁有 貓用興奮劑 時，額外 +4% 攻擊傷害", "觸發核心技能時，獲得 1 層 貓用興奮劑\n+2 貓用興奮劑 層數上限\n擁有 貓用興奮劑 時，額外 +8% 攻擊傷害", "觸發核心技能時，獲得 1 層 貓用興奮劑\n+2 貓用興奮劑 層數上限\n擁有 貓用興奮劑 時，額外 +8% 攻擊傷害\n貓用興奮劑 層數達到上限時，擁有 攻擊激進"],
         ring_indices: [21, 21, 27, 22, 22, 28, 23, 23, 29],
     },
     PactspiritDef {
@@ -427,15 +427,15 @@ pub const PACTSPIRIT_DEFS: &[PactspiritDef] = &[
     },
     PactspiritDef {
         slug: "Squiddle", name: "彩墨朵朵", rarity: "傳奇", category: "法術",
-        overview: "法術傷害，法術爆擊，施法速度", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_SSR_CaiMoDuoDuo_01_116.webp",
+        overview: "法術傷害，法術暴擊，施法速度", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_SSR_CaiMoDuoDuo_01_116.webp",
         core_name: "彩墨朵朵", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large47_Icon_64.webp",
-        core_levels: ["消耗 法術迸發 時，如果至少有 4 層 法術迸發 上限，獲得 1 層 鱿型大爆發", "消耗 法術迸發 時，如果至少有 4 層 法術迸發 上限，獲得 1 層 鱿型大爆發\n+25% 鱿型大爆發 效果", "消耗 法術迸發 時，如果至少有 4 層 法術迸發 上限，獲得 1 層 鱿型大爆發\n+25% 鱿型大爆發 效果\n擁有 鱿型大爆發 時，額外 +4% 法術傷害", "消耗 法術迸發 時，如果至少有 4 層 法術迸發 上限，獲得 1 層 鱿型大爆發\n+50% 鱿型大爆發 效果\n擁有 鱿型大爆發 時，額外 +4% 法術傷害", "消耗 法術迸發 時，如果至少有 4 層 法術迸發 上限，獲得 1 層 鱿型大爆發\n+50% 鱿型大爆發 效果\n擁有 鱿型大爆發 時，額外 +8% 法術傷害", "消耗 法術迸發 時，如果至少有 4 層 法術迸發 上限，獲得 1 層 鱿型大爆發\n+50% 鱿型大爆發 效果\n擁有 鱿型大爆發 時，額外 +8% 法術傷害\n擁有 鱿型大爆發 時， 法術迸發 上限 +1"],
+        core_levels: ["消耗法術迸發時，如果至少擁有 4 層法術迸發上限，獲得 1 層魷型大爆發", "消耗法術迸發時，如果至少擁有 4 層法術迸發上限，獲得 1 層魷型大爆發\n+25% 魷型大爆發效果", "消耗法術迸發時，如果至少擁有 4 層法術迸發上限，獲得 1 層魷型大爆發\n+25% 魷型大爆發效果\n擁有魷型大爆發時，額外 +4% 法術傷害", "消耗法術迸發時，如果至少擁有 4 層法術迸發上限，獲得 1 層魷型大爆發\n+50% 魷型大爆發效果\n擁有魷型大爆發時，額外 +4% 法術傷害", "消耗法術迸發時，如果至少擁有 4 層法術迸發上限，獲得 1 層魷型大爆發\n+50% 魷型大爆發效果\n擁有魷型大爆發時，額外 +8% 法術傷害", "消耗法術迸發時，如果至少擁有 4 層法術迸發上限，獲得 1 層魷型大爆發\n+50% 魷型大爆發效果\n擁有魷型大爆發時，額外 +8% 法術傷害\n擁有魷型大爆發時，法術迸發上限 +1"],
         ring_indices: [117, 117, 118, 134, 134, 145, 62, 62, 63],
     },
     PactspiritDef {
         slug: "Starcatcher", name: "捕星者", rarity: "傳奇", category: "法術",
         overview: "增加雙倍法術，法術傷害，施法速度", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_SSR_BuXingZhe2_01_116.webp",
-        core_name: "遇強则強", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large8_Icon_64.webp",
+        core_name: "遇強則強", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large8_Icon_64.webp",
         core_levels: ["周圍 有 勁敵 時，每秒 +6% 額外施法速度，最多 +18% 周圍 有 勁敵 時，每秒 +3% 移動速度，最多 +9%", "周圍 有 勁敵 時，每秒 +6% 額外施法速度，最多 +18% 周圍 有 勁敵 時，每秒 +3% 移動速度，最多 +9%\n額外 +2% 傷害", "周圍 有 勁敵 時，每秒 +6% 額外施法速度，最多 +18% 周圍 有 勁敵 時，每秒 +3% 移動速度，最多 +9%\n周圍 有 勁敵 時，每秒 +5% 移動速度，最多疊加 +3 層\n額外 +2% 傷害", "周圍 有 勁敵 時，每秒 +6% 額外施法速度，最多 +18% 周圍 有 勁敵 時，每秒 +3% 移動速度，最多 +9%\n周圍 有 勁敵 時，每秒 +5% 移動速度，最多疊加 +3 層\n額外 +4% 傷害", "周圍 有 勁敵 時，每秒 +6% 額外施法速度，最多 +18% 周圍 有 勁敵 時，每秒 +3% 移動速度，最多 +9%\n周圍 有 勁敵 時，每秒 +10% 移動速度，最多疊加 +3 層\n額外 +4% 傷害", "周圍 有 勁敵 時，每秒 +8% 額外施法速度，最多 +24% 周圍 有 勁敵 時，每秒 +4% 移動速度，最多 +12%\n周圍 有 勁敵 時，每秒 +10% 移動速度，最多疊加 +3 層\n額外 +4% 傷害"],
         ring_indices: [133, 133, 153, 117, 117, 118, 62, 62, 63],
     },
@@ -456,7 +456,7 @@ pub const PACTSPIRIT_DEFS: &[PactspiritDef] = &[
     PactspiritDef {
         slug: "Valkyrie%27s_Night_Patrol", name: "女武神的夜巡", rarity: "傳奇", category: "攻擊",
         overview: "攻擊傷害，攻擊暴擊，攻擊速度", portrait_url: "https://www.91tob.com/pactspirit-icons/portraits/Valkyrie_27s_Night_Patrol.webp",
-        core_name: "戰争啟示錄", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large44_Icon_64.webp",
+        core_name: "戰爭啟示錄", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large44_Icon_64.webp",
         core_levels: ["每消耗 2% 最大魔力，獲得一層 女武神頌", "每消耗 2% 最大魔力，獲得一層 女武神頌\n+1 女武神頌 層數上限", "每消耗 2% 最大魔力，獲得一層 女武神頌\n+1 女武神頌 層數上限\n每擁有 1 層 女武神頌 ， +4% 元素傷害", "每消耗 2% 最大魔力，獲得一層 女武神頌\n+2 女武神頌 層數上限\n每擁有 1 層 女武神頌 ， +4% 元素傷害", "每消耗 2% 最大魔力，獲得一層 女武神頌\n+2 女武神頌 層數上限\n每擁有 1 層 女武神頌 ， +8% 元素傷害", "每消耗 2% 最大魔力，獲得一層 女武神頌\n+2 女武神頌 層數上限\n每擁有 1 層 女武神頌 ， +8% 元素傷害\n女武神頌 層數達到上限時， +10% 元素抗性穿透"],
         ring_indices: [21, 21, 27, 22, 22, 28, 23, 23, 29],
     },
@@ -470,15 +470,15 @@ pub const PACTSPIRIT_DEFS: &[PactspiritDef] = &[
     PactspiritDef {
         slug: "Whisperwind_Leaves", name: "風語葉", rarity: "傳奇", category: "召喚",
         overview: "增加僕從傷害，僕從速度，僕從生命", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_SSR_FengYuYe2_01_116.webp",
-        core_name: "初生牛犊", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large15_Icon_64.webp",
-        core_levels: ["最近被召唤出來的召喚物，額外 +22% 傷害 最近被召唤出來的召喚物， +50 暴擊值", "最近被召唤出來的召喚物，額外 +22% 傷害 最近被召唤出來的召喚物， +50 暴擊值\n額外 +2% 召喚物傷害", "最近被召唤出來的召喚物，額外 +22% 傷害 最近被召唤出來的召喚物， +50 暴擊值\n最近被召唤出來的召喚物， +80 暴擊值\n額外 +2% 召喚物傷害", "最近被召唤出來的召喚物，額外 +22% 傷害 最近被召唤出來的召喚物， +50 暴擊值\n最近被召唤出來的召喚物， +80 暴擊值\n額外 +4% 召喚物傷害", "最近被召唤出來的召喚物，額外 +22% 傷害 最近被召唤出來的召喚物， +50 暴擊值\n最近被召唤出來的召喚物， +160 暴擊值\n額外 +4% 召喚物傷害", "最近被召唤出來的召喚物，額外 +30% 傷害 最近被召唤出來的召喚物， +60 暴擊值\n最近被召唤出來的召喚物， +160 暴擊值\n額外 +4% 召喚物傷害"],
+        core_name: "初生牛犢", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large15_Icon_64.webp",
+        core_levels: ["最近被召喚出來的召喚物，額外 +22% 傷害 最近被召喚出來的召喚物， +50 暴擊值", "最近被召喚出來的召喚物，額外 +22% 傷害 最近被召喚出來的召喚物， +50 暴擊值\n額外 +2% 召喚物傷害", "最近被召喚出來的召喚物，額外 +22% 傷害 最近被召喚出來的召喚物， +50 暴擊值\n最近被召喚出來的召喚物， +80 暴擊值\n額外 +2% 召喚物傷害", "最近被召喚出來的召喚物，額外 +22% 傷害 最近被召喚出來的召喚物， +50 暴擊值\n最近被召喚出來的召喚物， +80 暴擊值\n額外 +4% 召喚物傷害", "最近被召喚出來的召喚物，額外 +22% 傷害 最近被召喚出來的召喚物， +50 暴擊值\n最近被召喚出來的召喚物， +160 暴擊值\n額外 +4% 召喚物傷害", "最近被召喚出來的召喚物，額外 +30% 傷害 最近被召喚出來的召喚物， +60 暴擊值\n最近被召喚出來的召喚物， +160 暴擊值\n額外 +4% 召喚物傷害"],
         ring_indices: [52, 52, 53, 54, 54, 55, 56, 56, 57],
     },
     PactspiritDef {
         slug: "Witch_Antelope_of_Lust", name: "美欲巫羚", rarity: "傳奇", category: "攻擊",
         overview: "增加傷害，腐蝕抗性，控制類狀態", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_SSR_MeiYuSiJi_01_116.webp",
-        core_name: "心荡魂迷", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large31_Icon_64.webp",
-        core_levels: ["對 10 米內的敵人輪流施加 癱瘓 或 虛弱 ，冷卻 5 秒", "對 10 米內的敵人輪流施加 癱瘓 或 虛弱 ，冷卻 5 秒\n額外 +2% 傷害", "對 10 米內的敵人輪流施加 癱瘓 或 虛弱 ，冷卻 5 秒\n敵人每擁有一種 控製类狀態 ，你和你的召喚物額外 1.5% 對其造成的傷害\n額外 +2% 傷害", "對 10 米內的敵人輪流施加 癱瘓 或 虛弱 ，冷卻 5 秒\n敵人每擁有一種 控製类狀態 ，你和你的召喚物額外 1.5% 對其造成的傷害\n額外 +4% 傷害", "對 10 米內的敵人輪流施加 癱瘓 或 虛弱 ，冷卻 5 秒\n敵人每擁有一種 控製类狀態 ，你和你的召喚物額外 +3% 對其造成的傷害\n額外 +4% 傷害", "對 10 米內的敵人輪流施加 癱瘓 或 虛弱 ，冷卻 4 秒\n敵人每擁有一種 控製类狀態 ，你和你的召喚物額外 +3% 對其造成的傷害\n額外 +4% 傷害"],
+        core_name: "心蕩魂迷", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large31_Icon_64.webp",
+        core_levels: ["對 10 米內的敵人輪流施加 癱瘓 或 虛弱 ，冷卻 5 秒", "對 10 米內的敵人輪流施加 癱瘓 或 虛弱 ，冷卻 5 秒\n額外 +2% 傷害", "對 10 米內的敵人輪流施加 癱瘓 或 虛弱 ，冷卻 5 秒\n敵人每擁有一種 控制類狀態 ，你和你的召喚物額外 1.5% 對其造成的傷害\n額外 +2% 傷害", "對 10 米內的敵人輪流施加 癱瘓 或 虛弱 ，冷卻 5 秒\n敵人每擁有一種 控制類狀態 ，你和你的召喚物額外 1.5% 對其造成的傷害\n額外 +4% 傷害", "對 10 米內的敵人輪流施加 癱瘓 或 虛弱 ，冷卻 5 秒\n敵人每擁有一種 控制類狀態 ，你和你的召喚物額外 +3% 對其造成的傷害\n額外 +4% 傷害", "對 10 米內的敵人輪流施加 癱瘓 或 虛弱 ，冷卻 4 秒\n敵人每擁有一種 控制類狀態 ，你和你的召喚物額外 +3% 對其造成的傷害\n額外 +4% 傷害"],
         ring_indices: [15, 15, 12, 16, 16, 121, 17, 17, 122],
     },
     PactspiritDef {
@@ -490,7 +490,7 @@ pub const PACTSPIRIT_DEFS: &[PactspiritDef] = &[
     },
     PactspiritDef {
         slug: "Benign_Bug_-_Tolerant_Green", name: "良性八哥-寬容綠", rarity: "稀有", category: "攻擊",
-        overview: "攻擊傷害，攻擊爆擊，攻擊速度", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_SR_LiangXingBaGe_04_116.webp",
+        overview: "攻擊傷害，攻擊暴擊，攻擊速度", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_SR_LiangXingBaGe_04_116.webp",
         core_name: "進攻強化", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large1_Icon_64.webp",
         core_levels: ["額外 +5% 傷害；額外 +5% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n額外 +2% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n+14% 攻擊傷害\n額外 +2% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n+14% 攻擊傷害\n額外 +4% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n+28% 攻擊傷害\n額外 +4% 傷害", "額外 +7% 傷害；額外 +7% 召喚物傷害\n+28% 攻擊傷害\n額外 +4% 傷害"],
         ring_indices: [21, 21, 27, 22, 22, 28, 23, 23, 29],
@@ -499,7 +499,7 @@ pub const PACTSPIRIT_DEFS: &[PactspiritDef] = &[
         slug: "Cloudgatherer_-_Sparkle", name: "採雲者-火花", rarity: "稀有", category: "召喚",
         overview: "增加僕從傷害，僕從速度，僕從生命", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_SR_CaiYunZhe2_01_116.webp",
         core_name: "進攻強化", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large1_Icon_64.webp",
-        core_levels: ["額外 +5% 傷害；額外 +5% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n額外 +2% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n最近被召唤出來的召喚物， +40 暴擊值\n額外 +2% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n最近被召唤出來的召喚物， +40 暴擊值\n額外 +4% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n最近被召唤出來的召喚物， +80 暴擊值\n額外 +4% 召喚物傷害", "額外 +7% 傷害；額外 +7% 召喚物傷害\n最近被召唤出來的召喚物， +80 暴擊值\n額外 +4% 召喚物傷害"],
+        core_levels: ["額外 +5% 傷害；額外 +5% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n額外 +2% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n最近被召喚出來的召喚物， +40 暴擊值\n額外 +2% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n最近被召喚出來的召喚物， +40 暴擊值\n額外 +4% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n最近被召喚出來的召喚物， +80 暴擊值\n額外 +4% 召喚物傷害", "額外 +7% 傷害；額外 +7% 召喚物傷害\n最近被召喚出來的召喚物， +80 暴擊值\n額外 +4% 召喚物傷害"],
         ring_indices: [52, 52, 53, 54, 54, 55, 56, 56, 57],
     },
     PactspiritDef {
@@ -604,7 +604,7 @@ pub const PACTSPIRIT_DEFS: &[PactspiritDef] = &[
         slug: "Hell_Cavalry_-_Twilight", name: "幽獄輕騎-黃昏", rarity: "稀有", category: "攻擊",
         overview: "增加傷害，腐蝕抗性，控制類狀態", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_SR_YouYuQingQi_06_116.webp",
         core_name: "進攻強化", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large1_Icon_64.webp",
-        core_levels: ["額外 +5% 傷害；額外 +5% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n額外 +2% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n敵人每擁有一種 控製类狀態 ，你和你的召喚物額外 0.8% 對其造成的傷害\n額外 +2% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n敵人每擁有一種 控製类狀態 ，你和你的召喚物額外 0.8% 對其造成的傷害\n額外 +4% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n敵人每擁有一種 控製类狀態 ，你和你的召喚物額外 1.6% 對其造成的傷害\n額外 +4% 傷害", "額外 +7% 傷害；額外 +7% 召喚物傷害\n敵人每擁有一種 控製类狀態 ，你和你的召喚物額外 1.6% 對其造成的傷害\n額外 +4% 傷害"],
+        core_levels: ["額外 +5% 傷害；額外 +5% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n額外 +2% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n敵人每擁有一種 控制類狀態 ，你和你的召喚物額外 0.8% 對其造成的傷害\n額外 +2% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n敵人每擁有一種 控制類狀態 ，你和你的召喚物額外 0.8% 對其造成的傷害\n額外 +4% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n敵人每擁有一種 控制類狀態 ，你和你的召喚物額外 1.6% 對其造成的傷害\n額外 +4% 傷害", "額外 +7% 傷害；額外 +7% 召喚物傷害\n敵人每擁有一種 控制類狀態 ，你和你的召喚物額外 1.6% 對其造成的傷害\n額外 +4% 傷害"],
         ring_indices: [15, 15, 12, 16, 16, 121, 17, 17, 122],
     },
     PactspiritDef {
@@ -651,21 +651,21 @@ pub const PACTSPIRIT_DEFS: &[PactspiritDef] = &[
     },
     PactspiritDef {
         slug: "Shro-Shroom_-_Boletus", name: "小咕咕菇-牛肝菌", rarity: "稀有", category: "攻擊",
-        overview: "攻擊傷害，攻擊爆擊，攻擊速度", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_SR_XiaoGuGuGu_02_116.webp",
+        overview: "攻擊傷害，攻擊暴擊，攻擊速度", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_SR_XiaoGuGuGu_02_116.webp",
         core_name: "進攻強化", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large1_Icon_64.webp",
         core_levels: ["額外 +5% 傷害；額外 +5% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n額外 +2% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n+14% 元素傷害\n額外 +2% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n+14% 元素傷害\n額外 +4% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n+28% 元素傷害\n額外 +4% 傷害", "額外 +7% 傷害；額外 +7% 召喚物傷害\n+28% 元素傷害\n額外 +4% 傷害"],
         ring_indices: [21, 21, 27, 22, 22, 28, 23, 23, 29],
     },
     PactspiritDef {
         slug: "Shro-Shroom_-_Gloom_Shroom", name: "小咕咕菇-藍瘦菇", rarity: "稀有", category: "攻擊",
-        overview: "攻擊傷害，攻擊爆擊，攻擊速度", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_SR_XiaoGuGuGu_05_116.webp",
+        overview: "攻擊傷害，攻擊暴擊，攻擊速度", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_SR_XiaoGuGuGu_05_116.webp",
         core_name: "進攻強化", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large1_Icon_64.webp",
         core_levels: ["額外 +5% 傷害；額外 +5% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n額外 +2% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n+14% 攻擊傷害\n額外 +2% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n+14% 攻擊傷害\n額外 +4% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n+28% 攻擊傷害\n額外 +4% 傷害", "額外 +7% 傷害；額外 +7% 召喚物傷害\n+28% 攻擊傷害\n額外 +4% 傷害"],
         ring_indices: [21, 21, 27, 22, 22, 28, 23, 23, 29],
     },
     PactspiritDef {
         slug: "Shro-Shroom_-_Oyster_Mushroom", name: "小咕咕菇-杏鮑菇", rarity: "稀有", category: "法術",
-        overview: "法術傷害，法術爆擊，施法速度", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_SR_XiaoGuGuGu_04_116.webp",
+        overview: "法術傷害，法術暴擊，施法速度", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_SR_XiaoGuGuGu_04_116.webp",
         core_name: "進攻強化", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large1_Icon_64.webp",
         core_levels: ["額外 +5% 傷害；額外 +5% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n額外 +2% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n+14% 法術傷害\n額外 +2% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n+14% 法術傷害\n額外 +4% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n+28% 法術傷害\n額外 +4% 傷害", "額外 +7% 傷害；額外 +7% 召喚物傷害\n+28% 法術傷害\n額外 +4% 傷害"],
         ring_indices: [117, 117, 118, 134, 134, 145, 62, 62, 63],
@@ -744,7 +744,7 @@ pub const PACTSPIRIT_DEFS: &[PactspiritDef] = &[
         slug: "Awooawoo_-_Blue_Sky", name: "啊嗚啊嗚-藍天", rarity: "魔法", category: "攻擊",
         overview: "增加傷害，腐蝕抗性，控制類狀態", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_R_AWuAWu_05_116.webp",
         core_name: "進攻強化", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large1_Icon_64.webp",
-        core_levels: ["額外 +5% 傷害；額外 +5% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n額外 +2% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n敵人每擁有一種 控製类狀態 ，你和你的召喚物額外 0.4% 對其造成的傷害\n額外 +2% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n敵人每擁有一種 控製类狀態 ，你和你的召喚物額外 0.4% 對其造成的傷害\n額外 +4% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n敵人每擁有一種 控製类狀態 ，你和你的召喚物額外 0.8% 對其造成的傷害\n額外 +4% 傷害", "額外 +7% 傷害；額外 +7% 召喚物傷害\n敵人每擁有一種 控製类狀態 ，你和你的召喚物額外 0.8% 對其造成的傷害\n額外 +4% 傷害"],
+        core_levels: ["額外 +5% 傷害；額外 +5% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n額外 +2% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n敵人每擁有一種 控制類狀態 ，你和你的召喚物額外 0.4% 對其造成的傷害\n額外 +2% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n敵人每擁有一種 控制類狀態 ，你和你的召喚物額外 0.4% 對其造成的傷害\n額外 +4% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n敵人每擁有一種 控制類狀態 ，你和你的召喚物額外 0.8% 對其造成的傷害\n額外 +4% 傷害", "額外 +7% 傷害；額外 +7% 召喚物傷害\n敵人每擁有一種 控制類狀態 ，你和你的召喚物額外 0.8% 對其造成的傷害\n額外 +4% 傷害"],
         ring_indices: [15, 15, 12, 16, 16, 12, 17, 17, 12],
     },
     PactspiritDef {
@@ -889,21 +889,21 @@ pub const PACTSPIRIT_DEFS: &[PactspiritDef] = &[
     },
     PactspiritDef {
         slug: "Lumidrake_-_Aurora", name: "小燈龍-極光", rarity: "魔法", category: "法術",
-        overview: "法術傷害，法術爆擊，施法速度", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_R_XiaoDengLong_04_116.webp",
+        overview: "法術傷害，法術暴擊，施法速度", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_R_XiaoDengLong_04_116.webp",
         core_name: "進攻強化", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large1_Icon_64.webp",
         core_levels: ["額外 +5% 傷害；額外 +5% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n額外 +2% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n+7% 法術傷害\n額外 +2% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n+7% 法術傷害\n額外 +4% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n+14% 法術傷害\n額外 +4% 傷害", "額外 +7% 傷害；額外 +7% 召喚物傷害\n+14% 法術傷害\n額外 +4% 傷害"],
         ring_indices: [117, 117, 12, 134, 134, 12, 62, 62, 12],
     },
     PactspiritDef {
         slug: "Lumidrake_-_Candlelight", name: "小燈龍-燭光", rarity: "魔法", category: "攻擊",
-        overview: "攻擊傷害，攻擊爆擊，攻擊速度", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_R_XiaoDengLong_05_116.webp",
+        overview: "攻擊傷害，攻擊暴擊，攻擊速度", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_R_XiaoDengLong_05_116.webp",
         core_name: "進攻強化", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large1_Icon_64.webp",
         core_levels: ["額外 +5% 傷害；額外 +5% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n額外 +2% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n+7% 攻擊傷害\n額外 +2% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n+7% 攻擊傷害\n額外 +4% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n+14% 攻擊傷害\n額外 +4% 傷害", "額外 +7% 傷害；額外 +7% 召喚物傷害\n+14% 攻擊傷害\n額外 +4% 傷害"],
         ring_indices: [21, 21, 12, 22, 22, 12, 23, 23, 12],
     },
     PactspiritDef {
         slug: "Lumidrake_-_Fluorescence", name: "小燈龍-熒光", rarity: "魔法", category: "攻擊",
-        overview: "攻擊傷害，攻擊爆擊，攻擊速度", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_R_XiaoDengLong_02_116.webp",
+        overview: "攻擊傷害，攻擊暴擊，攻擊速度", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_R_XiaoDengLong_02_116.webp",
         core_name: "進攻強化", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large1_Icon_64.webp",
         core_levels: ["額外 +5% 傷害；額外 +5% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n額外 +2% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n+7% 攻擊傷害\n額外 +2% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n+7% 攻擊傷害\n額外 +4% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n+14% 攻擊傷害\n額外 +4% 傷害", "額外 +7% 傷害；額外 +7% 召喚物傷害\n+14% 攻擊傷害\n額外 +4% 傷害"],
         ring_indices: [21, 21, 12, 22, 22, 12, 23, 23, 12],
@@ -968,12 +968,12 @@ pub const PACTSPIRIT_DEFS: &[PactspiritDef] = &[
         slug: "Spiny_Snail_-_Iris", name: "刺頭小蝸-鳶尾", rarity: "魔法", category: "召喚",
         overview: "增加僕從傷害，僕從速度，僕從生命", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_R_CiTouXiaoWo2_02_116.webp",
         core_name: "進攻強化", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large1_Icon_64.webp",
-        core_levels: ["額外 +5% 傷害；額外 +5% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n額外 +2% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n最近被召唤出來的召喚物， +20 暴擊值\n額外 +2% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n最近被召唤出來的召喚物， +20 暴擊值\n額外 +4% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n最近被召唤出來的召喚物， +40 暴擊值\n額外 +4% 召喚物傷害", "額外 +7% 傷害；額外 +7% 召喚物傷害\n最近被召唤出來的召喚物， +40 暴擊值\n額外 +4% 召喚物傷害"],
+        core_levels: ["額外 +5% 傷害；額外 +5% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n額外 +2% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n最近被召喚出來的召喚物， +20 暴擊值\n額外 +2% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n最近被召喚出來的召喚物， +20 暴擊值\n額外 +4% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n最近被召喚出來的召喚物， +40 暴擊值\n額外 +4% 召喚物傷害", "額外 +7% 傷害；額外 +7% 召喚物傷害\n最近被召喚出來的召喚物， +40 暴擊值\n額外 +4% 召喚物傷害"],
         ring_indices: [52, 52, 12, 54, 54, 12, 56, 56, 12],
     },
     PactspiritDef {
         slug: "Sprouting_Grass_-_Black_Porcelain", name: "種草小芽-黑陶", rarity: "魔法", category: "攻擊",
-        overview: "攻擊傷害，攻擊爆擊，攻擊速度", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_R_ZhongCaoXiaoYa_03_116.webp",
+        overview: "攻擊傷害，攻擊暴擊，攻擊速度", portrait_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Pet/116_192/UI_Pet_R_ZhongCaoXiaoYa_03_116.webp",
         core_name: "進攻強化", core_icon_url: "https://www.91tob.com/pactspirit-icons/nodes/UI_Contract_Large1_Icon_64.webp",
         core_levels: ["額外 +5% 傷害；額外 +5% 召喚物傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n額外 +2% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n+7% 元素傷害\n額外 +2% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n+7% 元素傷害\n額外 +4% 傷害", "額外 +5% 傷害；額外 +5% 召喚物傷害\n+14% 元素傷害\n額外 +4% 傷害", "額外 +7% 傷害；額外 +7% 召喚物傷害\n+14% 元素傷害\n額外 +4% 傷害"],
         ring_indices: [21, 21, 12, 22, 22, 12, 23, 23, 12],
@@ -996,7 +996,7 @@ pub const DESTINY_DEFS: &[DestinyDef] = &[
     DestinyDef {
         id: "dual_kismet_bird_in_a_pond", name: "雙生天命：池中鳥", destiny_type: DestinyType::DualKismet, is_medium: true,
         category: "生存", pair_key: "dual_kismet_bird_in_a_pond",
-        affix_text: "如果契約板上存在兩個該天命，啟動以下效果：\n免疫控製类狀態\n-25%防禦值", icon_url: "https://www.91tob.com/destiny-icons/icons/dual_kismet_bird_in_a_pond.webp",
+        affix_text: "如果契約板上存在兩個該天命，啟動以下效果：\n免疫控制類狀態\n-25%防禦值", icon_url: "https://www.91tob.com/destiny-icons/icons/dual_kismet_bird_in_a_pond.webp",
     },
     DestinyDef {
         id: "dual_kismet_bitterbond", name: "雙生天命：怨偶", destiny_type: DestinyType::DualKismet, is_medium: true,
@@ -1006,7 +1006,7 @@ pub const DESTINY_DEFS: &[DestinyDef] = &[
     DestinyDef {
         id: "dual_kismet_bounded_holy_maiden", name: "雙生天命：束縛聖女", destiny_type: DestinyType::DualKismet, is_medium: true,
         category: "法術", pair_key: "dual_kismet_bounded_holy_maiden",
-        affix_text: "如果契約板上存在兩個該天命，啟動以下效果：\n無法造成點燃，麻痺，凋零，創傷\n擊中時，造成癱瘓，致盲，虛弱，減速，嘲諷和冰結\n-60%控製狀態效果", icon_url: "https://www.91tob.com/destiny-icons/icons/dual_kismet_bounded_holy_maiden.webp",
+        affix_text: "如果契約板上存在兩個該天命，啟動以下效果：\n無法造成點燃，麻痺，凋零，創傷\n擊中時，造成癱瘓，致盲，虛弱，減速，嘲諷和冰結\n-60%控制狀態效果", icon_url: "https://www.91tob.com/destiny-icons/icons/dual_kismet_bounded_holy_maiden.webp",
     },
     DestinyDef {
         id: "dual_kismet_butterfly_in_a_bottle", name: "雙生天命：瓶中蝶", destiny_type: DestinyType::DualKismet, is_medium: true,
@@ -1296,7 +1296,7 @@ pub const DESTINY_DEFS: &[DestinyDef] = &[
     DestinyDef {
         id: "kismet_double_blade", name: "天命：雙頭刀", destiny_type: DestinyType::Kismet, is_medium: true,
         category: "近戰", pair_key: "",
-        affix_text: "雙持時， +(12–15)% 主手武器爆擊值，副手武器附加 (10–12) - (15–17) 點物理傷害", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/DestinyFate/Destiny/128/UI_S9Pet_Destiny1_128.webp",
+        affix_text: "雙持時， +(12–15)% 主手武器暴擊值，副手武器附加 (10–12) - (15–17) 點物理傷害", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/DestinyFate/Destiny/128/UI_S9Pet_Destiny1_128.webp",
     },
     DestinyDef {
         id: "kismet_fisherman", name: "天命：漁夫", destiny_type: DestinyType::Kismet, is_medium: true,
@@ -1316,7 +1316,7 @@ pub const DESTINY_DEFS: &[DestinyDef] = &[
     DestinyDef {
         id: "kismet_giant_bear", name: "天命：巨熊", destiny_type: DestinyType::Kismet, is_medium: true,
         category: "近戰", pair_key: "",
-        affix_text: "對勁敵， +(50–60)% 近戰攻擊爆擊傷害", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/DestinyFate/Destiny/128/UI_S9Pet_Destiny8_128.webp",
+        affix_text: "對勁敵， +(50–60)% 近戰攻擊暴擊傷害", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/DestinyFate/Destiny/128/UI_S9Pet_Destiny8_128.webp",
     },
     DestinyDef {
         id: "kismet_green_shoot", name: "天命：綠芽", destiny_type: DestinyType::Kismet, is_medium: true,
@@ -1351,7 +1351,7 @@ pub const DESTINY_DEFS: &[DestinyDef] = &[
     DestinyDef {
         id: "kismet_hunter", name: "天命：獵戶", destiny_type: DestinyType::Kismet, is_medium: true,
         category: "通用", pair_key: "",
-        affix_text: "投射物傷害隨距離遞增：對遠處的敵人至多 +(70–100)% 傷害\n投射物傷害隨飛行距離遞增：對遠處的敵人至多 +(70–100)% 爆擊值", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/DestinyFate/Destiny/128/UI_S9Pet_Destiny27_128.webp",
+        affix_text: "投射物傷害隨距離遞增：對遠處的敵人至多 +(70–100)% 傷害\n投射物傷害隨飛行距離遞增：對遠處的敵人至多 +(70–100)% 暴擊值", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/DestinyFate/Destiny/128/UI_S9Pet_Destiny27_128.webp",
     },
     DestinyDef {
         id: "kismet_ice_soul", name: "天命：冰魂", destiny_type: DestinyType::Kismet, is_medium: true,
@@ -1396,7 +1396,7 @@ pub const DESTINY_DEFS: &[DestinyDef] = &[
     DestinyDef {
         id: "kismet_red_leech", name: "天命：紅蛭", destiny_type: DestinyType::Kismet, is_medium: true,
         category: "法術", pair_key: "",
-        affix_text: "對創傷狀態下的敵人， +(100–150) %爆擊值\n對創傷狀態下的敵人， -20% 暴擊傷害", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/DestinyFate/Destiny/128/UI_S9Pet_Destiny23_128.webp",
+        affix_text: "對創傷狀態下的敵人， +(100–150) %暴擊值\n對創傷狀態下的敵人， -20% 暴擊傷害", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/DestinyFate/Destiny/128/UI_S9Pet_Destiny23_128.webp",
     },
     DestinyDef {
         id: "kismet_ripple", name: "天命：漣漪", destiny_type: DestinyType::Kismet, is_medium: true,
@@ -1534,12 +1534,12 @@ pub const DESTINY_DEFS: &[DestinyDef] = &[
         affix_text: "每秒統御值增加 (2–4) 點", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/DestinyFate/Fate/128/UI_S9Pet_MFate_32_128.webp",
     },
     DestinyDef {
-        id: "medium_fate_critical_strike_damage", name: "中型宿命：爆擊傷害", destiny_type: DestinyType::MediumFate, is_medium: true,
+        id: "medium_fate_critical_strike_damage", name: "中型宿命：暴擊傷害", destiny_type: DestinyType::MediumFate, is_medium: true,
         category: "通用", pair_key: "",
         affix_text: "+(24–30)% 暴擊傷害\n+(24–30)% 召喚物暴擊傷害", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/DestinyFate/Fate/128/UI_S9Pet_MFate_24_128.webp",
     },
     DestinyDef {
-        id: "medium_fate_critical_strike_rating", name: "中型宿命：爆擊值", destiny_type: DestinyType::MediumFate, is_medium: true,
+        id: "medium_fate_critical_strike_rating", name: "中型宿命：暴擊值", destiny_type: DestinyType::MediumFate, is_medium: true,
         category: "通用", pair_key: "",
         affix_text: "+(48–60)% 暴擊值\n+(48–60)% 召喚物暴擊值", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/DestinyFate/Fate/128/UI_S9Pet_MFate_14_128.webp",
     },
@@ -1739,12 +1739,12 @@ pub const DESTINY_DEFS: &[DestinyDef] = &[
         affix_text: "每秒統御值增加 (1–2) 點", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/DestinyFate/Fate/128/UI_S9Pet_SFate_32_128.webp",
     },
     DestinyDef {
-        id: "micro_fate_critical_strike_damage", name: "小型宿命：爆擊傷害", destiny_type: DestinyType::MicroFate, is_medium: false,
+        id: "micro_fate_critical_strike_damage", name: "小型宿命：暴擊傷害", destiny_type: DestinyType::MicroFate, is_medium: false,
         category: "通用", pair_key: "",
         affix_text: "+(12–15)% 暴擊傷害\n+(12–15)% 召喚物暴擊傷害", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/DestinyFate/Fate/128/UI_S9Pet_SFate_24_128.webp",
     },
     DestinyDef {
-        id: "micro_fate_critical_strike_rating", name: "小型宿命：爆擊值", destiny_type: DestinyType::MicroFate, is_medium: false,
+        id: "micro_fate_critical_strike_rating", name: "小型宿命：暴擊值", destiny_type: DestinyType::MicroFate, is_medium: false,
         category: "通用", pair_key: "",
         affix_text: "+(24–30)% 暴擊值\n+(24–30)% 召喚物暴擊值", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/DestinyFate/Fate/128/UI_S9Pet_SFate_14_128.webp",
     },

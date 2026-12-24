@@ -900,17 +900,17 @@ pub fn paint_support_hex_slot(
 
     if let Some(g) = gem {
         let more_label = if g.more_pct.abs() < 0.05 {
-            "功能/詞綴".to_string()
+            format!("Lv.{}", g.level)
         } else if (g.more_pct - g.more_pct.round()).abs() < 0.05 {
             if g.more_pct > 0.0 {
-                format!("+{:.0}%", g.more_pct)
+                format!("Lv.{} · +{:.0}%", g.level, g.more_pct)
             } else {
-                format!("{:.0}%", g.more_pct)
+                format!("Lv.{} · {:.0}%", g.level, g.more_pct)
             }
         } else if g.more_pct > 0.0 {
-            format!("+{:.1}%", g.more_pct)
+            format!("Lv.{} · +{:.1}%", g.level, g.more_pct)
         } else {
-            format!("{:.1}%", g.more_pct)
+            format!("Lv.{} · {:.1}%", g.level, g.more_pct)
         };
         let img_rect =
             egui::Rect::from_center_size(hex_center, egui::vec2(radius * 1.26, radius * 1.26));
@@ -1100,7 +1100,7 @@ pub fn revival_tier_color(tier: &str) -> egui::Color32 {
     }
 }
 
-/// 繪製 91TOB 風格圓形英雄特性圖示（編年史真實圖片素材 + 選中藍光環與右上角藍色打勾徽章）
+/// 繪製 91TOB 風格圓形英雄特性圖示（編年史真實圖片素材 + 選中藍光環 + 右上角打勾徽章 + 右下角特性等級徽章）
 pub fn paint_91tob_trait_icon(
     ui: &mut egui::Ui,
     cache: &mut IconCache,
@@ -1110,6 +1110,7 @@ pub fn paint_91tob_trait_icon(
     unlocked: bool,
     selected: bool,
     clickable: bool,
+    trait_level: Option<u8>,
 ) -> egui::Response {
     let sense = if clickable && unlocked {
         egui::Sense::click()
@@ -1170,7 +1171,7 @@ pub fn paint_91tob_trait_icon(
             ui.painter().circle_stroke(
                 center,
                 radius - 1.0,
-                egui::Stroke::new(3.0, bg_col),
+                egui::Stroke::new(3.0_f32, bg_col),
             );
         } else {
             let abbr: String = fallback_name.chars().take(2).collect();
@@ -1206,7 +1207,7 @@ pub fn paint_91tob_trait_icon(
     ui.painter().circle_stroke(
         center,
         radius,
-        egui::Stroke::new(if selected && unlocked { 1.8 } else { 1.1 }, ring_col),
+        egui::Stroke::new(if selected && unlocked { 1.8 } else { 1.1_f32 }, ring_col),
     );
 
     // Top-right 91TOB blue circular checkmark badge when selected & unlocked
@@ -1221,15 +1222,204 @@ pub fn paint_91tob_trait_icon(
         ui.painter().circle_stroke(
             badge_c,
             badge_r,
-            egui::Stroke::new(1.1, egui::Color32::from_rgb(0x9E, 0xD1, 0xFF)),
+            egui::Stroke::new(1.1_f32, egui::Color32::from_rgb(0x9E, 0xD1, 0xFF)),
         );
         // White checkmark strokes
         let p1 = egui::pos2(badge_c.x - badge_r * 0.42, badge_c.y + badge_r * 0.04);
         let p2 = egui::pos2(badge_c.x - badge_r * 0.08, badge_c.y + badge_r * 0.36);
         let p3 = egui::pos2(badge_c.x + badge_r * 0.44, badge_c.y - badge_r * 0.32);
-        let check_stroke = egui::Stroke::new(1.5, egui::Color32::WHITE);
+        let check_stroke = egui::Stroke::new(1.5_f32, egui::Color32::WHITE);
         ui.painter().line_segment([p1, p2], check_stroke);
         ui.painter().line_segment([p2, p3], check_stroke);
+    }
+
+    // Bottom-right trait level pill badge (synced from Hero Memory level & trait-level affixes)
+    if let Some(lv) = trait_level {
+        let lv_txt = format!("Lv.{}", lv);
+        let pill_w = 24.0_f32;
+        let pill_h = 12.0_f32;
+        let pill_rect = egui::Rect::from_min_size(
+            egui::pos2(rect.right() - pill_w + 4.0, rect.bottom() - pill_h + 2.0),
+            egui::vec2(pill_w, pill_h),
+        );
+        let (bg, border, txt_col) = if !unlocked || lv == 0 {
+            (
+                egui::Color32::from_rgba_unmultiplied(16, 17, 22, 230),
+                egui::Color32::from_rgb(0x3B, 0x3F, 0x4C),
+                TEXT_MUTED,
+            )
+        } else if lv >= 5 {
+            (
+                egui::Color32::from_rgba_unmultiplied(24, 20, 12, 240),
+                EMBER_GOLD,
+                EMBER_GOLD,
+            )
+        } else {
+            (
+                egui::Color32::from_rgba_unmultiplied(16, 20, 28, 238),
+                egui::Color32::from_rgb(0x60, 0xA5, 0xFA),
+                TEXT_LIGHT,
+            )
+        };
+        ui.painter()
+            .rect_filled(pill_rect, egui::Rounding::same(6.0), bg);
+        ui.painter().rect_stroke(
+            pill_rect,
+            egui::Rounding::same(6.0),
+            egui::Stroke::new(1.0_f32, border),
+        );
+        ui.painter().text(
+            pill_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            lv_txt,
+            egui::FontId::proportional(8.5),
+            txt_col,
+        );
+    }
+
+    resp
+}
+
+/// 繪製「甘草前調」專用藥香瓶連動膠囊：[小甘草圖示] — [主動技能 #2 靈藥圖示 + 底部三個扇形弧段]
+pub fn paint_licorice_elixir_capsule(
+    ui: &mut egui::Ui,
+    cache: &mut IconCache,
+    width: f32,
+    lv1_icon_url: &str,
+    slot2_icon_url: &str,
+    slot2_name: &str,
+    herb_active: [bool; 3],
+    slot3_unlocked: bool,
+) -> egui::Response {
+    let w = width.clamp(58.0, 96.0);
+    let h = 36.0_f32;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
+    let hovered = resp.hovered();
+
+    // Dark rounded pill capsule
+    let pill_bg = if hovered {
+        egui::Color32::from_rgb(0x26, 0x29, 0x33)
+    } else {
+        egui::Color32::from_rgb(0x1E, 0x20, 0x27)
+    };
+    let pill_border = if hovered {
+        egui::Color32::from_rgb(0x4A, 0xDE, 0x80)
+    } else {
+        egui::Color32::from_rgb(0x32, 0x36, 0x42)
+    };
+    let rounding = egui::Rounding::same(h * 0.5);
+    ui.painter().rect_filled(rect, rounding, pill_bg);
+    ui.painter()
+        .rect_stroke(rect, rounding, egui::Stroke::new(1.0_f32, pill_border));
+
+    // Left small trait circle + connecting line + right skill #2 elixir circle
+    let left_r = 8.5_f32;
+    let right_r = 12.5_f32;
+    let left_c = egui::pos2(rect.left() + 14.5, rect.center().y);
+    let right_c = egui::pos2(rect.right() - 17.5, rect.center().y - 1.5);
+
+    // Connecting horizontal line
+    if right_c.x - right_r > left_c.x + left_r {
+        ui.painter().line_segment(
+            [
+                egui::pos2(left_c.x + left_r, left_c.y),
+                egui::pos2(right_c.x - right_r, left_c.y),
+            ],
+            egui::Stroke::new(1.3_f32, egui::Color32::from_rgb(0x52, 0x58, 0x66)),
+        );
+    }
+
+    // Left small circular trait icon
+    let left_rect = egui::Rect::from_center_size(left_c, egui::vec2(left_r * 2.0, left_r * 2.0));
+    ui.painter()
+        .circle_filled(left_c, left_r, egui::Color32::from_rgb(0x12, 0x16, 0x1D));
+    if !lv1_icon_url.is_empty() {
+        if let Some(tex) = cache.get_or_request(ui.ctx(), lv1_icon_url) {
+            ui.painter().image(
+                tex.id(),
+                left_rect.shrink(1.0),
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                egui::Color32::WHITE,
+            );
+        }
+    }
+    ui.painter().circle_stroke(
+        left_c,
+        left_r,
+        egui::Stroke::new(1.1_f32, egui::Color32::from_rgb(0x3E, 0x52, 0x45)),
+    );
+
+    // Right circular Skill #2 Elixir icon
+    let right_rect =
+        egui::Rect::from_center_size(right_c, egui::vec2(right_r * 2.0, right_r * 2.0));
+    ui.painter()
+        .circle_filled(right_c, right_r, egui::Color32::from_rgb(0x11, 0x15, 0x1C));
+    let mut drew_skill = false;
+    if !slot2_icon_url.is_empty() {
+        if let Some(tex) = cache.get_or_request(ui.ctx(), slot2_icon_url) {
+            ui.painter().image(
+                tex.id(),
+                right_rect.shrink(1.5),
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                egui::Color32::WHITE,
+            );
+            drew_skill = true;
+        }
+    }
+    if !drew_skill {
+        let abbr: String = if slot2_name.is_empty() {
+            "+".to_string()
+        } else {
+            slot2_name.chars().take(1).collect()
+        };
+        ui.painter().text(
+            right_c,
+            egui::Align2::CENTER_CENTER,
+            abbr,
+            egui::FontId::proportional(10.5),
+            if slot2_name.is_empty() {
+                TEXT_MUTED
+            } else {
+                egui::Color32::from_rgb(0x4A, 0xDE, 0x80)
+            },
+        );
+    }
+    let right_ring = if hovered {
+        egui::Color32::from_rgb(0x4A, 0xDE, 0x80)
+    } else if !slot2_name.is_empty() {
+        egui::Color32::from_rgb(0x45, 0x6A, 0x58)
+    } else {
+        egui::Color32::from_rgb(0x3A, 0x3E, 0x4A)
+    };
+    ui.painter()
+        .circle_stroke(right_c, right_r, egui::Stroke::new(1.2_f32, right_ring));
+
+    // 3 curved bottom sector/arc segments (三個扇形弧點: 左=傷害, 中=防禦, 右=功能)
+    let arc_r = right_r + 1.8;
+    let seg_angles_deg: [(f32, f32); 3] = [
+        (144.0, 114.0), // Left arc: Damage
+        (105.0, 75.0),  // Middle arc: Defense
+        (66.0, 36.0),   // Right arc: Utility
+    ];
+    for (i, (a_start, a_end)) in seg_angles_deg.iter().enumerate() {
+        let col = if i == 2 && !slot3_unlocked {
+            egui::Color32::from_rgb(0x25, 0x28, 0x30)
+        } else if herb_active[i] {
+            egui::Color32::from_rgb(0x4A, 0xDE, 0x80)
+        } else {
+            egui::Color32::from_rgb(0x43, 0x48, 0x56)
+        };
+        let steps = 7;
+        let pts: Vec<egui::Pos2> = (0..=steps)
+            .map(|s| {
+                let t = s as f32 / steps as f32;
+                let deg = a_start + (a_end - a_start) * t;
+                let rad = deg.to_radians();
+                egui::pos2(right_c.x + arc_r * rad.cos(), right_c.y + arc_r * rad.sin())
+            })
+            .collect();
+        ui.painter()
+            .add(egui::Shape::line(pts, egui::Stroke::new(3.0_f32, col)));
     }
 
     resp
@@ -1314,7 +1504,7 @@ pub fn paint_91tob_memory_slot(
         ui.painter().rect_stroke(
             rect,
             egui::Rounding::same(2.0),
-            egui::Stroke::new(if hovered { 1.6 } else { 1.1 }, border_col),
+            egui::Stroke::new(if hovered { 1.6 } else { 1.1_f32 }, border_col),
         );
 
         // Top-left crescent moon badge if this memory has a 復甦詞綴!
@@ -1353,7 +1543,7 @@ pub fn paint_91tob_memory_slot(
         // Dashed border segments
         let dash = 5.0_f32;
         let gap = 3.5_f32;
-        let stroke = egui::Stroke::new(1.1, border_col);
+        let stroke = egui::Stroke::new(1.1_f32, border_col);
         let mut x = rect.left();
         while x < rect.right() {
             let x2 = (x + dash).min(rect.right());
@@ -1383,7 +1573,7 @@ pub fn paint_91tob_memory_slot(
         } else {
             egui::Color32::from_rgba_unmultiplied(255, 255, 255, 95)
         };
-        let p_stroke = egui::Stroke::new(1.6, plus_col);
+        let p_stroke = egui::Stroke::new(1.6_f32, plus_col);
         let c = rect.center();
         ui.painter().line_segment(
             [egui::pos2(c.x - plus_len, c.y), egui::pos2(c.x + plus_len, c.y)],
@@ -1399,7 +1589,7 @@ pub fn paint_91tob_memory_slot(
             rect,
             egui::Rounding::same(2.0),
             egui::Color32::from_rgb(0x0B, 0x0C, 0x10),
-            egui::Stroke::new(1.0, egui::Color32::from_rgb(0x23, 0x25, 0x2C)),
+            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(0x23, 0x25, 0x2C)),
         );
         ui.painter().text(
             rect.center(),
