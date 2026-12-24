@@ -1,33 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod app;
-mod assets;
-mod calculator;
-mod capture;
-mod gear_ui;
-mod llm;
-mod models;
-mod ocr;
-mod pact_ui;
-mod pacts;
-mod slate_ui;
-mod slates;
-mod talent_ui;
-mod talents;
-mod tlidb_crafted;
-mod tlidb_gear;
-mod tlidb_legendary_randoms;
-mod tlidb_memory_affixes;
-mod tlidb_pacts;
-mod tlidb_revival;
-mod tlidb_skills;
-mod tlidb_slates;
-mod tlidb_talents;
-mod tlidb_traits;
-mod ui_widgets;
-
-use app::TliDesktopApp;
 use eframe::egui;
+use tli_assistant::app::TliDesktopApp;
 
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
