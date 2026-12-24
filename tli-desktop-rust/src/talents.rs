@@ -284,6 +284,26 @@ pub struct ResolvedTalentNode {
     pub prism_bonus_affix: Option<String>,
 }
 
+/// 自動補滿前置連線時的單步加點計畫（亦用於懸停預覽高亮）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlannedAllocStep {
+    pub x: u8,
+    pub y: u8,
+    pub is_reflected: bool,
+    pub from_points: u8,
+    pub to_points: u8,
+}
+
+impl PlannedAllocStep {
+    pub fn delta(&self) -> u8 {
+        self.to_points.saturating_sub(self.from_points)
+    }
+
+    pub fn removed(&self) -> u8 {
+        self.from_points.saturating_sub(self.to_points)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TalentBoard {
     #[serde(default)]
@@ -508,6 +528,16 @@ impl TalentBoard {
         slot_idx: usize,
         node: &ResolvedTalentNode,
     ) -> Result<(), &'static str> {
+        let nodes = self.resolved_nodes_for_slot(slot_idx);
+        self.can_allocate_node_in(slot_idx, &nodes, node)
+    }
+
+    pub fn can_allocate_node_in(
+        &self,
+        slot_idx: usize,
+        nodes: &[ResolvedTalentNode],
+        node: &ResolvedTalentNode,
+    ) -> Result<(), &'static str> {
         if self.total_points_spent() >= MAX_TOTAL_TALENT_POINTS {
             return Err("已達總天賦點數上限（115 點）");
         }
@@ -529,13 +559,162 @@ impl TalentBoard {
         if spent < required_pts {
             return Err("尚未滿足此欄位前置天賦點數");
         }
-        // 前置節點需至少 1 點
+        // 前置連線節點必須先點滿（對標遊戲內規則）
         if let Some((px, py)) = node.prereq {
-            if self.node_points(slot_idx, px, py, false) == 0 {
-                return Err("需先投入前置連線天賦");
+            let prereq_max = nodes
+                .iter()
+                .find(|n| !n.is_reflected && n.x == px && n.y == py)
+                .map(|n| n.effective_max_points)
+                .unwrap_or(1);
+            if self.node_points(slot_idx, px, py, false) < prereq_max {
+                return Err("需先點滿前置連線天賦");
             }
         }
         Ok(())
+    }
+
+    /// 計算點擊目標節點時的加點計畫：若前置連線節點尚未點滿，會依序自動補滿前置鏈後再替目標 +1 點
+    pub fn plan_allocate_with_prereqs(
+        &self,
+        slot_idx: usize,
+        x: u8,
+        y: u8,
+        is_reflected: bool,
+    ) -> Result<Vec<PlannedAllocStep>, &'static str> {
+        let nodes = self.resolved_nodes_for_slot(slot_idx);
+        self.plan_allocate_with_prereqs_in(slot_idx, &nodes, x, y, is_reflected)
+    }
+
+    pub fn plan_allocate_with_prereqs_in(
+        &self,
+        slot_idx: usize,
+        nodes: &[ResolvedTalentNode],
+        x: u8,
+        y: u8,
+        is_reflected: bool,
+    ) -> Result<Vec<PlannedAllocStep>, &'static str> {
+        let Some(target) = nodes
+            .iter()
+            .find(|n| n.x == x && n.y == y && n.is_reflected == is_reflected)
+        else {
+            return Err("找不到目標天賦節點");
+        };
+
+        if target.is_reflected {
+            if self.total_points_spent() >= MAX_TOTAL_TALENT_POINTS {
+                return Err("已達總天賦點數上限（115 點）");
+            }
+            let cur = self.node_points(slot_idx, x, y, true);
+            if cur >= target.effective_max_points {
+                return Err("此節點已達加點上限");
+            }
+            return Ok(vec![PlannedAllocStep {
+                x,
+                y,
+                is_reflected: true,
+                from_points: cur,
+                to_points: cur + 1,
+            }]);
+        }
+
+        if self.is_node_occupied_by_prism_or_inverse(slot_idx, target.x, target.y) {
+            return Err("此節點已安裝稜鏡或逆像，無法加點");
+        }
+        let cur_target = self.node_points(slot_idx, target.x, target.y, false);
+        if cur_target >= target.effective_max_points {
+            return Err("此節點已達加點上限");
+        }
+
+        // 沿著 prereq 往回收集前置連線鏈，並反轉為由前往後依序補滿
+        let mut ancestors: Vec<&ResolvedTalentNode> = Vec::new();
+        let mut cur_prereq = target.prereq;
+        let mut visited: BTreeSet<(u8, u8)> = BTreeSet::new();
+        visited.insert((target.x, target.y));
+        while let Some((px, py)) = cur_prereq {
+            if !visited.insert((px, py)) {
+                break;
+            }
+            if let Some(pnode) = nodes.iter().find(|n| !n.is_reflected && n.x == px && n.y == py) {
+                ancestors.push(pnode);
+                cur_prereq = pnode.prereq;
+            } else {
+                break;
+            }
+        }
+        ancestors.reverse();
+
+        let mut sim_slot_spent = self
+            .slots
+            .get(slot_idx)
+            .map(|s| s.points_spent())
+            .unwrap_or(0);
+        let mut sim_total_spent = self.total_points_spent();
+        let mut plan: Vec<PlannedAllocStep> = Vec::new();
+
+        for anc in ancestors {
+            if self.is_node_occupied_by_prism_or_inverse(slot_idx, anc.x, anc.y) {
+                return Err("前置節點已安裝稜鏡或逆像，無法加點");
+            }
+            let anc_cur = self.node_points(slot_idx, anc.x, anc.y, false);
+            let anc_max = anc.effective_max_points;
+            if anc_cur < anc_max {
+                let req_pts = (anc.x as u32) * 3;
+                if sim_slot_spent < req_pts {
+                    return Err("尚未滿足前置欄位天賦點數");
+                }
+                let need = anc_max.saturating_sub(anc_cur);
+                if sim_total_spent + (need as u32) > MAX_TOTAL_TALENT_POINTS {
+                    return Err("剩餘天賦點數不足以點滿前置連線");
+                }
+                sim_slot_spent += need as u32;
+                sim_total_spent += need as u32;
+                plan.push(PlannedAllocStep {
+                    x: anc.x,
+                    y: anc.y,
+                    is_reflected: false,
+                    from_points: anc_cur,
+                    to_points: anc_max,
+                });
+            }
+        }
+
+        let target_req_pts = (target.x as u32) * 3;
+        if sim_slot_spent < target_req_pts {
+            return Err("尚未滿足此欄位前置天賦點數");
+        }
+        if sim_total_spent + 1 > MAX_TOTAL_TALENT_POINTS {
+            return Err("已達總天賦點數上限（115 點）");
+        }
+        plan.push(PlannedAllocStep {
+            x: target.x,
+            y: target.y,
+            is_reflected: false,
+            from_points: cur_target,
+            to_points: cur_target + 1,
+        });
+        Ok(plan)
+    }
+
+    /// 執行含前置連線自動補滿的加點
+    pub fn allocate_node_with_prereqs(
+        &mut self,
+        slot_idx: usize,
+        x: u8,
+        y: u8,
+        is_reflected: bool,
+    ) -> Result<Vec<PlannedAllocStep>, &'static str> {
+        let nodes = self.resolved_nodes_for_slot(slot_idx);
+        let plan = self.plan_allocate_with_prereqs_in(slot_idx, &nodes, x, y, is_reflected)?;
+        for step in &plan {
+            let key = coord_key(step.x, step.y);
+            let map = if step.is_reflected {
+                &mut self.slots[slot_idx].allocated_reflected
+            } else {
+                &mut self.slots[slot_idx].allocated
+            };
+            map.insert(key, step.to_points);
+        }
+        Ok(plan)
     }
 
     pub fn allocate_node(&mut self, slot_idx: usize, x: u8, y: u8, is_reflected: bool) -> bool {
@@ -546,7 +725,7 @@ impl TalentBoard {
         else {
             return false;
         };
-        if self.can_allocate_node(slot_idx, node).is_err() {
+        if self.can_allocate_node_in(slot_idx, &nodes, node).is_err() {
             return false;
         }
         let key = coord_key(x, y);
@@ -566,12 +745,19 @@ impl TalentBoard {
             return false;
         }
         let nodes = self.resolved_nodes_for_slot(slot_idx);
-        // 模擬移除 1 點後檢查是否破壞其他真實節點依賴
-        if !is_reflected && cur == 1 {
-            for other in &nodes {
-                if !other.is_reflected && other.prereq == Some((x, y)) {
-                    if self.node_points(slot_idx, other.x, other.y, false) > 0 {
-                        return false;
+        // 模擬移除 1 點後檢查是否破壞其他真實節點的前置滿點依賴
+        if !is_reflected {
+            let cur_max = nodes
+                .iter()
+                .find(|n| !n.is_reflected && n.x == x && n.y == y)
+                .map(|n| n.effective_max_points)
+                .unwrap_or(1);
+            if cur.saturating_sub(1) < cur_max {
+                for other in &nodes {
+                    if !other.is_reflected && other.prereq == Some((x, y)) {
+                        if self.node_points(slot_idx, other.x, other.y, false) > 0 {
+                            return false;
+                        }
                     }
                 }
             }
@@ -630,6 +816,154 @@ impl TalentBoard {
             self.slots[slot_idx].core_24_id = None;
         }
         true
+    }
+
+    /// 計算右鍵退點計畫：若退點會使前置節點低於滿點，將自動連動退回所有相依的後續連線節點，並檢查剩餘欄位門檻
+    pub fn plan_deallocate_with_dependents(
+        &self,
+        slot_idx: usize,
+        x: u8,
+        y: u8,
+        is_reflected: bool,
+    ) -> Result<Vec<PlannedAllocStep>, &'static str> {
+        let nodes = self.resolved_nodes_for_slot(slot_idx);
+        self.plan_deallocate_with_dependents_in(slot_idx, &nodes, x, y, is_reflected)
+    }
+
+    pub fn plan_deallocate_with_dependents_in(
+        &self,
+        slot_idx: usize,
+        nodes: &[ResolvedTalentNode],
+        x: u8,
+        y: u8,
+        is_reflected: bool,
+    ) -> Result<Vec<PlannedAllocStep>, &'static str> {
+        let cur = self.node_points(slot_idx, x, y, is_reflected);
+        if cur == 0 {
+            return Err("此節點尚未投入點數");
+        }
+        if is_reflected {
+            return Ok(vec![PlannedAllocStep {
+                x,
+                y,
+                is_reflected: true,
+                from_points: cur,
+                to_points: cur - 1,
+            }]);
+        }
+
+        let cur_max = nodes
+            .iter()
+            .find(|n| !n.is_reflected && n.x == x && n.y == y)
+            .map(|n| n.effective_max_points)
+            .unwrap_or(1);
+
+        let mut plan: Vec<PlannedAllocStep> = Vec::new();
+        let mut removed_map: BTreeMap<(u8, u8), u8> = BTreeMap::new();
+        removed_map.insert((x, y), cur - 1);
+
+        // 若退 1 點後低於滿點，沿著連線向下收集所有已投入點數的相依子孫節點並歸零
+        if cur.saturating_sub(1) < cur_max {
+            let mut queue: std::collections::VecDeque<(u8, u8)> = std::collections::VecDeque::new();
+            let mut visited: BTreeSet<(u8, u8)> = BTreeSet::new();
+            queue.push_back((x, y));
+            visited.insert((x, y));
+
+            let mut dependents: Vec<(u8, u8, u8)> = Vec::new();
+            while let Some(parent_pos) = queue.pop_front() {
+                for other in nodes {
+                    if !other.is_reflected && other.prereq == Some(parent_pos) {
+                        let pos = (other.x, other.y);
+                        if visited.insert(pos) {
+                            let pts = self.node_points(slot_idx, other.x, other.y, false);
+                            if pts > 0 {
+                                dependents.push((other.x, other.y, pts));
+                                removed_map.insert(pos, 0);
+                                queue.push_back(pos);
+                            }
+                        }
+                    }
+                }
+            }
+            // 由最末端往回排入計畫
+            for (dx, dy, dpts) in dependents.into_iter().rev() {
+                plan.push(PlannedAllocStep {
+                    x: dx,
+                    y: dy,
+                    is_reflected: false,
+                    from_points: dpts,
+                    to_points: 0,
+                });
+            }
+        }
+
+        plan.push(PlannedAllocStep {
+            x,
+            y,
+            is_reflected: false,
+            from_points: cur,
+            to_points: cur - 1,
+        });
+
+        // 驗證退點後所有剩餘仍有點數的真實節點是否仍滿足欄位門檻（col * 3）
+        for other in nodes {
+            if !other.is_reflected && other.x > 0 {
+                let sim_pts = removed_map
+                    .get(&(other.x, other.y))
+                    .copied()
+                    .unwrap_or_else(|| self.node_points(slot_idx, other.x, other.y, false));
+                if sim_pts > 0 {
+                    let mut pts_before_col: u32 = 0;
+                    for (k, &v) in &self.slots[slot_idx].allocated {
+                        if let Some((kx, ky)) = parse_coord_key(k) {
+                            let adj = removed_map.get(&(kx, ky)).copied().unwrap_or(v);
+                            if kx < other.x {
+                                pts_before_col += adj as u32;
+                            }
+                        }
+                    }
+                    if pts_before_col < (other.x as u32) * 3 {
+                        return Err("退點後將低於後續欄位前置點數門檻");
+                    }
+                }
+            }
+        }
+
+        Ok(plan)
+    }
+
+    /// 執行含相依連線自動連動退回的退點
+    pub fn deallocate_node_with_dependents(
+        &mut self,
+        slot_idx: usize,
+        x: u8,
+        y: u8,
+        is_reflected: bool,
+    ) -> Result<Vec<PlannedAllocStep>, &'static str> {
+        let nodes = self.resolved_nodes_for_slot(slot_idx);
+        let plan = self.plan_deallocate_with_dependents_in(slot_idx, &nodes, x, y, is_reflected)?;
+        for step in &plan {
+            let key = coord_key(step.x, step.y);
+            let map = if step.is_reflected {
+                &mut self.slots[slot_idx].allocated_reflected
+            } else {
+                &mut self.slots[slot_idx].allocated
+            };
+            if step.to_points == 0 {
+                map.remove(&key);
+            } else {
+                map.insert(key, step.to_points);
+            }
+        }
+        // 若總點數跌破 12 / 24，清除已不符條件的核心天賦
+        let spent_after = self.slots[slot_idx].points_spent();
+        if spent_after < 12 {
+            self.slots[slot_idx].core_12_id = None;
+        }
+        if spent_after < 24 {
+            self.slots[slot_idx].core_24_id = None;
+        }
+        Ok(plan)
     }
 
     pub fn select_tree(&mut self, slot_idx: usize, slug: &str) {
@@ -1063,5 +1397,96 @@ mod tests {
         assert_eq!(scale_affix_numbers("+9% 傷害", 3.0), "+27% 傷害");
         assert_eq!(scale_affix_numbers("+6% 攻擊速度\n-4 攻擊技能消耗", 2.0), "+12% 攻擊速度\n-8 攻擊技能消耗");
         assert_eq!(scale_affix_numbers("+9% 傷害", 1.5), "+13.5% 傷害");
+    }
+
+    #[test]
+    fn test_prereq_must_be_maxed_and_autofill_chain() {
+        let mut board = TalentBoard::default();
+        board.select_tree(0, "God_of_Might");
+        let nodes = board.resolved_nodes_for_slot(0);
+        // 找一組「前置節點上限 >= 2 且有連線後續節點」的配對（優先選欄位較低方便測試）
+        let child = nodes
+            .iter()
+            .filter(|n| !n.is_reflected)
+            .find(|n| {
+                n.prereq.is_some_and(|(px, py)| {
+                    nodes
+                        .iter()
+                        .any(|p| !p.is_reflected && p.x == px && p.y == py && p.effective_max_points >= 2)
+                })
+            })
+            .expect("linked node with multi-point prereq");
+        let (px, py) = child.prereq.unwrap();
+        let parent = nodes
+            .iter()
+            .find(|p| !p.is_reflected && p.x == px && p.y == py)
+            .unwrap();
+
+        // 若前置節點所在欄位 > 0，先用其他低欄節點把欄位門檻湊滿
+        let mut safety = 0;
+        while board.slots[0].points_spent() < (parent.x as u32) * 3 && safety < 50 {
+            safety += 1;
+            let cur_nodes = board.resolved_nodes_for_slot(0);
+            if let Some(filler) = cur_nodes.iter().find(|n| {
+                !n.is_reflected
+                    && (n.x, n.y) != (parent.x, parent.y)
+                    && (n.x, n.y) != (child.x, child.y)
+                    && board.can_allocate_node(0, n).is_ok()
+            }) {
+                assert!(board.allocate_node(0, filler.x, filler.y, false));
+            } else {
+                break;
+            }
+        }
+
+        // 1. 只給前置節點點 1 點（未滿）時，直接單點後續節點必須失敗
+        assert!(board.allocate_node(0, parent.x, parent.y, false));
+        assert!(board.node_points(0, parent.x, parent.y, false) < parent.effective_max_points);
+        assert!(board.can_allocate_node(0, child).is_err());
+        assert!(!board.allocate_node(0, child.x, child.y, false));
+
+        // 2. 透過 plan_allocate_with_prereqs 預覽：會把前置從 1 補到滿點，再替後續 +1
+        let plan = board
+            .plan_allocate_with_prereqs(0, child.x, child.y, false)
+            .expect("autofill plan should succeed");
+        assert!(plan.len() >= 2);
+        let p_step = plan.iter().find(|s| (s.x, s.y) == (parent.x, parent.y)).unwrap();
+        assert_eq!(p_step.from_points, 1);
+        assert_eq!(p_step.to_points, parent.effective_max_points);
+        let c_step = plan.last().unwrap();
+        assert_eq!((c_step.x, c_step.y), (child.x, child.y));
+        assert_eq!(c_step.to_points, 1);
+
+        // 3. 執行自動補滿加點
+        let applied = board
+            .allocate_node_with_prereqs(0, child.x, child.y, false)
+            .expect("autofill allocate should succeed");
+        assert_eq!(applied, plan);
+        assert_eq!(board.node_points(0, parent.x, parent.y, false), parent.effective_max_points);
+        assert_eq!(board.node_points(0, child.x, child.y, false), 1);
+
+        // 4. 後續節點有點數時，不可對前置節點退點（否則前置會低於滿點）
+        assert!(!board.deallocate_node(0, parent.x, parent.y, false));
+
+        // 5. 透過連動退點直接對前置節點退點：自動退回後續節點至 0 並替前置節點 -1
+        let dealloc_plan = board
+            .plan_deallocate_with_dependents(0, parent.x, parent.y, false)
+            .expect("cascade deallocate plan should succeed");
+        assert!(dealloc_plan.len() >= 2);
+        assert!(dealloc_plan
+            .iter()
+            .any(|s| (s.x, s.y) == (child.x, child.y) && s.to_points == 0));
+        assert!(dealloc_plan.iter().any(|s| {
+            (s.x, s.y) == (parent.x, parent.y) && s.to_points == parent.effective_max_points - 1
+        }));
+        let dealloc_applied = board
+            .deallocate_node_with_dependents(0, parent.x, parent.y, false)
+            .expect("cascade deallocate should succeed");
+        assert_eq!(dealloc_applied, dealloc_plan);
+        assert_eq!(board.node_points(0, child.x, child.y, false), 0);
+        assert_eq!(
+            board.node_points(0, parent.x, parent.y, false),
+            parent.effective_max_points - 1
+        );
     }
 }

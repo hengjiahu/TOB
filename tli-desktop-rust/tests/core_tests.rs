@@ -3323,3 +3323,477 @@ fn test_modular_skills_tags_icons_affixes_and_supports() {
         res.buckets.more_factor
     );
 }
+
+use tli_assistant::models::{GearAffixEntry, GearAffixSection};
+use tli_assistant::ocr::parse_affix_block;
+
+fn make_structured_gear(
+    slot: GearSlot,
+    name: &str,
+    base_stats: &str,
+    lines: &[(&str, GearAffixSection)],
+) -> EquipmentItem {
+    let mut structured = Vec::new();
+    let mut affixes = Vec::new();
+    for (txt, sec) in lines {
+        let entry = GearAffixEntry {
+            section: *sec,
+            tier: if *sec == GearAffixSection::TowerSequence {
+                "初階序列".to_string()
+            } else {
+                "T0".to_string()
+            },
+            lib: String::new(),
+            normal_template: txt.to_string(),
+            corroded_template: String::new(),
+            is_corroded: false,
+            values: Vec::new(),
+            family_idx: None,
+        };
+        let calc = entry.calc_text();
+        for mut a in parse_affix_block(&calc, 1.0, 0.85) {
+            a.verification_status = VerificationStatus::Verified;
+            affixes.push(a);
+        }
+        structured.push(entry);
+    }
+    EquipmentItem {
+        id: format!("test_{}", name),
+        slot,
+        name: name.to_string(),
+        base_type: "手槍".to_string(),
+        kind: GearKind::Crafted,
+        is_two_handed: false,
+        icon_url: String::new(),
+        req_level: 86,
+        corroded: false,
+        base_stats: base_stats.to_string(),
+        affixes,
+        structured_affixes: structured,
+    }
+}
+
+#[test]
+fn test_towering_presence_weapon_damage_conspire_and_together_no_double_count() {
+    let pistol_base = "178 - 178 物理傷害\n500 暴擊值\n1.5 攻擊速度";
+    let main_w = make_structured_gear(
+        GearSlot::WeaponMain,
+        "止戰之徒的短槍",
+        pistol_base,
+        &[
+            ("+130% 該裝備物理傷害", GearAffixSection::Prefix),
+            ("該裝備附加 49 - 59 點物理傷害", GearAffixSection::Prefix),
+        ],
+    );
+    let off_w = make_structured_gear(
+        GearSlot::WeaponOff,
+        "止戰之徒的短槍(副)",
+        pistol_base,
+        &[
+            ("+100% 該裝備物理傷害", GearAffixSection::Prefix),
+            ("該裝備附加 49 - 59 點物理傷害", GearAffixSection::Prefix),
+        ],
+    );
+
+    // 1. 僅主手 + 盛氣凌人：驗證本地點傷與本地%物理不重複計入全域
+    let mut ctx = BuildContext::blank();
+    ctx.main_skill.name = "靈視飛彈".to_string();
+    ctx.main_skill.is_spell = true;
+    ctx.main_skill.base_flat_min = 100.0;
+    ctx.main_skill.base_flat_max = 100.0;
+    ctx.main_skill.added_damage_effectiveness = 1.0;
+    ctx.equipped.insert(GearSlot::WeaponMain, main_w.clone());
+    ctx.custom_mods_text = "盛氣凌人".to_string();
+
+    let res_main = calculate_build_dps(&ctx, false);
+    // 主手武器均值 = (178 + 54) * (1 + 1.30) = 533.6
+    assert!(
+        (res_main.buckets.added_flat_avg - 533.6).abs() < 0.5,
+        "主手盛氣凌人附加點傷應為 533.6（不可重複計入本地 54 點傷），實際 {:.2}",
+        res_main.buckets.added_flat_avg
+    );
+    assert!(
+        res_main.buckets.total_inc_pct.abs() < 1e-3,
+        "武器本地 +130% 該裝備物理傷害不應洩漏到全域 Inc，實際 {:.2}%",
+        res_main.buckets.total_inc_pct
+    );
+
+    // 2. 雙持 + 群魔之手（額外 +50% 副手武器基礎傷害 + 合謀）+ 刀鋒行者·合力（60% 至最終）+ 高塔序列（額外 +10% 主手武器傷害）
+    let mut main_w_tower = main_w;
+    main_w_tower.structured_affixes.push(GearAffixEntry {
+        section: GearAffixSection::TowerSequence,
+        tier: "初階序列".to_string(),
+        lib: String::new(),
+        normal_template: "額外 +10% 主手武器傷害".to_string(),
+        corroded_template: String::new(),
+        is_corroded: false,
+        values: Vec::new(),
+        family_idx: None,
+    });
+    ctx.equipped.insert(GearSlot::WeaponMain, main_w_tower);
+    ctx.equipped.insert(GearSlot::WeaponOff, off_w);
+    ctx.equipped.insert(
+        GearSlot::Gloves,
+        make_structured_gear(
+            GearSlot::Gloves,
+            "群魔之手",
+            "",
+            &[
+                ("額外 +50% 副手武器基礎傷害", GearAffixSection::Base),
+                ("合謀", GearAffixSection::Base),
+            ],
+        ),
+    );
+    ctx.custom_mods_text =
+        "盛氣凌人\n【刀鋒行者·合力】雙持時，副手武器不參與攻擊；附加 60% 副手武器傷害至主手武器最終傷害"
+            .to_string();
+
+    let res_dual = calculate_build_dps(&ctx, false);
+    // 副手 = (178 + 54) * 2.0 * 1.5 = 696.0
+    // 合謀加入主手基礎 = 533.6 + 696.0 = 1229.6
+    // 高塔序列主手額外 +10% = 1229.6 * 1.10 = 1352.56
+    // 合力 +60% 副手至最終 = 1352.56 + 696.0 * 0.60 = 1770.16
+    assert!(
+        (res_dual.buckets.added_flat_avg - 1770.16).abs() < 0.6,
+        "雙持合謀+高塔+合力後盛氣凌人附加點傷應為 1770.16，實際 {:.2}",
+        res_dual.buckets.added_flat_avg
+    );
+    assert!(
+        res_dual.buckets.total_inc_pct.abs() < 1e-3,
+        "雙持本地武器%物理傷害不應洩漏到全域 Inc，實際 {:.2}%",
+        res_dual.buckets.total_inc_pct
+    );
+}
+
+#[test]
+fn test_weapon_local_crit_rating_and_attack_speed_with_fiend_hands() {
+    let pistol_base = "178 - 178 物理傷害\n500 暴擊值\n1.5 攻擊速度";
+    let main_w = make_structured_gear(
+        GearSlot::WeaponMain,
+        "止戰之徒的短槍",
+        pistol_base,
+        &[
+            ("+64% 該裝備攻擊暴擊值", GearAffixSection::Suffix),
+            ("+80% 該裝備物理傷害；-20% 該裝備攻擊暴擊值", GearAffixSection::TowerSequence),
+            ("+20% 該裝備攻擊速度", GearAffixSection::Suffix),
+        ],
+    );
+
+    // 1. 法術 + 盛氣凌人：主手本地暴擊值 = 500 * (1 + 0.64 - 0.20) = 720，75% 轉移 = +540 -> 基礎暴擊值 1040
+    let mut spell_ctx = BuildContext::blank();
+    spell_ctx.main_skill.name = "靈視飛彈".to_string();
+    spell_ctx.main_skill.is_spell = true;
+    spell_ctx.main_skill.base_flat_min = 100.0;
+    spell_ctx.main_skill.base_flat_max = 100.0;
+    spell_ctx.equipped.insert(GearSlot::WeaponMain, main_w.clone());
+    spell_ctx.custom_mods_text = "盛氣凌人".to_string();
+
+    let r1 = calculate_build_dps(&spell_ctx, false);
+    assert!(
+        (r1.buckets.base_crit_rating_sum - 1040.0).abs() < 0.5,
+        "盛氣凌人應將主手暴擊值 720 的 75% (+540) 加至法術基礎 500 = 1040，實際 {:.2}",
+        r1.buckets.base_crit_rating_sum
+    );
+    assert!(
+        r1.buckets.crit_rating_inc_pct.abs() < 1e-3,
+        "本地該裝備攻擊暴擊值不應重複計入全域暴擊值%，實際 {:.2}%",
+        r1.buckets.crit_rating_inc_pct
+    );
+
+    // 加上群魔之手 +32% 主手武器暴擊值 -> 720 * 1.32 = 950.4，75% = 712.8 -> 基礎暴擊值 1212.8
+    spell_ctx.equipped.insert(
+        GearSlot::Gloves,
+        make_structured_gear(
+            GearSlot::Gloves,
+            "群魔之手",
+            "",
+            &[("+32% 主手武器暴擊值", GearAffixSection::Base)],
+        ),
+    );
+    let r1b = calculate_build_dps(&spell_ctx, false);
+    assert!(
+        (r1b.buckets.base_crit_rating_sum - 1212.8).abs() < 0.6,
+        "含群魔之手 +32% 主手武器暴擊值後基礎暴擊值應為 1212.8，實際 {:.2}",
+        r1b.buckets.base_crit_rating_sum
+    );
+
+    // 2. 攻擊技能：本地 +20% 該裝備攻擊速度 -> 1.5 * 1.2 = 1.80，且不重複計入全域攻速%
+    let mut atk_ctx = BuildContext::blank();
+    atk_ctx.main_skill.name = "烈焰斬".to_string();
+    atk_ctx.main_skill.is_spell = false;
+    atk_ctx.main_skill.base_flat_min = 100.0;
+    atk_ctx.main_skill.base_flat_max = 100.0;
+    atk_ctx.main_skill.base_speed = 1.0;
+    atk_ctx.equipped.insert(GearSlot::WeaponMain, main_w);
+
+    let r2 = calculate_build_dps(&atk_ctx, false);
+    assert!(
+        (r2.buckets.effective_speed - 1.80).abs() < 1e-3,
+        "攻擊技能應使用本地縮放後武器攻速 1.80，實際 {:.3}",
+        r2.buckets.effective_speed
+    );
+    assert!(
+        r2.buckets.total_speed_inc_pct.abs() < 1e-3,
+        "本地該裝備攻擊速度不應重複計入全域攻速%，實際 {:.2}%",
+        r2.buckets.total_speed_inc_pct
+    );
+
+    // 加上群魔之手「武器攻擊速度固定為 1.35」覆寫本地攻速
+    atk_ctx.equipped.insert(
+        GearSlot::Gloves,
+        make_structured_gear(
+            GearSlot::Gloves,
+            "群魔之手",
+            "",
+            &[("武器攻擊速度固定為 1.35", GearAffixSection::Base)],
+        ),
+    );
+    let r3 = calculate_build_dps(&atk_ctx, false);
+    assert!(
+        (r3.buckets.effective_speed - 1.35).abs() < 1e-3,
+        "武器攻擊速度固定為 1.35 應正確覆寫本地攻速，實際 {:.3}",
+        r3.buckets.effective_speed
+    );
+}
+
+#[test]
+fn test_granted_supports_tower_sequence_and_skill_level_rules() {
+    let pistol_base = "178 - 178 物理傷害\n500 暴擊值\n1.5 攻擊速度";
+    let main_w = make_structured_gear(
+        GearSlot::WeaponMain,
+        "止戰之徒的短槍",
+        pistol_base,
+        &[
+            ("核心技能被 10 等級的疾風投射輔助", GearAffixSection::Base),
+            ("核心技能被 25 級的散射輔助", GearAffixSection::TowerSequence),
+            ("額外 +8% 主手武器傷害", GearAffixSection::TowerSequence),
+        ],
+    );
+    let off_w = make_structured_gear(
+        GearSlot::WeaponOff,
+        "止戰之徒的短槍(副)",
+        pistol_base,
+        &[("核心技能被 10 級的速決輔助", GearAffixSection::Base)],
+    );
+
+    let mut ctx = BuildContext::blank();
+    ctx.main_skill.name = "靈視飛彈".to_string();
+    ctx.main_skill.is_spell = true;
+    ctx.main_skill.base_flat_min = 100.0;
+    ctx.main_skill.base_flat_max = 100.0;
+    ctx.equipped.insert(GearSlot::WeaponMain, main_w);
+    ctx.equipped.insert(GearSlot::WeaponOff, off_w);
+    ctx.custom_mods_text = "+4 所有技能等級\n你擁有 20 級精密 法術增幅".to_string();
+
+    let res = calculate_build_dps(&ctx, false);
+
+    // 1. 確認三個賦予輔助技能都在 granted_supports 內且吃到 +4 所有技能等級
+    let gale = res
+        .granted_supports
+        .iter()
+        .find(|g| g.name == "疾風投射")
+        .expect("應偵測到賦予輔助：疾風投射");
+    assert_eq!(gale.base_level, 10);
+    assert_eq!(gale.effective_level, 14);
+
+    let quick = res
+        .granted_supports
+        .iter()
+        .find(|g| g.name == "速決")
+        .expect("應偵測到賦予輔助：速決");
+    assert_eq!(quick.base_level, 10);
+    assert_eq!(quick.effective_level, 14);
+
+    let split = res
+        .granted_supports
+        .iter()
+        .find(|g| g.name == "散射")
+        .expect("應偵測到高塔序列賦予輔助：散射");
+    assert_eq!(split.base_level, 25);
+    assert_eq!(split.effective_level, 29);
+
+    // 2. 驗證速決的 MoreSpeed 與疾風投射的投射物速度確實生效
+    assert!(
+        res.buckets.speed_more_factor > 1.15,
+        "速決輔助應提供 More 攻擊和施法速度，實際 ×{:.3}",
+        res.buckets.speed_more_factor
+    );
+    assert!(
+        res.sheet.proj_speed_inc_pct > 15.0,
+        "疾風投射輔助應提供投射物速度，實際 +{:.1}%",
+        res.sheet.proj_speed_inc_pct
+    );
+
+    // 3. 驗證「你擁有 20 級精密 法術增幅」維持固定 Lv.20，不受 +4 所有技能等級影響
+    let granted_aura = res
+        .sheet
+        .aura_statuses
+        .iter()
+        .find(|a| a.name.contains("精密 法術增幅"))
+        .expect("應偵測到裝備賦予光環：精密 法術增幅");
+    assert_eq!(granted_aura.base_level, 20);
+    assert_eq!(granted_aura.level_bonus, 0);
+    assert_eq!(granted_aura.effective_level, 20);
+
+    // 4. 再加上 +6 投射物技能等級：疾風投射與散射（皆具投射物標籤）再升 6 級，速決不變，且 DPS 提升
+    ctx.custom_mods_text
+        .push_str("\n+6 投射物技能等級");
+    let res_more_lv = calculate_build_dps(&ctx, false);
+    let gale2 = res_more_lv
+        .granted_supports
+        .iter()
+        .find(|g| g.name == "疾風投射")
+        .unwrap();
+    assert_eq!(gale2.effective_level, 20, "疾風投射應再吃 +6 投射物技能等級變成 Lv.20");
+    let split2 = res_more_lv
+        .granted_supports
+        .iter()
+        .find(|g| g.name == "散射")
+        .unwrap();
+    assert_eq!(split2.effective_level, 35, "散射應再吃 +6 投射物技能等級變成 Lv.35");
+    assert!(
+        res_more_lv.estimated_dps > res.estimated_dps,
+        "提高賦予輔助技能等級應提升總 DPS ({:.2} -> {:.2})",
+        res.estimated_dps,
+        res_more_lv.estimated_dps
+    );
+}
+
+#[test]
+fn test_effective_weapon_panel_cross_slot_bonuses() {
+    use tli_assistant::calculator::compute_effective_weapon_panel;
+
+    let pistol_base = "178 - 178 物理傷害\n500 暴擊值\n1.5 攻擊速度";
+    let main_w = make_structured_gear(
+        GearSlot::WeaponMain,
+        "止戰之徒的短槍",
+        pistol_base,
+        &[
+            ("+130% 該裝備物理傷害", GearAffixSection::Prefix),
+            ("該裝備附加 49 - 59 點物理傷害", GearAffixSection::Prefix),
+            ("+64% 該裝備攻擊暴擊值", GearAffixSection::Suffix),
+            ("額外 +10% 主手武器傷害", GearAffixSection::TowerSequence),
+        ],
+    );
+    let off_w = make_structured_gear(
+        GearSlot::WeaponOff,
+        "止戰之徒的短槍(副)",
+        pistol_base,
+        &[
+            ("+100% 該裝備物理傷害", GearAffixSection::Prefix),
+            ("該裝備附加 49 - 59 點物理傷害", GearAffixSection::Prefix),
+        ],
+    );
+
+    let mut ctx = BuildContext::blank();
+    ctx.equipped.insert(GearSlot::WeaponMain, main_w.clone());
+    ctx.equipped.insert(GearSlot::WeaponOff, off_w.clone());
+    ctx.equipped.insert(
+        GearSlot::Gloves,
+        make_structured_gear(
+            GearSlot::Gloves,
+            "群魔之手",
+            "",
+            &[
+                ("額外 +50% 副手武器基礎傷害", GearAffixSection::Base),
+                ("合謀", GearAffixSection::Base),
+                ("+32% 主手武器暴擊值", GearAffixSection::Base),
+                ("武器攻擊速度固定為 1.35", GearAffixSection::Base),
+            ],
+        ),
+    );
+    ctx.custom_mods_text =
+        "【刀鋒行者·合力】雙持時，副手武器不參與攻擊；附加 60% 副手武器傷害至主手武器最終傷害"
+            .to_string();
+
+    // 1. 主手面板應顯示：本地 533.6 + 合謀 696.0 -> ×1.10 = 1352.56 + 合力 417.6 = 1770.16
+    let main_panel = compute_effective_weapon_panel(&ctx, GearSlot::WeaponMain, &main_w);
+    let main_local_avg = (main_panel.local_dmg[0].0 + main_panel.local_dmg[0].1) * 0.5;
+    let main_final_avg = (main_panel.final_dmg[0].0 + main_panel.final_dmg[0].1) * 0.5;
+    assert!((main_local_avg - 533.6).abs() < 0.5, "主手本地均傷應為 533.6，實際 {:.2}", main_local_avg);
+    assert!((main_final_avg - 1770.16).abs() < 0.6, "主手最終均傷應為 1770.16，實際 {:.2}", main_final_avg);
+    // 主手暴擊值 = 500 * 1.64 * 1.32 = 1082.4
+    assert!((main_panel.final_crit_rating - 1082.4).abs() < 0.5, "主手最終暴擊值應為 1082.4，實際 {:.2}", main_panel.final_crit_rating);
+    assert_eq!(main_panel.final_attack_speed, Some(1.35));
+    assert!(main_panel.active_modifiers.iter().any(|m| m.contains("合謀")));
+    assert!(main_panel.active_modifiers.iter().any(|m| m.contains("合力")));
+
+    // 2. 副手面板應顯示：本地 464.0 × 1.50（群魔之手副手基礎傷害 +50%）= 696.0
+    let off_panel = compute_effective_weapon_panel(&ctx, GearSlot::WeaponOff, &off_w);
+    let off_final_avg = (off_panel.final_dmg[0].0 + off_panel.final_dmg[0].1) * 0.5;
+    assert!((off_final_avg - 696.0).abs() < 0.5, "副手最終均傷應為 696.0，實際 {:.2}", off_final_avg);
+}
+
+#[test]
+fn test_dual_kismet_wraith_and_audit() {
+    use tli_assistant::pacts::evaluate_pact_board;
+    use tli_assistant::tlidb_pacts::{DestinyType, DESTINY_DEFS};
+
+    // 1. 驗證「附加25%非腐蝕傷害的腐蝕傷害」正確解析為 gain_non_erosion_to_erosion
+    let parsed = parse_affix_line("附加25%非腐蝕傷害的腐蝕傷害", 0.96, 0.85);
+    assert_eq!(parsed.bucket, DamageBucket::GainAsExtra);
+    assert_eq!(parsed.stat_id.as_deref(), Some("gain_non_erosion_to_erosion"));
+    assert_eq!(parsed.values, vec![25.0]);
+
+    // 2. 實戰裝備一對「雙生天命：伥鬼」到天命盤，對比純火焰法術 DPS 應增加 25%（在同抗性無穿透基準下）
+    let mut base_ctx = BuildContext::blank();
+    base_ctx.main_skill.name = "裂變火球".to_string();
+    base_ctx.main_skill.is_spell = true;
+    base_ctx.main_skill.base_flat_min = 100.0;
+    base_ctx.main_skill.base_flat_max = 100.0;
+    base_ctx.custom_mods_text = "附加 100 - 100 點火焰傷害".to_string();
+    let base_res = calculate_build_dps(&base_ctx, false);
+
+    let mut wraith_ctx = base_ctx.clone();
+    wraith_ctx.pact_board.sectors[0].ring_overrides[2] = Some("dual_kismet_wraith".to_string());
+    wraith_ctx.pact_board.sectors[1].ring_overrides[2] = Some("dual_kismet_wraith".to_string());
+    let eval = evaluate_pact_board(&wraith_ctx.pact_board);
+    assert!(
+        eval.effects.iter().any(|e| e.active && e.title.contains("倀鬼")),
+        "成對安裝雙生天命：倀鬼應標記為 active"
+    );
+    let wraith_res = calculate_build_dps(&wraith_ctx, false);
+    assert!(
+        wraith_res.estimated_dps > base_res.estimated_dps * 1.24,
+        "雙生天命：伥鬼應額外附加 25% 非腐蝕傷害為腐蝕傷害，實際 DPS {:.2} vs 基準 {:.2}",
+        wraith_res.estimated_dps,
+        base_res.estimated_dps
+    );
+
+    // 3. 盤點全部 54 個雙生天命的解析狀況（供報告與後續補齊）
+    let mut fully_parsed = Vec::new();
+    let mut partially_parsed = Vec::new();
+    let mut unclassified = Vec::new();
+    for d in DESTINY_DEFS.iter().filter(|d| d.destiny_type == DestinyType::DualKismet) {
+        let clean = d
+            .affix_text
+            .replace("如果契約板上存在兩個該天命，啟動以下效果：\n", "")
+            .replace("如果契約板上存在兩個該天命，啟動以下效果：", "");
+        let affixes = tli_assistant::ocr::parse_affix_block(&clean, 0.96, 0.85);
+        let ok_cnt = affixes
+            .iter()
+            .filter(|a| a.bucket != DamageBucket::Unclassified)
+            .count();
+        let bad_cnt = affixes
+            .iter()
+            .filter(|a| a.bucket == DamageBucket::Unclassified)
+            .count();
+        if bad_cnt == 0 && ok_cnt > 0 {
+            fully_parsed.push(d.name);
+        } else if ok_cnt > 0 {
+            partially_parsed.push(d.name);
+        } else {
+            unclassified.push(d.name);
+        }
+    }
+    println!(
+        "DualKismet audit: total={}, full={}, partial={}, unclassified={}",
+        fully_parsed.len() + partially_parsed.len() + unclassified.len(),
+        fully_parsed.len(),
+        partially_parsed.len(),
+        unclassified.len()
+    );
+    println!("FULL: {:?}", fully_parsed);
+    println!("PARTIAL: {:?}", partially_parsed);
+    println!("UNCLASSIFIED: {:?}", unclassified);
+}

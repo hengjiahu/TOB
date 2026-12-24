@@ -47,6 +47,15 @@ use crate::ui_widgets::{
 };
 use eframe::egui;
 
+/// 統一格式化具備上限的百分比數值：溢出時顯示 `(總 X%)`。
+fn format_capped_pct(eff: f64, uncapped: f64, cap: f64, decimals: usize) -> String {
+    if uncapped > cap + 0.05 {
+        format!("{:.*}% (總 {:.*}%)", decimals, eff, decimals, uncapped)
+    } else {
+        format!("{:.*}%", decimals, eff)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavPage {
     Armory,
@@ -236,6 +245,8 @@ struct DummySimState {
     hit_accumulator: f64,
     sample_accumulator: f64,
     peak_sample_accumulator: f64,
+    /// 上次觸發「近 5 秒內 1 秒累積總傷新高（無上限／邪龍基準）」紅字的模擬時間
+    last_red_peak_time: f64,
     hit_flash: f32,
     rng_state: u64,
     recent_hits: VecDeque<(f64, f64)>,
@@ -259,6 +270,7 @@ impl Default for DummySimState {
             hit_accumulator: 0.0,
             sample_accumulator: 0.0,
             peak_sample_accumulator: 0.0,
+            last_red_peak_time: -1.0,
             hit_flash: 0.0,
             rng_state: 0x9E37_79B9_7F4A_7C15,
             recent_hits: VecDeque::new(),
@@ -280,6 +292,7 @@ impl DummySimState {
         self.hit_accumulator = 0.0;
         self.sample_accumulator = 0.0;
         self.peak_sample_accumulator = 0.0;
+        self.last_red_peak_time = -1.0;
         self.hit_flash = 0.0;
         self.recent_hits.clear();
         self.recent_1s_samples.clear();
@@ -360,7 +373,7 @@ impl DummySimState {
         // Update floating text animations even on small dt
         for f in &mut self.floating_nums {
             f.age += real_dt as f32;
-            f.y_offset += (real_dt as f32) * 44.0;
+            f.y_offset += (real_dt as f32) * 58.0;
         }
         self.floating_nums.retain(|f| f.age < f.max_age);
         self.hit_flash = (self.hit_flash - (real_dt as f32) * 5.0).max(0.0);
@@ -425,9 +438,32 @@ impl DummySimState {
             self.recent_hits.push_back((hit_t, dmg));
             self.hit_flash = 1.0;
 
-            // Spawn floating combat damage number (cap at 24 on screen for crisp readability)
-            if self.floating_nums.len() < 24 && (hits_to_fire <= 4 || i == hits_to_fire - 1 || is_double) {
-                let x_norm = 0.22 + (self.next_rand_f64() as f32) * 0.56;
+            // Spawn floating combat damage number (cap at 12 & maximize spacing so single hits stay legible)
+            if self.floating_nums.len() < 12 && (hits_to_fire <= 2 || i == hits_to_fire - 1 || is_double) {
+                let mut best_x = 0.5_f32;
+                let mut best_y = 0.0_f32;
+                let mut best_min_dist = -1.0_f32;
+                for _ in 0..8 {
+                    let cx = 0.12 + (self.next_rand_f64() as f32) * 0.76;
+                    let cy = -36.0 + (self.next_rand_f64() as f32) * 70.0;
+                    let min_d = if self.floating_nums.is_empty() {
+                        999.0
+                    } else {
+                        self.floating_nums
+                            .iter()
+                            .map(|f| {
+                                let dx = (cx - f.x_norm) * 240.0;
+                                let dy = (cy - f.y_offset) * 1.4;
+                                dx.hypot(dy)
+                            })
+                            .fold(f32::INFINITY, f32::min)
+                    };
+                    if min_d > best_min_dist {
+                        best_min_dist = min_d;
+                        best_x = cx;
+                        best_y = cy;
+                    }
+                }
                 let (label, color, font_size) = if is_double && is_crit {
                     (format!("{} 雙倍暴擊!!", format_dps_human(dmg)), egui::Color32::from_rgb(255, 118, 66), 17.0)
                 } else if is_double {
@@ -438,16 +474,17 @@ impl DummySimState {
                     (format_dps_human(dmg), TEXT_LIGHT, 13.0)
                 };
                 self.floating_nums.push(FloatingDmgText {
-                    x_norm,
-                    y_offset: 0.0,
+                    x_norm: best_x,
+                    y_offset: best_y,
                     age: 0.0,
-                    max_age: 1.05,
+                    max_age: 0.95,
                     text: label,
                     color,
                     font_size,
                 });
             }
         }
+
 
         // Trim rolling 5s hit window
         let cutoff_5s = self.elapsed_sec - 5.0;
@@ -463,7 +500,30 @@ impl DummySimState {
         self.peak_sample_accumulator += sim_dt;
         if self.peak_sample_accumulator >= 0.1 {
             self.peak_sample_accumulator = 0.0;
+            let prev_peak_1s = self
+                .recent_1s_samples
+                .iter()
+                .map(|(_, v)| *v)
+                .fold(0.0_f64, f64::max);
             let cur_1s = self.current_1s_dps();
+            // 遊戲內紅字模擬（無上限／邪龍基準）：刷新近 5 秒內的 1 秒累積總傷新高時跳出亮紅大字
+            if cur_1s > 0.0
+                && cur_1s > prev_peak_1s
+                && (self.last_red_peak_time < 0.0 || self.elapsed_sec - self.last_red_peak_time >= 0.35)
+            {
+                self.last_red_peak_time = self.elapsed_sec;
+                let rx = 0.30 + (self.next_rand_f64() as f32) * 0.40;
+                let ry = 22.0 + (self.next_rand_f64() as f32) * 26.0;
+                self.floating_nums.push(FloatingDmgText {
+                    x_norm: rx,
+                    y_offset: ry,
+                    age: 0.0,
+                    max_age: 1.25,
+                    text: format!("{} 1s總傷!", format_dps_human(cur_1s)),
+                    color: egui::Color32::from_rgb(255, 68, 78),
+                    font_size: 20.5,
+                });
+            }
             self.recent_1s_samples.push_back((self.elapsed_sec, cur_1s));
             while let Some(&(t, _)) = self.recent_1s_samples.front() {
                 if t < cutoff_5s {
@@ -1497,6 +1557,22 @@ impl TliDesktopApp {
                 main_supports.join("、")
             }
         );
+        if !self.cached_diff.sandbox_result.granted_supports.is_empty() {
+            let granted_strs: Vec<String> = self
+                .cached_diff
+                .sandbox_result
+                .granted_supports
+                .iter()
+                .map(|g| {
+                    if g.effective_level != g.base_level {
+                        format!("{} Lv.{}→Lv.{} [{}]", g.name, g.base_level, g.effective_level, g.source)
+                    } else {
+                        format!("{} Lv.{} [{}]", g.name, g.effective_level, g.source)
+                    }
+                })
+                .collect();
+            let _ = writeln!(out, "- 生效賦予輔助：{}", granted_strs.join("、"));
+        }
         // 其餘啟用主動技能
         let other_actives: Vec<String> = self
             .sandbox_bd
@@ -1730,11 +1806,12 @@ impl TliDesktopApp {
                 (100.0 - b.effective_crit_chance_pct).max(0.0)
             ));
         }
-        if b.double_damage_chance_pct > 100.0 {
+        if b.double_damage_chance_uncapped_pct > 100.05 {
             alerts.push(format!(
-                "⚠️ 雙倍傷害溢出：{:.1}%（超出 100% 上限 {:.1}%）",
+                "⚠️ 雙倍傷害溢出：{:.1}%（總 {:.1}%，超出 100% 上限 {:.1}%）",
                 b.double_damage_chance_pct,
-                b.double_damage_chance_pct - 100.0
+                b.double_damage_chance_uncapped_pct,
+                b.double_damage_chance_uncapped_pct - 100.0
             ));
         } else {
             alerts.push(format!(
@@ -1743,45 +1820,91 @@ impl TliDesktopApp {
                 (100.0 - b.double_damage_chance_pct).max(0.0)
             ));
         }
-        for (label, cur, cap) in [
-            ("火抗", s.fire_res_pct, s.fire_res_cap),
-            ("冰抗", s.cold_res_pct, s.cold_res_cap),
-            ("電抗", s.lightning_res_pct, s.lightning_res_cap),
-            ("蝕抗", s.erosion_res_pct, s.erosion_res_cap),
+        for (label, eff, uncapped, cap) in [
+            ("火抗", s.fire_res_pct, s.fire_res_uncapped_pct, s.fire_res_cap),
+            ("冰抗", s.cold_res_pct, s.cold_res_uncapped_pct, s.cold_res_cap),
+            ("電抗", s.lightning_res_pct, s.lightning_res_uncapped_pct, s.lightning_res_cap),
+            ("蝕抗", s.erosion_res_pct, s.erosion_res_uncapped_pct, s.erosion_res_cap),
         ] {
-            if cur < cap - 0.5 {
+            if eff < cap - 0.5 {
                 alerts.push(format!(
                     "⚠️ {}未滿：{:.0}% / 上限 {:.0}%（缺口 {:.0}%）",
                     label,
-                    cur,
+                    eff,
                     cap,
-                    cap - cur
+                    cap - eff
                 ));
-            } else if cur > cap + 15.0 {
-                alerts.push(format!(
-                    "⚠️ {}明顯溢出：{:.0}% / 上限 {:.0}%（多出 {:.0}%，可挪用詞綴）",
-                    label,
-                    cur,
-                    cap,
-                    cur - cap
-                ));
+            } else if uncapped > eff + 0.5 {
+                let overflow = uncapped - eff;
+                if overflow > 15.0 {
+                    alerts.push(format!(
+                        "⚠️ {}明顯溢出：{:.0}%({:.0}%) / 上限 {:.0}%（多出 {:.0}%，可挪用詞綴）",
+                        label, eff, uncapped, cap, overflow
+                    ));
+                } else {
+                    alerts.push(format!(
+                        "- {}達標：{:.0}%({:.0}%) / 上限 {:.0}%（超出 {:.0}%）",
+                        label, eff, uncapped, cap, overflow
+                    ));
+                }
             } else {
-                alerts.push(format!("- {}達標：{:.0}% / 上限 {:.0}%", label, cur, cap));
+                alerts.push(format!("- {}達標：{:.0}% / 上限 {:.0}%", label, eff, cap));
             }
         }
-        if s.attack_block_pct > s.block_cap_pct + 0.5 || s.spell_block_pct > s.block_cap_pct + 0.5
+        if s.attack_block_uncapped_pct > s.block_cap_pct + 0.5
+            || s.spell_block_uncapped_pct > s.block_cap_pct + 0.5
         {
             alerts.push(format!(
-                "⚠️ 格擋率溢出：攻格 {:.1}% / 法格 {:.1}%（上限 {:.0}%）",
-                s.attack_block_pct, s.spell_block_pct, s.block_cap_pct
+                "⚠️ 格擋率溢出：攻格 {:.1}%（總 {:.1}%）/ 法格 {:.1}%（總 {:.1}%）（上限 {:.0}%）",
+                s.attack_block_pct,
+                s.attack_block_uncapped_pct,
+                s.spell_block_pct,
+                s.spell_block_uncapped_pct,
+                s.block_cap_pct
             ));
         }
-        if s.ailment_avoid_pct > 100.5 {
+        if s.block_ratio_uncapped_pct > s.block_ratio_cap_pct + 0.5 {
             alerts.push(format!(
-                "⚠️ 避免元素異常溢出：{:.1}%（超出 100% 上限 {:.1}%）",
-                s.ailment_avoid_pct,
-                s.ailment_avoid_pct - 100.0
+                "⚠️ 格擋比例溢出：{:.1}%（總 {:.1}%，上限 {:.0}%）",
+                s.block_ratio_pct,
+                s.block_ratio_uncapped_pct,
+                s.block_ratio_cap_pct
             ));
+        }
+        if s.ailment_avoid_uncapped_pct > 100.5 {
+            alerts.push(format!(
+                "⚠️ 避免元素異常溢出：{:.1}%（總 {:.1}%，上限 100%）",
+                s.ailment_avoid_pct,
+                s.ailment_avoid_uncapped_pct
+            ));
+        }
+        if s.armor_phys_mit_raw_pct > 80.5 {
+            alerts.push(format!(
+                "⚠️ 護甲物理減免溢出：{:.1}%（總 {:.1}%，上限 80%）",
+                s.armor_phys_mit_pct,
+                s.armor_phys_mit_raw_pct
+            ));
+        }
+        if s.dodge_raw_pct > s.dodge_cap_pct + 0.5 {
+            alerts.push(format!(
+                "⚠️ 閃避率溢出：{:.1}%（總 {:.1}%，上限 {:.0}%）",
+                s.attack_dodge_pct,
+                s.dodge_raw_pct,
+                s.dodge_cap_pct
+            ));
+        }
+        for (label, eff, uncapped) in [
+            ("全域傷害減免", s.global_dr_pct, s.global_dr_uncapped_pct),
+            ("物理傷害減免", s.phys_dr_pct, s.phys_dr_uncapped_pct),
+            ("元素傷害減免", s.elem_dr_pct, s.elem_dr_uncapped_pct),
+            ("擊中傷害減免", s.hit_dr_pct, s.hit_dr_uncapped_pct),
+        ] {
+            if uncapped > 90.5 {
+                alerts.push(format!(
+                    "⚠️ {}溢出：{:.1}%（總 {:.1}%，超出 90% 上限 {:.1}%）",
+                    label, eff, uncapped, uncapped - 90.0
+                ));
+            }
         }
         let over_auras: Vec<&str> = s
             .aura_statuses
@@ -2325,7 +2448,15 @@ impl TliDesktopApp {
                                     self.run_image_ocr(ctx, GearSlot::WeaponMain, res);
                                 }
 
-                                if ui.button("💾 匯出").clicked() {
+                                let export_btn = egui::Button::new(
+                                    egui::RichText::new("💾 匯出")
+                                        .color(ARCANE_CYAN)
+                                        .strong(),
+                                )
+                                .fill(egui::Color32::from_rgb(20, 42, 54))
+                                .stroke(egui::Stroke::new(1.2_f32, ARCANE_CYAN))
+                                .rounding(egui::Rounding::same(5.0));
+                                if ui.add(export_btn).clicked() {
                                     let export_dir = default_export_dir();
                                     if let Some(path) = rfd::FileDialog::new()
                                         .set_directory(&export_dir)
@@ -2339,7 +2470,15 @@ impl TliDesktopApp {
                                         }
                                     }
                                 }
-                                if ui.button("📂 匯入").clicked() {
+                                let import_btn = egui::Button::new(
+                                    egui::RichText::new("📂 匯入")
+                                        .color(GREEN_UP)
+                                        .strong(),
+                                )
+                                .fill(egui::Color32::from_rgb(20, 44, 34))
+                                .stroke(egui::Stroke::new(1.2_f32, GREEN_UP))
+                                .rounding(egui::Rounding::same(5.0));
+                                if ui.add(import_btn).clicked() {
                                     let export_dir = default_export_dir();
                                     if let Some(path) = rfd::FileDialog::new()
                                         .set_directory(&export_dir)
@@ -2416,14 +2555,18 @@ impl TliDesktopApp {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add(
                             egui::Label::new(
-                                egui::RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
+                                egui::RichText::new(crate::season::version_with_season())
                                     .color(EMBER_GOLD)
                                     .strong()
                                     .size(scaled_size(ui, 11.5)),
                             )
                             .wrap_mode(egui::TextWrapMode::Extend),
                         )
-                        .on_hover_text("目前執行檔版本號（與 Cargo.toml / Git Tag 同步）");
+                        .on_hover_text(format!(
+                            "目前執行檔版本號與賽季資料基準（{} · {}）",
+                            crate::season::TLIDB_SEASON_FILTER,
+                            crate::season::SEASON_DATA_STATUS
+                        ));
                         ui.separator();
                         ui.checkbox(&mut self.include_unverified, "模擬包含 Unverified");
                         ui.separator();
@@ -3771,6 +3914,85 @@ impl TliDesktopApp {
                 });
         });
 
+        // 主技能面板下方顯示生效的賦予輔助技能（固定深色 hex 色碼，含圖示、名稱與有效等級）
+        let granted_list = self.cached_diff.sandbox_result.granted_supports.clone();
+        if !granted_list.is_empty() {
+            ui.add_space(6.0);
+            egui::Frame::none()
+                .fill(BG_INNER_CARD)
+                .stroke(egui::Stroke::new(1.0_f32, STEEL_BORDER))
+                .rounding(egui::Rounding::same(6.0))
+                .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+                .show(ui, |ui| {
+                    ui.colored_label(
+                        ARCANE_CYAN,
+                        egui::RichText::new("✨ 生效的賦予輔助技能（核心技能）")
+                            .strong()
+                            .size(scaled_size(ui, 11.2)),
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(6.0, 5.0);
+                        for gs in &granted_list {
+                            let lv_text = if gs.effective_level != gs.base_level {
+                                format!("Lv.{} → Lv.{}", gs.base_level, gs.effective_level)
+                            } else {
+                                format!("Lv.{}", gs.effective_level)
+                            };
+                            let lv_color = if gs.effective_level > gs.base_level {
+                                GREEN_UP
+                            } else {
+                                EMBER_GOLD
+                            };
+                            let tip = format!(
+                                "{}\n來源：{}\n基礎 Lv.{}，技能等級加成 {:+} → 有效 Lv.{}",
+                                gs.name, gs.source, gs.base_level, gs.level_bonus, gs.effective_level
+                            );
+                            let resp = egui::Frame::none()
+                                .fill(STEEL_DARK)
+                                .stroke(egui::Stroke::new(1.0_f32, STEEL_BORDER))
+                                .rounding(egui::Rounding::same(5.0))
+                                .inner_margin(egui::Margin::symmetric(6.0, 3.0))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 5.0;
+                                        let (icon_rect, _) = ui.allocate_exact_size(
+                                            egui::vec2(20.0, 20.0),
+                                            egui::Sense::hover(),
+                                        );
+                                        if let Some(tex) = self
+                                            .icon_cache
+                                            .get_or_request(ui.ctx(), &gs.icon_url)
+                                        {
+                                            paint_image_contain(ui, tex, icon_rect, 3.0);
+                                        } else {
+                                            ui.painter().rect_filled(
+                                                icon_rect,
+                                                egui::Rounding::same(3.0),
+                                                BG_INNER_CARD,
+                                            );
+                                        }
+                                        ui.colored_label(
+                                            TEXT_LIGHT,
+                                            egui::RichText::new(&gs.name)
+                                                .strong()
+                                                .size(scaled_size(ui, 11.2)),
+                                        );
+                                        ui.colored_label(
+                                            lv_color,
+                                            egui::RichText::new(&lv_text)
+                                                .strong()
+                                                .size(scaled_size(ui, 10.8)),
+                                        );
+                                    });
+                                })
+                                .response;
+                            resp.on_hover_text(tip);
+                        }
+                    });
+                });
+        }
+
         if let Some(sref) = clicked_select {
             self.selected_skill = sref;
         }
@@ -4420,35 +4642,65 @@ impl TliDesktopApp {
 
         // 3. 抗性
         render_section(ui, "抗性", &|ui| {
+            let fmt_res = |eff: f64, uncapped: f64, cap: f64| -> String {
+                if uncapped.round() > eff.round() {
+                    format!("{:.0}%({:.0}%)", eff, uncapped)
+                } else {
+                    format!("{:.0}% (上限 {:.0}%)", eff, cap)
+                }
+            };
+            let fmt_res_tip = |label: &str, eff: f64, uncapped: f64, cap: f64, extra: &str| -> String {
+                if uncapped.round() > eff.round() {
+                    if extra.is_empty() {
+                        format!(
+                            "{}: 有效 {:.0}% / 實際 {:.0}%（上限 {:.0}%，超出 {:.0}%）",
+                            label, eff, uncapped, cap, uncapped - eff
+                        )
+                    } else {
+                        format!(
+                            "{}: 有效 {:.0}% / 實際 {:.0}%（上限 {:.0}%，超出 {:.0}%）\n{}",
+                            label, eff, uncapped, cap, uncapped - eff, extra
+                        )
+                    }
+                } else {
+                    extra.to_string()
+                }
+            };
             render_attr_row(
                 ui,
                 "火焰抗性",
-                &format!("{:.0}% (上限 {:.0}%)", sh.fire_res_pct, sh.fire_res_cap),
+                &fmt_res(sh.fire_res_pct, sh.fire_res_uncapped_pct, sh.fire_res_cap),
                 EMBER_ORANGE,
-                "",
+                &fmt_res_tip("火焰抗性", sh.fire_res_pct, sh.fire_res_uncapped_pct, sh.fire_res_cap, ""),
             );
             render_attr_row(
                 ui,
                 "冰冷抗性",
-                &format!("{:.0}% (上限 {:.0}%)", sh.cold_res_pct, sh.cold_res_cap),
+                &fmt_res(sh.cold_res_pct, sh.cold_res_uncapped_pct, sh.cold_res_cap),
                 ARCANE_CYAN,
-                "",
+                &fmt_res_tip("冰冷抗性", sh.cold_res_pct, sh.cold_res_uncapped_pct, sh.cold_res_cap, ""),
             );
             render_attr_row(
                 ui,
                 "閃電抗性",
-                &format!("{:.0}% (上限 {:.0}%)", sh.lightning_res_pct, sh.lightning_res_cap),
+                &fmt_res(sh.lightning_res_pct, sh.lightning_res_uncapped_pct, sh.lightning_res_cap),
                 EMBER_GOLD,
-                "",
+                &fmt_res_tip("閃電抗性", sh.lightning_res_pct, sh.lightning_res_uncapped_pct, sh.lightning_res_cap, ""),
             );
             render_attr_row(
                 ui,
                 "腐蝕抗性",
-                &format!("{:.0}% (上限 {:.0}%)", sh.erosion_res_pct, sh.erosion_res_cap),
+                &fmt_res(sh.erosion_res_pct, sh.erosion_res_uncapped_pct, sh.erosion_res_cap),
                 RARITY_PRECIOUS,
-                &format!(
-                    "腐蝕抗性: {:.0}%（編年史：每 1% 有效腐蝕抗性提供 +1% 避免元素異常機率）",
-                    sh.erosion_res_pct
+                &fmt_res_tip(
+                    "腐蝕抗性",
+                    sh.erosion_res_pct,
+                    sh.erosion_res_uncapped_pct,
+                    sh.erosion_res_cap,
+                    &format!(
+                        "腐蝕抗性: {:.0}%（編年史：每 1% 有效腐蝕抗性提供 +1% 避免元素異常機率）",
+                        sh.erosion_res_pct
+                    ),
                 ),
             );
         });
@@ -4610,9 +4862,9 @@ impl TliDesktopApp {
             render_attr_row(
                 ui,
                 "雙倍傷害機率",
-                &format!("{:.1}%", b.double_damage_chance_pct),
+                &format_capped_pct(b.double_damage_chance_pct, b.double_damage_chance_uncapped_pct, 100.0, 1),
                 if b.double_damage_chance_pct > 0.0 { EMBER_ORANGE } else { TEXT_LIGHT },
-                "",
+                "上限 100%（超過部分顯示總值與溢出量）",
             );
             render_attr_row(ui, "技能範圍加成", &format!("{:+.1}%", sh.skill_area_pct), TEXT_LIGHT, "");
             render_attr_row(ui, "投射物數量", &format!("{:+}", sh.projectile_count), TEXT_LIGHT, "");
@@ -4694,7 +4946,7 @@ impl TliDesktopApp {
             render_attr_row(
                 ui,
                 "護甲物理傷害減免",
-                &format!("{:.1}%", sh.armor_phys_mit_pct),
+                &format_capped_pct(sh.armor_phys_mit_pct, sh.armor_phys_mit_raw_pct, 80.0, 1),
                 EMBER_GOLD,
                 "編年史官方公式：護甲 / (0.9 × 護甲 + 30000)，上限 80%",
             );
@@ -4708,21 +4960,23 @@ impl TliDesktopApp {
             render_attr_row(ui, "閃避值", &format!("{:.0}", sh.evasion), GREEN_UP, "");
             render_attr_row(ui, "閃避值加成", &format!("{:+.1}%", sh.evasion_inc_pct), TEXT_MUTED, "");
             render_attr_row(ui, "閃避值額外加成", &format!("{:+.1}%", sh.evasion_more_pct), TEXT_MUTED, "");
-            render_attr_row(ui, "攻擊閃避率", &format!("{:.1}%", sh.attack_dodge_pct), TEXT_LIGHT, "");
-            render_attr_row(ui, "法術閃避率", &format!("{:.1}%", sh.spell_dodge_pct), TEXT_LIGHT, "");
+            render_attr_row(ui, "攻擊閃避率", &format_capped_pct(sh.attack_dodge_pct, sh.dodge_raw_pct, sh.dodge_cap_pct, 1), TEXT_LIGHT, &format!("預設上限 75%（目前上限 {:.0}%）", sh.dodge_cap_pct));
+            render_attr_row(ui, "法術閃避率", &format_capped_pct(sh.spell_dodge_pct, sh.dodge_raw_pct, sh.dodge_cap_pct, 1), TEXT_LIGHT, &format!("預設上限 75%（目前上限 {:.0}%）", sh.dodge_cap_pct));
             render_attr_row(ui, "格擋率上限", &format!("{:.0}%", sh.block_cap_pct), TEXT_MUTED, "");
-            render_attr_row(ui, "攻擊格擋率", &format!("{:.1}%", sh.attack_block_pct), TEXT_LIGHT, "");
-            render_attr_row(ui, "法術格擋率", &format!("{:.1}%", sh.spell_block_pct), TEXT_LIGHT, "");
-            render_attr_row(ui, "擊中傷害減免", &format!("{:.1}%", sh.hit_dr_pct), TEXT_LIGHT, "");
-            render_attr_row(ui, "全域傷害減免", &format!("{:.1}%", sh.global_dr_pct), TEXT_LIGHT, "");
-            render_attr_row(ui, "物理傷害減免", &format!("{:.1}%", sh.phys_dr_pct), TEXT_LIGHT, "");
-            render_attr_row(ui, "元素傷害減免", &format!("{:.1}%", sh.elem_dr_pct), TEXT_LIGHT, "");
+            render_attr_row(ui, "攻擊格擋率", &format_capped_pct(sh.attack_block_pct, sh.attack_block_uncapped_pct, sh.block_cap_pct, 1), TEXT_LIGHT, "");
+            render_attr_row(ui, "法術格擋率", &format_capped_pct(sh.spell_block_pct, sh.spell_block_uncapped_pct, sh.block_cap_pct, 1), TEXT_LIGHT, "");
+            render_attr_row(ui, "格擋比例上限", &format!("{:.0}%", sh.block_ratio_cap_pct), TEXT_MUTED, "預設 60%，最高 80%");
+            render_attr_row(ui, "格擋比例", &format_capped_pct(sh.block_ratio_pct, sh.block_ratio_uncapped_pct, sh.block_ratio_cap_pct, 1), TEXT_LIGHT, "基礎 30%");
+            render_attr_row(ui, "擊中傷害減免", &format_capped_pct(sh.hit_dr_pct, sh.hit_dr_uncapped_pct, 90.0, 1), TEXT_LIGHT, "上限 90%");
+            render_attr_row(ui, "全域傷害減免", &format_capped_pct(sh.global_dr_pct, sh.global_dr_uncapped_pct, 90.0, 1), TEXT_LIGHT, "上限 90%");
+            render_attr_row(ui, "物理傷害減免", &format_capped_pct(sh.phys_dr_pct, sh.phys_dr_uncapped_pct, 90.0, 1), TEXT_LIGHT, "上限 90%");
+            render_attr_row(ui, "元素傷害減免", &format_capped_pct(sh.elem_dr_pct, sh.elem_dr_uncapped_pct, 90.0, 1), TEXT_LIGHT, "上限 90%");
             render_attr_row(
                 ui,
                 "元素異常避免機率",
-                &format!("{:.0}%", sh.ailment_avoid_pct),
+                &format_capped_pct(sh.ailment_avoid_pct, sh.ailment_avoid_uncapped_pct, 100.0, 0),
                 RARITY_PRECIOUS,
-                "編年史官方規則：每 1% 有效腐蝕抗性提供 +1% 元素異常避免機率",
+                "編年史官方規則：每 1% 有效腐蝕抗性提供 +1% 元素異常避免機率，上限 100%",
             );
             render_attr_row(ui, "持續傷害減免", &format!("{:.1}%", sh.dot_dr_pct), TEXT_LIGHT, "");
         });
@@ -5163,7 +5417,16 @@ impl TliDesktopApp {
                         ui.horizontal(|ui| {
                             ui.colored_label(TEXT_MUTED, "├ 有效暴擊率");
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.colored_label(EMBER_GOLD, format!("{:.2}%", b.effective_crit_chance_pct));
+                                let uncapped_crit_pct = (res.sheet.effective_crit_rating / 100.0).max(0.0);
+                                let crit_label = if uncapped_crit_pct > 100.005 {
+                                    format!(
+                                        "{:.2}% (總 {:.2}%)",
+                                        b.effective_crit_chance_pct, uncapped_crit_pct
+                                    )
+                                } else {
+                                    format!("{:.2}%", b.effective_crit_chance_pct)
+                                };
+                                ui.colored_label(EMBER_GOLD, crit_label);
                             });
                         });
                         ui.horizontal(|ui| {
@@ -5266,10 +5529,10 @@ impl TliDesktopApp {
             ui,
             "calc_node_dbl",
             "6. 雙倍傷害 (Double)",
-            format!("×{:.3} ({:.0}%)", b.double_damage_factor, b.double_damage_chance_pct),
+            format!("×{:.3} ({})", b.double_damage_factor, format_capped_pct(b.double_damage_chance_pct, b.double_damage_chance_uncapped_pct, 100.0, 0)),
             EMBER_GOLD,
             diff.double_dmg_delta_pct,
-            &[("雙倍傷害機率", format!("{:.1}%", b.double_damage_chance_pct))],
+            &[("雙倍傷害機率", format_capped_pct(b.double_damage_chance_pct, b.double_damage_chance_uncapped_pct, 100.0, 1))],
             &res.sources.double_dmg,
         );
 
@@ -7388,6 +7651,7 @@ impl TliDesktopApp {
                         ctx,
                         slot,
                         &mut self.gear_editor,
+                        &self.sandbox_bd,
                         &mut self.icon_cache,
                         is_equipped,
                         vorax_conflict_slot,
@@ -7730,8 +7994,9 @@ impl TliDesktopApp {
                         self.sandbox_bd.main_skill.name.trim()
                     };
                     format!(
-                        "v{} | {} | 英雄: {} | 主技能: {} Lv.{} | 面板 DPS: {}",
-                        env!("CARGO_PKG_VERSION"),
+                        "{} | 資料基準: {} | {} | 英雄: {} | 主技能: {} Lv.{} | 面板 DPS: {}",
+                        crate::season::version_with_season(),
+                        crate::season::TLIDB_SEASON_FILTER,
                         std::env::consts::OS,
                         hero,
                         skill_name,
@@ -8303,8 +8568,9 @@ impl TliDesktopApp {
                                 // Floating combat damage numbers with crisp dark outline shadow
                                 for f in &self.dummy_sim.floating_nums {
                                     let alpha = (1.0 - (f.age / f.max_age)).clamp(0.0, 1.0);
-                                    let fx = arena_rect.left() + arena_rect.width() * f.x_norm;
-                                    let fy = (cy - 10.0) - f.y_offset;
+                                    let fx = (arena_rect.left() + arena_rect.width() * f.x_norm)
+                                        .clamp(arena_rect.left() + 42.0, arena_rect.right() - 42.0);
+                                    let fy = (cy - 4.0) - f.y_offset;
                                     let shadow_col = egui::Color32::from_rgba_unmultiplied(
                                         0,
                                         0,

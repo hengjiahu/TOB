@@ -8,6 +8,7 @@ pub mod models;
 pub mod ocr;
 pub mod pact_ui;
 pub mod pacts;
+pub mod season;
 pub mod slate_ui;
 pub mod slates;
 pub mod talents;
