@@ -391,8 +391,14 @@ impl DummySimState {
         self.elapsed_sec += sim_dt;
         self.hit_accumulator += sim_dt * effective_speed;
 
-        let hits_to_fire = (self.hit_accumulator.floor() as u32).min(250);
-        self.hit_accumulator -= hits_to_fire as f64;
+        let raw_hits = self.hit_accumulator.floor() as u64;
+        self.hit_accumulator -= raw_hits as f64;
+        let sim_iters = raw_hits.min(250) as u32;
+        let hit_weight = if sim_iters > 0 && raw_hits > 250 {
+            (raw_hits as f64) / (sim_iters as f64)
+        } else {
+            1.0
+        };
 
         let non_crit_base = avg_hit
             / (crit_factor.max(1e-6) * double_factor.max(1e-6) * lucky_damage_mult.max(1e-6));
@@ -401,9 +407,9 @@ impl DummySimState {
         let dd_p = (double_chance_pct / 100.0).clamp(0.0, 1.0);
         let span = (hit_max_ratio - hit_min_ratio).max(0.0);
 
-        for i in 0..hits_to_fire {
-            let frac = if hits_to_fire > 1 {
-                (i as f64 + 1.0) / (hits_to_fire as f64)
+        for i in 0..sim_iters {
+            let frac = if sim_iters > 1 {
+                (i as f64 + 1.0) / (sim_iters as f64)
             } else {
                 1.0
             };
@@ -437,13 +443,14 @@ impl DummySimState {
                 self.double_count += 1;
             }
 
+            let weighted_dmg = dmg * hit_weight;
             self.hit_count += 1;
-            self.total_damage += dmg;
-            self.recent_hits.push_back((hit_t, dmg));
+            self.total_damage += weighted_dmg;
+            self.recent_hits.push_back((hit_t, weighted_dmg));
             self.hit_flash = 1.0;
 
             // Spawn floating combat damage number (cap at 12 & maximize spacing so single hits stay legible)
-            if self.floating_nums.len() < 12 && (hits_to_fire <= 2 || i == hits_to_fire - 1 || is_double) {
+            if self.floating_nums.len() < 12 && (sim_iters <= 2 || i == sim_iters - 1 || is_double) {
                 let mut best_x = 0.5_f32;
                 let mut best_y = 0.0_f32;
                 let mut best_min_dist = -1.0_f32;
@@ -728,6 +735,8 @@ impl TliDesktopApp {
                 }
                 s.baseline_bd.sync_main_skill_from_active_slot0();
                 s.sandbox_bd.sync_main_skill_from_active_slot0();
+                let _ = s.baseline_bd.sanitize_and_validate();
+                let _ = s.sandbox_bd.sanitize_and_validate();
                 let sref = if s.selected_skill_is_passive {
                     SkillSlotRef::Passive(s.selected_skill_idx.min(3))
                 } else {
@@ -2402,6 +2411,51 @@ impl TliDesktopApp {
                             );
                             ui.colored_label(TEXT_LIGHT, egui::RichText::new("DPS").size(scaled_size(ui, 15.0)).strong());
 
+                            let custom_active_lines: Vec<&str> = self
+                                .sandbox_bd
+                                .custom_mods_text
+                                .lines()
+                                .map(|l| l.trim())
+                                .filter(|l| !l.is_empty() && !l.starts_with("//") && !l.starts_with('#'))
+                                .collect();
+                            if !custom_active_lines.is_empty() {
+                                ui.add_space(6.0);
+                                let badge_resp = egui::Frame::none()
+                                    .fill(egui::Color32::from_rgb(68, 42, 16))
+                                    .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(217, 119, 6)))
+                                    .rounding(egui::Rounding::same(5.0))
+                                    .inner_margin(egui::Margin::symmetric(6.0, 2.0))
+                                    .show(ui, |ui| {
+                                        ui.colored_label(
+                                            egui::Color32::from_rgb(255, 196, 61),
+                                            egui::RichText::new(format!(
+                                                "⚠ 含自訂詞條 ({})",
+                                                custom_active_lines.len()
+                                            ))
+                                            .size(scaled_size(ui, 11.5))
+                                            .strong(),
+                                        )
+                                    })
+                                    .response;
+                                let preview = custom_active_lines
+                                    .iter()
+                                    .take(8)
+                                    .map(|l| format!("• {}", l))
+                                    .collect::<Vec<_>>()
+                                    .join("\n");
+                                let more = if custom_active_lines.len() > 8 {
+                                    format!("\n…及其他 {} 條", custom_active_lines.len() - 8)
+                                } else {
+                                    String::new()
+                                };
+                                badge_resp.on_hover_text(format!(
+                                    "目前 DPS 包含 {} 條手動自訂詞條（custom_mods_text），非純裝備與天賦結果：\n{}{}",
+                                    custom_active_lines.len(),
+                                    preview,
+                                    more
+                                ));
+                            }
+
                             ui.add_space(8.0);
                             let dummy_text = if self.calc_pending {
                                 "打樁 ●"
@@ -2549,10 +2603,20 @@ impl TliDesktopApp {
                                                 serde_json::from_str::<BuildContext>(&content)
                                             {
                                                 loaded.sync_main_skill_from_active_slot0();
+                                                let rule_warnings = loaded.sanitize_and_validate();
                                                 self.sandbox_bd = loaded.clone();
                                                 self.baseline_bd = loaded;
-                                                self.status_message =
-                                                    format!("已匯入 BD：{}", path.display());
+                                                self.trigger_recalculate_now();
+                                                if rule_warnings.is_empty() {
+                                                    self.status_message =
+                                                        format!("已匯入 BD：{}", path.display());
+                                                } else {
+                                                    self.status_message = format!(
+                                                        "已匯入 BD（偵測並修正/停用 {} 項違規：{}）",
+                                                        rule_warnings.len(),
+                                                        rule_warnings[0]
+                                                    );
+                                                }
                                             }
                                         }
                                     }
@@ -8879,9 +8943,16 @@ impl TliDesktopApp {
         } else {
             1
         };
+        // 與主計算機 estimated_dps = avg_hit * dps_effective_speed * hit_count_per_cast 完全對齊
+        // （包含自動法術迸發等效頻率 sb_casts_per_sec 與單次施放多段命中 hit_count_per_cast）
+        let effective_hits_per_sec = if res.avg_hit > 1e-9 && panel_dps > 0.0 {
+            panel_dps / res.avg_hit
+        } else {
+            b.effective_speed
+        };
         self.dummy_sim.step(
             res.avg_hit,
-            b.effective_speed,
+            effective_hits_per_sec,
             b.crit_factor,
             b.effective_crit_chance_pct,
             b.effective_crit_damage_pct,
@@ -8943,12 +9014,14 @@ impl TliDesktopApp {
                             ui.colored_label(
                                 ARCANE_CYAN,
                                 egui::RichText::new(format!(
-                                    "木樁 Lv.{} · 抗性 {:.0}% · 護甲 {:.0}%（非物 {:.0}%）",
+                                    "木樁 Lv.{} · 抗性 {:.0}% · 護甲 {:.0}%（非物 {:.0}%） · 理論面板 DPS {}（每秒命中 {:.2} 次）",
                                     self.dummy_sim.dummy_level,
                                     self.sandbox_bd.baseline.enemy_resistance_pct,
                                     self.sandbox_bd.baseline.enemy_armor_mit_pct,
                                     self.sandbox_bd.baseline.enemy_armor_mit_pct
                                         * self.sandbox_bd.baseline.enemy_non_phys_armor_eff,
+                                    format_dps_human(panel_dps),
+                                    effective_hits_per_sec,
                                 ))
                                 .size(scaled_size(ui, 11.5)),
                             );

@@ -3102,22 +3102,37 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
                 continue;
             }
         }
-        let src_tag = if item.kind == GearKind::Vorax {
+        // 防呆計算層執法：傳奇裝備侵蝕上限 + 強制以 structured_affixes 同步 affixes 防 JSON 竄改
+        let mut sanitized_item_owned: Option<EquipmentItem> = None;
+        if !item.structured_affixes.is_empty() {
+            let mut tmp = item.clone();
+            let mut item_warns = Vec::new();
+            if tmp.kind == GearKind::Legendary {
+                item_warns.extend(tmp.sanitize_legendary_corruption(*slot));
+            }
+            item_warns.extend(tmp.sync_affixes_from_structured(*slot));
+            if !item_warns.is_empty() {
+                agg.unverified_notes.extend(item_warns);
+                sanitized_item_owned = Some(tmp);
+            }
+        }
+        let eff_item: &EquipmentItem = sanitized_item_owned.as_ref().unwrap_or(item);
+        let src_tag = if eff_item.kind == GearKind::Vorax {
             format!("{}·渴血", slot.label_zh())
         } else {
             slot.label_zh().to_string()
         };
         // 相容舊版存檔：若武器 structured_affixes 含有「該裝備…」本地詞條，紀錄舊版 calc_text() 去前綴後的文字次數，避免重複當全域詞綴計算
         let mut local_legacy_counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-        if slot.is_weapon() && !item.structured_affixes.is_empty() {
-            for raw_line in weapon_raw_affix_lines(item) {
+        if slot.is_weapon() && !eff_item.structured_affixes.is_empty() {
+            for raw_line in weapon_raw_affix_lines(eff_item) {
                 if is_local_weapon_affix_line(&raw_line) {
                     let stripped = legacy_calc_stripped_weapon_line(&raw_line);
                     *local_legacy_counts.entry(stripped).or_insert(0) += 1;
                 }
             }
         }
-        for affix in &item.affixes {
+        for affix in &eff_item.affixes {
             let t = affix.raw_text.as_str();
             if slot.is_weapon() {
                 if is_local_weapon_affix_line(t) {
@@ -3290,11 +3305,26 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
     }
     // 藥香師 賽琪（甘草前調）藥香瓶與主動靈藥技能已移至步驟 6a（於全詞條收集完成後統一套用最終靈藥效果倍率）
     let tier_labels = ["Lv.45", "Lv.60", "Lv.75"];
+    let mut revival_memory_used = false;
     for (idx, mem) in ctx.hero.memories.iter().enumerate() {
         if !ctx.hero.is_trait_tier_unlocked(idx) {
             continue;
         }
-        collect_text_block(&mut agg, &mem.raw_text, &mem.slot_label, &skill, include_unverified);
+        let has_raw_revival = mem.raw_text.lines().any(crate::models::is_revival_affix_line);
+        let has_revival = mem.revival_idx > 0 || has_raw_revival;
+        let effective_raw = if has_revival && revival_memory_used {
+            agg.unverified_notes.push(format!(
+                "[追憶 · {}] 角色最多僅能安裝 1 顆復甦追憶，此槽位復甦詞綴未計入",
+                tier_labels.get(idx).copied().unwrap_or("追憶")
+            ));
+            crate::models::strip_revival_from_memory_raw(&mem.raw_text, mem.revival_idx)
+        } else {
+            if has_revival {
+                revival_memory_used = true;
+            }
+            mem.raw_text.clone()
+        };
+        collect_text_block(&mut agg, &effective_raw, &mem.slot_label, &skill, include_unverified);
         if let Some(spec) = trait_spec {
             let nodes = spec.tier_nodes(idx);
             if !nodes.is_empty() {
@@ -3314,13 +3344,14 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
             }
         }
     }
-    // Lv.1 額外追憶槽位（由復甦詞綴「基礎特性新增槽位」或「人造月亮」解鎖）
+    // Lv.1 額外追憶槽位（由復甦詞綴「基礎特性新增槽位」或「人造月亮」解鎖；此槽位不可再帶復甦詞）
     if let Some(grant) = ctx.hero.lv1_extra_slot_grant() {
         if let Some(extra) = &ctx.hero.lv1_extra_memory {
             if extra.enabled && !extra.raw_text.trim().is_empty() {
+                let clean_extra = crate::models::strip_revival_from_memory_raw(&extra.raw_text, extra.revival_idx);
                 collect_text_block(
                     &mut agg,
-                    &extra.raw_text,
+                    &clean_extra,
                     &format!("Lv.1 額外追憶:{}", grant.kind.label_zh()),
                     &skill,
                     include_unverified,

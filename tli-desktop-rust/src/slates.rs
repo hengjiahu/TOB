@@ -1169,6 +1169,10 @@ pub struct SlateBoardEval {
     /// 冥王：放逐 相鄰與不相鄰石板統計 (adjacent_count, non_adjacent_count) 及是否達標激活
     pub exile_counts: (usize, usize),
     pub exile_activated: bool,
+    /// 違規石板 UID -> 違規原因（超出 24 格八角棋盤禁用區、重疊、超過唯一上限等，一律不計入生效詞條）
+    pub invalid_slate_reasons: HashMap<u64, String>,
+    /// 盤面規則警告列表（供 UI 與 JSON 匯入提示）
+    pub warnings: Vec<String>,
 }
 
 impl SlateBoardEval {
@@ -1232,12 +1236,51 @@ pub fn evaluate_slate_board(board: &SlateBoard) -> SlateBoardEval {
         return eval;
     }
 
-    // Cell -> slate UID map
+    // 0. 嚴格校驗每塊石板的合法性（八角 24 格邊界、防座標重疊、冥王三板互斥限 1、唯一石板上限）
     let mut cell_owner: HashMap<(i32, i32), u64> = HashMap::new();
+    let mut valid_slates: Vec<&PlacedSlate> = Vec::new();
+    let mut pluto_count = 0usize;
+    let mut kind_counts: HashMap<SlateKind, usize> = HashMap::new();
+
     for s in &board.slates {
-        for c in s.world_cells() {
+        let cells = s.world_cells();
+        let out_of_bounds = cells.iter().any(|&(x, y)| !is_playable_cell(x, y));
+        let overlaps = cells.iter().any(|c| cell_owner.contains_key(c));
+        let pluto_over = s.kind.is_pluto() && pluto_count >= 1;
+        let cur_cnt = *kind_counts.get(&s.kind).unwrap_or(&0);
+        let kind_over = s.kind.max_count().is_some_and(|max| cur_cnt >= max);
+
+        let invalid_reason = if out_of_bounds {
+            Some("超出 24 格八角棋盤有效範圍（角落禁用格不可放置）".to_string())
+        } else if overlaps {
+            Some("與其他石板座標重疊".to_string())
+        } else if pluto_over {
+            Some("冥王神格石板（審判／浸染／放逐）全盤互斥限 1 塊".to_string())
+        } else if kind_over {
+            Some(format!(
+                "{} 超過全盤數量上限（限 {} 塊）",
+                s.kind.name_zh(),
+                s.kind.max_count().unwrap_or(1)
+            ))
+        } else {
+            None
+        };
+
+        if let Some(reason) = invalid_reason {
+            eval.warnings
+                .push(format!("[神格石板 · {}] {}，已停用不計入 DPS", s.kind.name_zh(), reason));
+            eval.invalid_slate_reasons.insert(s.uid, reason);
+            continue;
+        }
+
+        if s.kind.is_pluto() {
+            pluto_count += 1;
+        }
+        *kind_counts.entry(s.kind).or_insert(0) += 1;
+        for c in cells {
             cell_owner.insert(c, s.uid);
         }
+        valid_slates.push(s);
     }
 
     // Helper: get all orthogonally adjacent slate UIDs for a given slate
@@ -1288,7 +1331,7 @@ pub fn evaluate_slate_board(board: &SlateBoard) -> SlateBoardEval {
         seen
     };
 
-    let slate_by_uid: HashMap<u64, &PlacedSlate> = board.slates.iter().map(|s| (s.uid, s)).collect();
+    let slate_by_uid: HashMap<u64, &PlacedSlate> = valid_slates.iter().map(|s| (s.uid, *s)).collect();
     let is_pluto_meta_brand = |id: &str| -> bool {
         matches!(
             id,
@@ -1317,10 +1360,12 @@ pub fn evaluate_slate_board(board: &SlateBoard) -> SlateBoardEval {
     // 1. Evaluate Pluto mechanics (審判 / 浸染 / 放逐) per TLIDB SS14 rules
     let mut pluto_taint_brands: Vec<&'static SlateTalentDef> = Vec::new();
     let mut pluto_dynamic_entries: Vec<ResolvedSlateEntry> = Vec::new();
-    for s in &board.slates {
+    for &s in &valid_slates {
+        let max_slots = s.kind.slot_count(s.variant);
         let brand_ids: HashSet<&str> = s
             .talent_ids
             .iter()
+            .take(max_slots)
             .flatten()
             .map(|id| id.as_str())
             .collect();
@@ -1496,7 +1541,7 @@ pub fn evaluate_slate_board(board: &SlateBoard) -> SlateBoardEval {
             }
             SlateKind::PlutoExile => {
                 let adj = adjacent_uids(s).len();
-                let total_others = board.slates.len().saturating_sub(1);
+                let total_others = valid_slates.len().saturating_sub(1);
                 let non_adj = total_others.saturating_sub(adj);
                 eval.exile_counts = (adj, non_adj);
                 let (filled, req) = s.pluto_brand_progress();
@@ -1605,7 +1650,7 @@ pub fn evaluate_slate_board(board: &SlateBoard) -> SlateBoardEval {
     let mut slate_labels: HashMap<u64, String> = HashMap::new();
     let mut raw_entries: Vec<ResolvedSlateEntry> = Vec::new();
 
-    for s in &board.slates {
+    for &s in &valid_slates {
         let boost_pct = eval.trial_boost_pct_by_uid.get(&s.uid).copied();
         let scale = boost_pct.map(|p| 1.0 + p / 100.0).unwrap_or(1.0);
         let label = if s.kind.is_six_god() {
@@ -1615,8 +1660,18 @@ pub fn evaluate_slate_board(board: &SlateBoard) -> SlateBoardEval {
         };
         slate_labels.insert(s.uid, label.clone());
 
+        let max_slots = s.kind.slot_count(s.variant);
+        if s.talent_ids.len() > max_slots {
+            eval.warnings.push(format!(
+                "[神格石板 · {}] 詞條槽位數超出上限（{}/{}），多餘詞條未計入",
+                label,
+                s.talent_ids.len(),
+                max_slots
+            ));
+        }
+
         let mut list = Vec::new();
-        for (slot_idx, tid_opt) in s.talent_ids.iter().enumerate() {
+        for (slot_idx, tid_opt) in s.talent_ids.iter().take(max_slots).enumerate() {
             let Some(tid) = tid_opt.as_deref() else {
                 continue;
             };
@@ -1746,7 +1801,7 @@ pub fn evaluate_slate_board(board: &SlateBoard) -> SlateBoardEval {
 
     // 3. Adjacency-copying slates: 星星蛾火 / 蛾火燎原之刻 / 寰空神隙 / 眾星歸所
     // 依火炬編年史 Effect_Increase 規則：「對核心天賦和被複製的天賦不生效」，複製詞條恆為 scale_factor = 1.0
-    for s in &board.slates {
+    for &s in &valid_slates {
         let scale = 1.0_f64;
         let trial_suffix = "";
         match s.kind {

@@ -15,7 +15,7 @@ pub const TLIDB_SEASON_FILTER: &str = "SS14賽季";
 /// 組合後的賽季短標籤，例如 `"SS14 Final"`
 pub const SEASON_BADGE: &str = "SS14 Final";
 
-/// 應用程式版本加上賽季標記，例如 `"v1.7.3 (SS14 Final)"`
+/// 應用程式版本加上賽季標記，例如 `"v14.0.0 (SS14 Final)"`
 pub fn version_with_season() -> String {
     format!("v{} ({})", env!("CARGO_PKG_VERSION"), SEASON_BADGE)
 }

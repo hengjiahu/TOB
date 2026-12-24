@@ -789,10 +789,20 @@ impl SlateEditorUiState {
                 for s in &board.slates {
                     let is_selected = self.selected_uid == Some(s.uid);
                     let is_dragging = self.dragging_uid == Some(s.uid);
-                    let alpha_scale = if is_dragging { 0.35_f32 } else { 1.0_f32 };
-                    let (base, highlight, border) = placed_slate_palette(s);
-                    let boosted = eval.trial_boosted_uids.contains(&s.uid);
-                    let projected = eval.taint_projected_uids.contains(&s.uid);
+                    let is_invalid = eval.invalid_slate_reasons.contains_key(&s.uid);
+                    let alpha_scale = if is_dragging {
+                        0.35_f32
+                    } else if is_invalid {
+                        0.45_f32
+                    } else {
+                        1.0_f32
+                    };
+                    let (base, highlight, mut border) = placed_slate_palette(s);
+                    if is_invalid {
+                        border = egui::Color32::from_rgb(235, 64, 64);
+                    }
+                    let boosted = !is_invalid && eval.trial_boosted_uids.contains(&s.uid);
+                    let projected = !is_invalid && eval.taint_projected_uids.contains(&s.uid);
                     let cells = s.world_cells();
 
                     let min_x = cells.iter().map(|c| c.0).min().unwrap_or(0);
@@ -1413,7 +1423,41 @@ impl SlateEditorUiState {
 
         ui.add_space(8.0);
 
-        let list_h = (inner_h - 154.0).max(160.0);
+        if !eval.warnings.is_empty() {
+            egui::Frame::none()
+                .fill(egui::Color32::from_rgb(46, 18, 22))
+                .stroke(egui::Stroke::new(1.2_f32, egui::Color32::from_rgb(220, 65, 65)))
+                .rounding(egui::Rounding::same(6.0))
+                .inner_margin(egui::Margin::same(7.0))
+                .show(ui, |ui| {
+                    ui.set_width((inner_w - 16.0).max(200.0));
+                    ui.colored_label(
+                        egui::Color32::from_rgb(255, 110, 110),
+                        egui::RichText::new(format!("⚠ 偵測到 {} 項盤面違規（已停用不計入 DPS）", eval.warnings.len()))
+                            .strong()
+                            .size(11.5),
+                    );
+                    for w in eval.warnings.iter().take(4) {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!("• {}", w))
+                                    .color(egui::Color32::from_rgb(248, 195, 195))
+                                    .size(10.5),
+                            )
+                            .wrap(),
+                        );
+                    }
+                    if eval.warnings.len() > 4 {
+                        ui.colored_label(
+                            TEXT_MUTED,
+                            egui::RichText::new(format!("… 以及其餘 {} 項違規", eval.warnings.len() - 4)).size(10.0),
+                        );
+                    }
+                });
+            ui.add_space(6.0);
+        }
+
+        let list_h = (inner_h - if eval.warnings.is_empty() { 154.0 } else { 240.0 }).max(120.0);
         egui::ScrollArea::vertical()
             .id_salt("slate_overview_scroll")
             .max_height(list_h)
