@@ -1930,11 +1930,21 @@ fn test_skill_level_modifiers_and_three_saints_exception() {
         res_no_saints.buckets.skill_flat_avg
     );
     let expected_more_9 = 1.10_f64.powi(9);
+    let expected_lv29_tag = format!("×{:.3}", expected_more_9);
     assert!(
-        (res_no_saints.buckets.more_factor - expected_more_9).abs() < 0.01,
-        "Lv.29 超 20 級 More 應為 1.10^9 = {:.3}，實際 {:.3}",
-        expected_more_9,
-        res_no_saints.buckets.more_factor
+        res_no_saints
+            .sources
+            .more
+            .iter()
+            .any(|m| m.source.contains("技能等級") && m.value_text.contains(&expected_lv29_tag)),
+        "Lv.29 超 20 級 More 來源應包含 1.10^9 = {}，實際：{:?}",
+        expected_lv29_tag,
+        res_no_saints
+            .sources
+            .more
+            .iter()
+            .map(|m| (&m.source, &m.value_text))
+            .collect::<Vec<_>>()
     );
     let aura_st = res_no_saints
         .sheet
@@ -2939,7 +2949,7 @@ fn test_enemy_res_and_compound_penetration_never_pollute_player_res() {
             .sheet
             .incoming_conv_summary
             .iter()
-            .any(|s| s.contains("物理") && s.contains("30%")),
+            .any(|s| s.contains("物理") && (s.contains("30.0%") || s.contains("30%"))),
         "韌性滴露 (+100% 靈藥效果) 應產生 30% 物理轉隨機元素，實際：{:?}",
         dew_res.sheet.incoming_conv_summary
     );

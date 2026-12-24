@@ -4608,42 +4608,7 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
             "攻擊初始暴擊值（未裝備武器）".to_string(),
         )
     };
-    let base_crit_rating = skill_base_crit_rating + agg.flat_crit_rating;
-    let total_crit_rating_pct = ctx.baseline.increased_crit_rating_pct + agg.crit_rating_pct;
-    let crit_rating_more_factor = product_more(&agg.more_crit_rating_pct);
-    let final_crit_rating =
-        (base_crit_rating * (1.0 + total_crit_rating_pct / 100.0) * crit_rating_more_factor)
-            .max(0.0);
-    let mut effective_crit_chance_pct = if agg.dirge_war_always_crit {
-        100.0
-    } else {
-        ((base_crit_rating / 100.0) * (1.0 + total_crit_rating_pct / 100.0) * crit_rating_more_factor)
-            .clamp(0.0, 100.0)
-    };
-    if agg.lucky_crit && effective_crit_chance_pct < 100.0 {
-        let c = effective_crit_chance_pct / 100.0;
-        effective_crit_chance_pct = (1.0 - (1.0 - c) * (1.0 - c)) * 100.0;
-    }
-    let effective_crit_chance = effective_crit_chance_pct / 100.0;
-    let total_crit_dmg_pct = if agg.crit_no_extra_dmg {
-        100.0
-    } else {
-        (ctx.baseline.crit_damage_pct + agg.crit_damage_pct).max(100.0)
-    };
-    let effective_crit_dmg = total_crit_dmg_pct / 100.0;
-    let crit_factor = 1.0 + effective_crit_chance * (effective_crit_dmg - 1.0);
-    let crit_base_item = BucketSourceItem {
-        source: crit_base_src,
-        detail: crit_base_detail,
-        value_text: format!("{:.0} 基礎暴擊值", skill_base_crit_rating),
-    };
-    agg.sources.crit_rating_flat.insert(0, crit_base_item.clone());
-    agg.sources.crit.insert(0, crit_base_item);
-
-    // Double Damage（擊中雙倍傷害）
-    let double_damage_chance_pct =
-        (ctx.baseline.double_damage_chance_pct + agg.double_damage_pct).clamp(0.0, 100.0);
-    let double_damage_factor = 1.0 + double_damage_chance_pct / 100.0;
+    // 暴擊乘區與雙倍傷害移至 C3（後置動態縮放，如至臻冥王法術等級暴擊縮放）之後結算，避免漏計後置縮放詞綴
 
     // Attack / Cast Speed（Inc 加算 × More 疊乘）
     let total_speed_inc_pct = ctx.baseline.increased_speed_pct + agg.speed_pct;
@@ -5393,6 +5358,52 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
             }
         }
     }
+
+    // 結算暴擊乘區、雙倍傷害與更新攻施速（須在 C3 後置動態縮放與移速連動之後）
+    let base_crit_rating = skill_base_crit_rating + agg.flat_crit_rating;
+    let total_crit_rating_pct = ctx.baseline.increased_crit_rating_pct + agg.crit_rating_pct;
+    let crit_rating_more_factor = product_more(&agg.more_crit_rating_pct);
+    let final_crit_rating =
+        (base_crit_rating * (1.0 + total_crit_rating_pct / 100.0) * crit_rating_more_factor)
+            .max(0.0);
+    let mut effective_crit_chance_pct = if agg.dirge_war_always_crit {
+        100.0
+    } else {
+        ((base_crit_rating / 100.0) * (1.0 + total_crit_rating_pct / 100.0) * crit_rating_more_factor)
+            .clamp(0.0, 100.0)
+    };
+    if agg.lucky_crit && effective_crit_chance_pct < 100.0 {
+        let c = effective_crit_chance_pct / 100.0;
+        effective_crit_chance_pct = (1.0 - (1.0 - c) * (1.0 - c)) * 100.0;
+    }
+    let effective_crit_chance = effective_crit_chance_pct / 100.0;
+    let total_crit_dmg_pct = if agg.crit_no_extra_dmg {
+        100.0
+    } else {
+        (ctx.baseline.crit_damage_pct + agg.crit_damage_pct).max(100.0)
+    };
+    let effective_crit_dmg = total_crit_dmg_pct / 100.0;
+    let crit_factor = 1.0 + effective_crit_chance * (effective_crit_dmg - 1.0);
+    let crit_base_item = BucketSourceItem {
+        source: crit_base_src,
+        detail: crit_base_detail,
+        value_text: format!("{:.0} 基礎暴擊值", skill_base_crit_rating),
+    };
+    agg.sources.crit_rating_flat.insert(0, crit_base_item.clone());
+    agg.sources.crit.insert(0, crit_base_item);
+
+    // Double Damage（擊中雙倍傷害）
+    let double_damage_chance_pct =
+        (ctx.baseline.double_damage_chance_pct + agg.double_damage_pct).clamp(0.0, 100.0);
+    let double_damage_factor = 1.0 + double_damage_chance_pct / 100.0;
+
+    // 同步 C3 後置縮放與移速連動可能新增的攻施速加成
+    let total_speed_inc_pct = ctx.baseline.increased_speed_pct + agg.speed_pct;
+    let speed_more_factor = product_more(&agg.more_speed_pct);
+    let effective_speed = (base_speed_used
+        * (1.0 + total_speed_inc_pct / 100.0)
+        * speed_more_factor)
+        .max(0.01);
 
     // =========================================================================
     // C4. 加劇 (Affliction) 與 [真實之焰]（65% 加劇持續承傷轉擊中火焰額外傷害）
