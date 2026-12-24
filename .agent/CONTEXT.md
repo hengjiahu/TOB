@@ -96,3 +96,7 @@
 - **資料與模組**：新增 `tlidb_talents.rs`（結合 91TOB 7×5 座標與 TLIDB `/tw/` 100% 繁體中文：30 棵天賦盤、881 節點、132 核心天賦、24 種異度稜鏡與 211 條詞綴）、`talents.rs`（加點／退點前置校驗、115 點上限、異度稜鏡範圍加成／額外加點、逆像外圈對稱映射與無前置加點、DPS 匯總）與 `talent_ui.rs`（91TOB 4 列總覽＋7×5 畫布＋核心天賦／稜鏡逆像工作台彈窗），已串接至 `BuildContext`、`calculator.rs`、`NavPage::Talents` 與 `ui_regression_tests`。
 - **避雷點**：`ui_widgets::scaled_size` 專供字體（上限 36px），切勿用於面板寬度計算；多 worktree 平行建置時若共用 `.cargo/config.toml` 的 `target-dir` 可能互覆寫 `.exe`，必要時改用 `--target-dir` 隔離再複製至 `dist/tli-assistant.exe`。
 - **暴擊值與暴擊率公式（2026-12-23）**：對齊 TLIDB 官方規則——法術技能初始暴擊值統一為 `500`（`5.0%`）；攻擊技能基礎暴擊值取主手武器面板暴擊值（含武器底材與「該裝備攻擊暴擊值」本地詞條）；特例【盛氣凌人】（異度稜鏡／神格石板）會將主手武器暴擊值的 75% 附加至法術基礎暴擊值；最終暴擊率(%) = `(基礎暴擊值合計 / 100) × (1 + 暴擊值%加算) × Π(1 + 額外暴擊值%)`。
+
+### 自動更新（feature/auto-updater，2026-12-24）
+- `src/updater.rs`：查詢 `hengjiahu/TOB` releases/latest（可用編譯期 `TOB_UPDATE_API_URL`／`TOB_RELEASES_PAGE_URL` 覆寫），以 `(major,minor,patch)` 數字比較版號；Release Notes 寫 `MIN_VERSION: x.y.z` 即可觸發強制更新；下載後比對 `.sha256` 再用 `self_replace` 替換並重啟（debug 版停用覆蓋）。
+- `app.rs`：`ActiveModal::UpdateDialog` 更新彈窗＋「回報問題」旁的更新提示按鈕；在 `update()` 首幀背景檢查（`--verify-ui` 時跳過），檢查失敗不跳窗；強制更新時停用 Esc 與點背景關閉。
