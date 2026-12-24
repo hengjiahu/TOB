@@ -107,20 +107,20 @@ fn compile_rules() -> Vec<PatternRule> {
                 r"(?i)(?:受到的|承受的)\s*(\d+(?:\.\d+)?)%\s*(?:的)?(?:物理|火焰|冰冷|[閃闪][電电]|元素|腐[蝕蚀])[傷伤]害?[轉转]化[為为](?:物理|火焰|冰冷|[閃闪][電电]|元素|腐[蝕蚀])[傷伤]害?|(\d+(?:\.\d+)?)%\s*(?:的)?(?:物理|火焰|冰冷|[閃闪][電电]|元素|腐[蝕蚀])[傷伤]害?[轉转]化[為为]受到的(?:物理|火焰|冰冷|[閃闪][電电]|元素|腐[蝕蚀])[傷伤]害?"
             ).unwrap(),
         },
-        // 1. 傷害轉化（必須在一般傷害加成之前攔截；排除「受到的/承受的」）
+        // 1. 傷害轉化（必須在一般傷害加成之前攔截；排除「受到的/承受的」；支援物理/閃電/冰冷/火焰/元素→高優先級與反序寫法）
         PatternRule {
             stat_id: "damage_conversion",
             bucket: DamageBucket::DamageConversion,
             regex: Regex::new(
-                r"(?i)(\d+(?:\.\d+)?)%\s*(?:的)?(?:物理|火焰|冰冷|[閃闪][電电]|腐[蝕蚀])[傷伤]害[轉转]化[為为](?:物理|火焰|冰冷|[閃闪][電电]|腐[蝕蚀])[傷伤]害"
+                r"(?i)(?:[將将]\s*)?\+?(\d+(?:\.\d+)?)%\s*(?:的)?(?:物理|火焰|冰冷|[閃闪][電电]|元素|腐[蝕蚀])[傷伤]害[轉转]化[為为](?:物理|火焰|冰冷|[閃闪][電电]|元素|腐[蝕蚀])[傷伤]害|(?:物理|火焰|冰冷|[閃闪][電电]|元素|腐[蝕蚀])[傷伤]害[轉转]化[為为]\s*(\d+(?:\.\d+)?)%\s*(?:的)?(?:物理|火焰|冰冷|[閃闪][電电]|元素|腐[蝕蚀])[傷伤]害"
             ).unwrap(),
         },
-        // 2. 額外獲得屬性傷害（Gain as Extra，例如「附加 20% 物理傷害的火焰傷害」或「獲得等同於 20% 物理傷害的火焰傷害」）
+        // 2. 額外獲得屬性傷害（Gain as Extra，支援多種編年史寫法）
         PatternRule {
             stat_id: "gain_as_extra",
             bucket: DamageBucket::GainAsExtra,
             regex: Regex::new(
-                r"(?i)(?:附加|[獲获]得等同[於于]|造成[額额]外)\s*\+?(\d+(?:\.\d+)?)%\s*(?:物理|火焰|冰冷|[閃闪][電电]|元素)[傷伤]害的(?:火焰|冰冷|[閃闪][電电]|腐[蝕蚀]|元素)[傷伤]害"
+                r"(?i)(?:附加(?:等同[於于])?|[額额]外[獲获]得|[獲获]得等同[於于]|造成[額额]外)\s*\+?(\d+(?:\.\d+)?)%\s*(?:的)?(?:物理|火焰|冰冷|[閃闪][電电]|元素)[傷伤]害的(?:火焰|冰冷|[閃闪][電电]|腐[蝕蚀]|元素)[傷伤]害|(?:[獲获]得等同[於于]|附加等同[於于])(?:物理|火焰|冰冷|[閃闪][電电]|元素)[傷伤]害\s*(\d+(?:\.\d+)?)%\s*的(?:火焰|冰冷|[閃闪][電电]|腐[蝕蚀]|元素)[傷伤]害|[將将]\s*(\d+(?:\.\d+)?)%\s*(?:的)?(?:物理|火焰|冰冷|[閃闪][電电]|元素)[傷伤]害附加[為为](?:火焰|冰冷|[閃闪][電电]|腐[蝕蚀]|元素)[傷伤]害"
             ).unwrap(),
         },
         // 3. 附加點傷（Flat Damage，支援單值或區間）
@@ -136,7 +136,7 @@ fn compile_rules() -> Vec<PatternRule> {
             stat_id: "damage_taken",
             bucket: DamageBucket::DamageTaken,
             regex: Regex::new(
-                r"(?i)(?:[敵敌]人承受\s*[額额]?外?\s*([+-]?\d+(?:\.\d+)?)%\s*(?:火焰|冰冷|[閃闪][電电]|物理|腐[蝕蚀]|元素|持[續续]|[擊击]中)?[傷伤]害|[敵敌]人受到的(?:火焰|冰冷|[閃闪][電电]|物理|腐[蝕蚀]|元素)?[傷伤]害\s*[額额]?外?\s*([+-]?\d+(?:\.\d+)?)%|承受[傷伤]害\s*([+-]?\d+(?:\.\d+)?)%|Enemies\s*take\s*([+-]?\d+(?:\.\d+)?)%\s*(?:increased|additional)?\s*Damage)"
+                r"(?i)(?:[敵敌]人(?:承受|[額额]外)\s*[額额]?外?\s*([+-]?\d+(?:\.\d+)?)%\s*(?:受到的)?(?:火焰|冰冷|[閃闪][電电]|物理|腐[蝕蚀]|元素|持[續续]|[擊击]中)?[傷伤]害|[敵敌]人受到的(?:火焰|冰冷|[閃闪][電电]|物理|腐[蝕蚀]|元素)?[傷伤]害\s*[額额]?外?\s*([+-]?\d+(?:\.\d+)?)%|承受[傷伤]害\s*([+-]?\d+(?:\.\d+)?)%|Enemies\s*take\s*([+-]?\d+(?:\.\d+)?)%\s*(?:increased|additional)?\s*Damage)"
             ).unwrap(),
         },
         // 5. 防禦減傷（必須在傷害規則前攔截，避免「傷害減免」被當成增傷）
@@ -200,7 +200,7 @@ fn compile_rules() -> Vec<PatternRule> {
             stat_id: "more_damage",
             bucket: DamageBucket::MoreDamage,
             regex: Regex::new(
-                r"(?i)(?:[額额]外(?:造成)?\s*([+-]?\d+(?:\.\d+)?)%\s*(?:火焰|冰冷|[閃闪][電电]|物理|腐[蝕蚀]|元素|法[術术]|[攻进][擊击]|近[戰战]|[遠远]程|投射物|[範范][圍围]|持[續续]|[擊击]中|[異异]常|召喚物|召唤物|[該该]技能)*[傷伤]害|([+-]?\d+(?:\.\d+)?)%\s*[額额]外(?:火焰|冰冷|[閃闪][電电]|物理|腐[蝕蚀]|元素|法[術术]|[攻进][擊击]|近[戰战]|投射物|[範范][圍围]|持[續续]|[擊击]中)?[傷伤]害|([+-]?\d+(?:\.\d+)?)%\s*additional\s*(?:Fire|Cold|Lightning|Physical|Erosion|Elemental|Spell|Attack|Melee|Projectile|Area)?\s*Damage)"
+                r"(?i)(?:[額额]外(?:造成)?\s*([+-]?\d+(?:\.\d+)?)%\s*(?:火焰|冰冷|[閃闪][電电]|物理|腐[蝕蚀]|元素|法[術术]|[攻进][擊击]|近[戰战]|[遠远]程|直射|投射物|[範范][圍围]|持[續续]|[擊击]中|[異异]常|召喚物|召唤物|地面|影[襲袭]|破[擊击]|斬[擊击]|斩[击擊]|[該该]技能|[對对][勁劲][敵敌]造成的|最大|最小)*[傷伤]害|([+-]?\d+(?:\.\d+)?)%\s*[額额]外(?:火焰|冰冷|[閃闪][電电]|物理|腐[蝕蚀]|元素|法[術术]|[攻进][擊击]|近[戰战]|直射|投射物|[範范][圍围]|持[續续]|[擊击]中)?[傷伤]害|([+-]?\d+(?:\.\d+)?)%\s*additional\s*(?:Fire|Cold|Lightning|Physical|Erosion|Elemental|Spell|Attack|Melee|Projectile|Area)?\s*Damage)"
             ).unwrap(),
         },
         // 10. 暴擊傷害（必須在 IncreasedDamage 之前）
@@ -379,6 +379,16 @@ fn compile_rules() -> Vec<PatternRule> {
             regex: Regex::new(r"(?i)(?:([+-]?\d+(?:\.\d+)?)\s*(?:個|个)?投射物[數数]量|投射物[數数]量\s*([+-]?\d+(?:\.\d+)?))").unwrap(),
         },
         PatternRule {
+            stat_id: "more_projectile_speed",
+            bucket: DamageBucket::MoreProjectileSpeedPct,
+            regex: Regex::new(r"(?i)(?:[額额]外\s*([+-]?\d+(?:\.\d+)?)%\s*投射物速度|([+-]?\d+(?:\.\d+)?)%\s*additional\s*Projectile\s*Speed)").unwrap(),
+        },
+        PatternRule {
+            stat_id: "projectile_speed",
+            bucket: DamageBucket::ProjectileSpeedPct,
+            regex: Regex::new(r"(?i)(?:([+-]?\d+(?:\.\d+)?)%\s*投射物速度|投射物速度\s*([+-]?\d+(?:\.\d+)?)%|([+-]?\d+(?:\.\d+)?)%\s*(?:increased\s*)?Projectile\s*Speed)").unwrap(),
+        },
+        PatternRule {
             stat_id: "more_move_speed",
             bucket: DamageBucket::MoreMoveSpeedPct,
             regex: Regex::new(r"(?i)[額额]外\s*([+-]?\d+(?:\.\d+)?)%\s*移[動动]速度").unwrap(),
@@ -546,7 +556,7 @@ fn refine_stat_id(base_id: &str, bucket: DamageBucket, text: &str) -> String {
             }
         }
         DamageBucket::DamageConversion | DamageBucket::IncomingDamageConversion | DamageBucket::GainAsExtra => {
-            // 擷取來源與目標元素，例如 conv_phys_to_fire / inconv_phys_to_fire / gain_phys_to_fire
+            // 擷取來源與目標元素，例如 conv_phys_to_fire / conv_elem_to_erosion / inconv_phys_to_fire / gain_phys_to_fire
             let prefix = match bucket {
                 DamageBucket::DamageConversion => "conv",
                 DamageBucket::IncomingDamageConversion => "inconv",
@@ -556,10 +566,18 @@ fn refine_stat_id(base_id: &str, bucket: DamageBucket, text: &str) -> String {
                 "轉化為"
             } else if text.contains("转化为") {
                 "转化为"
+            } else if text.contains("附加為") {
+                "附加為"
+            } else if text.contains("附加为") {
+                "附加为"
             } else if text.contains("傷害的") {
                 "傷害的"
-            } else {
+            } else if text.contains("伤害的") {
                 "伤害的"
+            } else if text.contains("% 的") {
+                "% 的"
+            } else {
+                "%的"
             };
             if let Some((lhs, rhs)) = text.split_once(split_kw) {
                 format!("{}_{}_to_{}", prefix, classify_element_tag(lhs), classify_element_tag(rhs))
@@ -612,7 +630,8 @@ fn refine_stat_id(base_id: &str, bucket: DamageBucket, text: &str) -> String {
 }
 
 pub fn parse_affix_line(raw_text: &str, confidence: f32, threshold: f32) -> ParsedAffix {
-    let text = raw_text.trim();
+    let normalized_owned = raw_text.trim().replace("爆擊", "暴擊").replace("爆击", "暴击");
+    let text = normalized_owned.as_str();
     if text.is_empty() {
         return ParsedAffix {
             raw_text: String::new(),
@@ -626,6 +645,19 @@ pub fn parse_affix_line(raw_text: &str, confidence: f32, threshold: f32) -> Pars
     }
 
     for rule in rules() {
+        // 防誤判：屬性連動描述（「同樣作用於...」）由 calculator 專門結算，不可被靜態 regex 誤抓為固定常數
+        if text.contains("同樣作用於") || text.contains("同样作用于") {
+            continue;
+        }
+        // 防誤判：召喚物專用投射物速度不可計入角色本體投射物速度
+        if matches!(rule.bucket, DamageBucket::ProjectileSpeedPct | DamageBucket::MoreProjectileSpeedPct) {
+            let lower = text.to_ascii_lowercase();
+            let is_minion_only = (text.contains("召喚物") || text.contains("召唤物") || lower.contains("minion"))
+                && !(text.contains("你和召喚物") || text.contains("自身和召喚物") || text.contains("你與召喚物"));
+            if is_minion_only {
+                continue;
+            }
+        }
         // 防誤判：法術迸發詞條不可誤抓召喚物專用、縮放條件（「每有 1 層...」/「每 +50%...」）或轉化說明（「同樣作用於...」）
         if matches!(
             rule.bucket,
@@ -757,9 +789,12 @@ pub fn is_scaling_affix_line(text: &str) -> bool {
     let t = text.trim();
     t.contains("每 ")
         || t.contains("每擁有")
-        || t.contains("每有 ")
+        || t.contains("每有")
         || t.contains("每層")
         || t.contains("每1")
+        || t.contains("每封印")
+        || t.contains("每+1")
+        || t.contains("每 +1")
 }
 
 /// 判斷詞條是否為「條件觸發」詞條（應顯示在右側「條件」面板供手動勾選生效，不可無條件常駐套用）
@@ -793,11 +828,47 @@ pub fn is_conditional_affix_line(text: &str) -> bool {
 /// 將複合多屬性詞條拆解為獨立單項詞條（例如「+20 力量與智慧」→ 兩條獨立詞條）
 pub fn expand_affix_lines(raw_text: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for line in raw_text.lines() {
-        let t = line.trim();
-        if t.is_empty() {
+    let normalized_all = raw_text.replace("爆擊", "暴擊").replace("爆击", "暴击");
+    for raw_line in normalized_all.lines() {
+        let line_trim = raw_line.trim();
+        if line_trim.is_empty() {
             continue;
         }
+        // 支援分號分隔的多子句（但保留含「同樣作用於」的完整連動句不被截斷）
+        let sub_lines: Vec<&str> = if (line_trim.contains('；') || line_trim.contains(';'))
+            && !line_trim.contains("同樣作用於")
+            && !line_trim.contains("同样作用于")
+        {
+            line_trim.split(|c| c == '；' || c == ';').collect()
+        } else {
+            vec![line_trim]
+        };
+        for sub in sub_lines {
+            let t = sub.trim();
+            if t.is_empty() {
+                continue;
+            }
+            // 0. 拆解「+8% 元素和腐蝕抗性穿透 召喚物 +8% 元素和腐蝕抗性穿透」等主體+召喚物雙段詞條
+            let t = if let Some(pos) = t.find(" 召喚物 ") {
+                let left = t[..pos].trim();
+                if !left.is_empty() && !left.contains("你與召喚物") && !left.contains("你和召喚物") {
+                    left
+                } else {
+                    t
+                }
+            } else {
+                t
+            };
+            // 0b. 拆解「+8% 元素和腐蝕抗性穿透」→ 兩條獨立穿透詞條
+            if (t.contains("元素和腐蝕抗性穿透") || t.contains("元素與腐蝕抗性穿透"))
+                && !t.contains("召喚物")
+            {
+                let elem_line = t.replace("元素和腐蝕抗性穿透", "元素抗性穿透").replace("元素與腐蝕抗性穿透", "元素抗性穿透");
+                let eros_line = t.replace("元素和腐蝕抗性穿透", "腐蝕抗性穿透").replace("元素與腐蝕抗性穿透", "腐蝕抗性穿透");
+                out.push(elem_line);
+                out.push(eros_line);
+                continue;
+            }
         // 1. 複合屬性: +16 力量與智慧 / +10 點敏捷與智慧 / +20 力量與敏捷
         static COMP_ATTR_RE: OnceLock<Regex> = OnceLock::new();
         let attr_re = COMP_ATTR_RE.get_or_init(|| {
@@ -982,6 +1053,7 @@ pub fn expand_affix_lines(raw_text: &str) -> Vec<String> {
             }
         }
         out.push(t.to_string());
+        }
     }
     out
 }
