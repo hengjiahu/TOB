@@ -323,7 +323,7 @@ fn test_91tob_pact_board_limits_override_undetermined_dual_and_dps() {
     // 1. Full 91TOB + TLIDB dataset counts
     assert_eq!(PACTSPIRIT_DEFS.len(), 109);
     assert_eq!(RING_NODE_DEFS.len(), 154);
-    assert_eq!(DESTINY_DEFS.len(), 192);
+    assert_eq!(DESTINY_DEFS.len(), 191);
 
     let micro_id = DESTINY_DEFS
         .iter()
@@ -1495,7 +1495,8 @@ fn test_equipment_affix_comprehensive_fixes() {
         },
     );
     let sr = calculate_build_dps(&scale_ctx, false);
-    assert!((sr.sheet.block_ratio_pct - 70.0).abs() < 0.01);
+    // 編年史官方規則：格擋比例基礎 30%，+20% = 50%（預設上限 60%）
+    assert!((sr.sheet.block_ratio_pct - 50.0).abs() < 0.01);
     assert!(sr.sheet.ailment_avoid_pct >= 35.0);
     assert!((sr.sheet.non_phys_armor_eff_pct - 15.0).abs() < 0.01);
     assert_eq!(sr.sheet.skill_level_bonus, 2);
@@ -3450,12 +3451,12 @@ fn test_towering_presence_weapon_damage_conspire_and_together_no_double_count() 
 
     let res_dual = calculate_build_dps(&ctx, false);
     // 副手 = (178 + 54) * 2.0 * 1.5 = 696.0
-    // 合謀加入主手基礎 = 533.6 + 696.0 = 1229.6
-    // 高塔序列主手額外 +10% = 1229.6 * 1.10 = 1352.56
-    // 合力 +60% 副手至最終 = 1352.56 + 696.0 * 0.60 = 1770.16
+    // 合謀併入主手基礎點傷池再吃主手本地 +130% = (232.0 + 696.0) * 2.30 = 2134.4
+    // 高塔序列主手額外 +10% = 2134.4 * 1.10 = 2347.84
+    // 合力 +60% 副手至最終 = 2347.84 + 696.0 * 0.60 = 2765.44
     assert!(
-        (res_dual.buckets.added_flat_avg - 1770.16).abs() < 0.6,
-        "雙持合謀+高塔+合力後盛氣凌人附加點傷應為 1770.16，實際 {:.2}",
+        (res_dual.buckets.added_flat_avg - 2765.44).abs() < 0.6,
+        "雙持合謀+高塔+合力後盛氣凌人附加點傷應為 2765.44，實際 {:.2}",
         res_dual.buckets.added_flat_avg
     );
     assert!(
@@ -3706,12 +3707,12 @@ fn test_effective_weapon_panel_cross_slot_bonuses() {
         "【刀鋒行者·合力】雙持時，副手武器不參與攻擊；附加 60% 副手武器傷害至主手武器最終傷害"
             .to_string();
 
-    // 1. 主手面板應顯示：本地 533.6 + 合謀 696.0 -> ×1.10 = 1352.56 + 合力 417.6 = 1770.16
+    // 1. 主手面板應顯示：((232.0 + 合謀 696.0) × 2.30) × 1.10 + 合力 417.6 = 2765.44
     let main_panel = compute_effective_weapon_panel(&ctx, GearSlot::WeaponMain, &main_w);
     let main_local_avg = (main_panel.local_dmg[0].0 + main_panel.local_dmg[0].1) * 0.5;
     let main_final_avg = (main_panel.final_dmg[0].0 + main_panel.final_dmg[0].1) * 0.5;
     assert!((main_local_avg - 533.6).abs() < 0.5, "主手本地均傷應為 533.6，實際 {:.2}", main_local_avg);
-    assert!((main_final_avg - 1770.16).abs() < 0.6, "主手最終均傷應為 1770.16，實際 {:.2}", main_final_avg);
+    assert!((main_final_avg - 2765.44).abs() < 0.6, "主手最終均傷應為 2765.44，實際 {:.2}", main_final_avg);
     // 主手暴擊值 = 500 * 1.64 * 1.32 = 1082.4
     assert!((main_panel.final_crit_rating - 1082.4).abs() < 0.5, "主手最終暴擊值應為 1082.4，實際 {:.2}", main_panel.final_crit_rating);
     assert_eq!(main_panel.final_attack_speed, Some(1.35));
