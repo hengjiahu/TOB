@@ -2578,9 +2578,6 @@ impl TliDesktopApp {
                                     }
                                     self.active_modal = ActiveModal::FeedbackReport;
                                 }
-                                if self.update_state.has_update() {
-                                    self.ui_update_toolbar_button(ui);
-                                }
                             });
                         });
                     });
@@ -2618,20 +2615,24 @@ impl TliDesktopApp {
                             .truncate(),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(crate::season::version_with_season())
-                                    .color(EMBER_GOLD)
-                                    .strong()
-                                    .size(scaled_size(ui, 11.5)),
+                        if self.update_state.has_update() {
+                            self.ui_update_toolbar_button(ui);
+                        } else {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(crate::season::version_with_season())
+                                        .color(EMBER_GOLD)
+                                        .strong()
+                                        .size(scaled_size(ui, 11.5)),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Extend),
                             )
-                            .wrap_mode(egui::TextWrapMode::Extend),
-                        )
-                        .on_hover_text(format!(
-                            "目前執行檔版本號與賽季資料基準（{} · {}）",
-                            crate::season::TLIDB_SEASON_FILTER,
-                            crate::season::SEASON_DATA_STATUS
-                        ));
+                            .on_hover_text(format!(
+                                "目前執行檔版本號與賽季資料基準（{} · {}）",
+                                crate::season::TLIDB_SEASON_FILTER,
+                                crate::season::SEASON_DATA_STATUS
+                            ));
+                        }
                         ui.separator();
                         ui.checkbox(&mut self.include_unverified, "模擬包含 Unverified");
                         ui.separator();
@@ -8602,13 +8603,13 @@ impl TliDesktopApp {
         };
         let btn = egui::Button::new(
             egui::RichText::new(label)
-                .size(scaled_size(ui, 12.5))
+                .size(scaled_size(ui, 11.5))
                 .color(fg)
                 .strong(),
         )
         .fill(bg)
-        .stroke(egui::Stroke::new(1.2_f32, border))
-        .rounding(egui::Rounding::same(5.0));
+        .stroke(egui::Stroke::new(1.0_f32, border))
+        .rounding(egui::Rounding::same(4.0));
         if ui.add(btn).on_hover_text(hover).clicked() {
             self.active_modal = ActiveModal::UpdateDialog;
         }
