@@ -19,6 +19,8 @@ npm-debug.log*
 Thumbs.db
 *.swp
 *.tmp
+.vscode/
+Microsoft/
 
 # Agent workflow transient files (keep CONTEXT.md and rules tracked)
 .agent/worker.log
