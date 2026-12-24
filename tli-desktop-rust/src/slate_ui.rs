@@ -362,7 +362,7 @@ impl SlateEditorUiState {
                 ui.horizontal(|ui| {
                     ui.colored_label(
                         EMBER_GOLD,
-                        egui::RichText::new("🪨 神格石板（91TOB 6×6 棋盤 · 編年史 1,246 條詞庫）")
+                        egui::RichText::new("◆ 神格石板（91TOB 6×6 棋盤 · 編年史 1,246 條詞庫）")
                             .strong(),
                     );
 

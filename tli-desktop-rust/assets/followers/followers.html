@@ -1,0 +1,247 @@
+﻿<!DOCTYPE html>
+<html lang="tw" data-bs-theme="dark">
+  <head>
+    <meta charset="utf-8">
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+    <title>Follower - 火炬編年史, Torchlight: Infinite Wiki</title>
+    <meta name="color-scheme" content="dark">
+    <link href="/favicon.ico" rel="shortcut icon" >
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.3.1/css/bootstrap.min.css" integrity="sha512-Z/def5z5u2aR89OuzYcxmDJ0Bnd5V1cKqBEbvLOiUNWdg9PQeXVvXLI90SE4QOHGlfLqUnDNVAYyZi8UwUTmWQ==" crossorigin="anonymous" referrerpolicy="no-referrer" />
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/jqueryui/1.13.2/themes/base/jquery-ui.min.css" integrity="sha512-ELV+xyi8IhEApPS/pSj66+Jiw+sOT1Mqkzlh8ExXihe4zfqbWkxPRi8wptXIO9g73FSlhmquFlUOuMSoXz5IRw==" crossorigin="anonymous" referrerpolicy="no-referrer" />
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.2.0/css/all.min.css" integrity="sha512-xh6O/CkQoPOWDdYTDqeRdPCVd1SpvCA9XXcUnZS2FmJNp1coAFzvtCN9BmamE+4aHK8yyUHUSCcJHgXloTyT2A==" crossorigin="anonymous" referrerpolicy="no-referrer" />
+    <link rel="stylesheet" href="https://cdn.datatables.net/1.12.1/css/dataTables.bootstrap5.min.css" crossorigin="anonymous"/>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-datepicker/1.9.0/css/bootstrap-datepicker.min.css" integrity="sha512-mSYUmp1HYZDFaVKK//63EcZq4iFWFjxSL+Z3T/aCt4IO9Cejm03q3NKKYN6pFQzY0SBOr8h+eCIAZHPXcpZaNw==" crossorigin="anonymous" referrerpolicy="no-referrer" />
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/limonte-sweetalert2/11.6.16/sweetalert2.min.css" integrity="sha512-NvuRGlPf6cHpxQqBGnPe7fPoACpyrjhlSNeXVUY7BZAj1nNhuNpRBq3osC4yr2vswUEuHq2HtCsY2vfLNCndYA==" crossorigin="anonymous" referrerpolicy="no-referrer" />
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/modal-video@2.4.6/css/modal-video.min.css" integrity="sha256-nd8IBqNn9uqwZKfZcLIXQcNxk5TjqrxiLx7PzN5PFW0=" crossorigin="anonymous">
+    <link rel="stylesheet" href="https://cdn.tlidb.com/css/stdtheme.7a379dc427c29d3b.css"/>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.3.1/js/bootstrap.bundle.min.js" integrity="sha512-ToL6UYWePxjhDQKNioSi4AyJ5KkRxY+F1+Fi7Jgh0Hp5Kk2/s8FD7zusJDdonfe5B00Qw+B8taXxF6CFLnqNCw==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.6.1/jquery.min.js" integrity="sha512-aVKKRRi/Q/YV+4mjoKBsE4x3H+BkegoM/em46NNlCqNTmUYADjBbeNefNxYV7giUp0VxICtqdrbqU7iVaeZNXA==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jqueryui/1.13.2/jquery-ui.min.js" integrity="sha512-57oZ/vW8ANMjR/KQ6Be9v/+/h6bq9/l3f0Oc7vn6qMqyhvPd1cvKBRWWpzu0QoneImqr2SkmO4MSqU+RpHom3Q==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+    <script src="https://cdn.datatables.net/1.12.1/js/jquery.dataTables.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+    <script src="https://cdn.datatables.net/1.12.1/js/dataTables.bootstrap5.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery.countdown/2.2.0/jquery.countdown.min.js" integrity="sha512-lteuRD+aUENrZPTXWFRPTBcDDxIGWe5uu0apPEn+3ZKYDwDaEErIK9rvR0QzUGmUQ55KFE2RqGTVoZsKctGMVw==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+    <script src="https://unpkg.com/@popperjs/core@2" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+    <script src="https://unpkg.com/tippy.js@6" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-datepicker/1.9.0/js/bootstrap-datepicker.min.js" integrity="sha512-T/tUfKSV1bihCnd+MxKD0Hm1uBBroVYBOYSk1knyvQ9VyZJpc/ALb4P0r6ubwVPSGB2GvjeoMAJJImBG12TiaQ==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/limonte-sweetalert2/11.6.16/sweetalert2.all.min.js" integrity="sha512-4tvE14sHIcdIHl/dUdMHp733PI6MpYA7BDnDfndQmx7aIovEkW+LfkonVO9+NPWP1jYzmrqXJMIT2tECv1TsEQ==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+    <script src="https://cdn.jsdelivr.net/npm/modal-video@2.4.6/js/modal-video.min.js" integrity="sha256-VqINwNxkS4VEDMq5O52YTckX+Mx84X6bafO8NxF21Xw=" crossorigin="anonymous"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tinymce/6.3.1/tinymce.min.js" integrity="sha512-eV68QXP3t5Jbsf18jfqT8xclEJSGvSK5uClUuqayUbF5IRK8e2/VSXIFHzEoBnNcvLBkHngnnd3CY7AFpUhF7w==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+    <script src="https://cdn.tlidb.com/js/header.dc7fc75aaa33259f.js"></script>
+    <script src="https://cdn.tlidb.com/js/footer.c49ef63b9fb65a94.js"></script>
+
+
+
+<script data-cfasync="false">window.nitroAds=window.nitroAds||{createAd:function(){return new Promise(e=>{window.nitroAds.queue.push(["createAd",arguments,e])})},addUserToken:function(){window.nitroAds.queue.push(["addUserToken",arguments])},queue:[]};</script>
+<script data-cfasync="false" async src="https://s.nitropay.com/ads-1573.js"></script>
+
+  </head>
+  <body>
+    <div class="background-image"></div>
+    <!-- Google tag (gtag.js) -->
+    <script async src="https://www.googletagmanager.com/gtag/js?id=G-P6KT6L9KX8"></script>
+    <script>
+      window.dataLayer = window.dataLayer || [];
+      function gtag(){dataLayer.push(arguments);}
+      gtag('js', new Date());
+    
+      gtag('config', 'G-P6KT6L9KX8');
+    </script>
+
+    <nav class="navbar navbar-expand-lg navbar-dark">
+      <div class="container">
+        <a class="navbar-brand" href="/tw/" data-i18n="TLIDB">TLIDB</a>
+        <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarSupportedContent" aria-controls="navbarSupportedContent" aria-expanded="false" aria-label="Toggle navigation">
+          <span class="navbar-toggler-icon"></span>
+        </button>
+        <div class="collapse navbar-collapse" id="navbarSupportedContent">
+          <ul class="navbar-nav me-auto mb-2 mb-lg-0">
+            <li class="nav-item dropdown">
+              <a data-i18n="HeroRanking|name|1" class="nav-link dropdown-toggle" href="#" role="button" data-bs-toggle="dropdown" aria-expanded="false">
+                Hero
+              </a>
+              <ul class="dropdown-menu">
+                <li><a class="dropdown-item" data-i18n="HeroRanking|name|1" href="/tw/Hero">Hero</a></li>
+                <li><a class="dropdown-item" data-i18n="handbook|name|30010" href="/tw/Talent">Talent</a></li>
+                <li><a class="dropdown-item" data-i18n="item_type_list|name|100101" href="/tw/Ethereal_Prism"></a></li>
+                <li><a class="dropdown-item" data-i18n="function|name|130" href="/tw/Pactspirit">Pactspirit</a></li>
+                <li><a class="dropdown-item" href="/tw/Destiny" data-i18n="manual_ruledes_filter|des|200503">Destiny</a></li>
+                <li><a class="dropdown-item" data-i18n="function|name|115" href="/tw/Inventory">Stash</a></li>
+                <li><a class="dropdown-item" data-i18n="AuctionHouse_rough_search|description|1" href="/tw/Legendary_Gear">Legendary Gear</a></li>
+                <li><a class="dropdown-item" href="/tw/Follower" data-i18n="function|name|178">Follower</a></li>
+    
+              </ul>
+            </li>
+    
+            <li class="nav-item dropdown">
+              <a data-i18n="function|name|100" class="nav-link dropdown-toggle" href="#" role="button" data-bs-toggle="dropdown" aria-expanded="false">
+                Skill
+              </a>
+              <ul class="dropdown-menu">
+                <li><a class="dropdown-item" data-i18n="TextTable_GameFunc|value|Func_SkillBag_SkillType1" href="/tw/Active_Skill">Active Skill</a></li>
+                <li><a class="dropdown-item" data-i18n="TextTable_GameFunc|value|Func_SkillBag_SkillType2" href="/tw/Support_Skill">Support Skill</a></li>
+                <li><a class="dropdown-item" data-i18n="TextTable_GameFunc|value|Func_SkillBag_SkillType3" href="/tw/Passive_Skill">Passive Skill</a></li>
+                <li><a class="dropdown-item" data-i18n="TextTable_GameFunc|value|Func_SkillBag_SkillType5" href="/tw/Activation_Medium_Skill">Activation Medium Skill</a></li>
+                <li><a class="dropdown-item" data-i18n="item_type_list|name|50605" href="/tw/Magnificent_Support_Skill">Magnificent Support Skill</a></li>
+                <li><a class="dropdown-item" data-i18n="item_type_list|name|50606" href="/tw/Noble_Support_Skill">Noble Support Skill</a></li>
+                <li><a class="dropdown-item" data-i18n="item_type_list|name|50607" href="/tw/Modularization_Skill">Modularization Skill</a></li>
+                <li><a class="dropdown-item" data-i18n="item_type_list|name|50608" href="/tw/Tartarus_Skill">Tartarus Skill</a></li>
+                <li><a class="dropdown-item" data-i18n="item_type_list|name|50610" href="/tw/Origin_Tartarus_Skill">Origin Tartarus Skill</a></li>
+              </ul>
+            </li>
+    
+            <li class="nav-item dropdown">
+              <a data-i18n="function|name|128" class="nav-link dropdown-toggle" href="#" role="button" data-bs-toggle="dropdown" aria-expanded="false">
+                Craft
+              </a>
+              <ul class="dropdown-menu">
+                <li><a class="dropdown-item" data-i18n="function|name|128" href="/tw/Craft">Craft</a></li>
+                <li><a class="dropdown-item" data-i18n="function|name|133" href="/tw/Corrosion">Corrosion</a></li>
+                <li><a class="dropdown-item" data-i18n="system_help|name|38" href="/tw/Blending_Rituals"></a></li>
+                <li><a class="dropdown-item" data-i18n="system_help|name|40" href="/tw/TOWER_Sequence"></a></li>
+                <li><a class="dropdown-item" data-i18n="function|name|1501" href="/tw/Graft"></a></li>
+                <li><a class="dropdown-item" data-i18n="function|name|518" href="/tw/Memory_Revival"></a></li>
+                <li><a class="dropdown-item" data-i18n="item_type_list|name|80201" href="/tw/Nether_Kings_Divinity">Nether King's Divinity</a></li>
+              </ul>
+            </li>
+    
+            <li class="nav-item dropdown">
+              <a data-i18n="system_help|name|8" class="nav-link dropdown-toggle" href="#" role="button" data-bs-toggle="dropdown" aria-expanded="false">
+                Netherrealm
+              </a>
+              <ul class="dropdown-menu">
+                <li><a class="dropdown-item" data-i18n="system_help|name|8" href="/tw/Netherrealm">Netherrealm</a></li>
+                <li><a class="dropdown-item" data-i18n="TextTable_GameFunc|value|Func_MysteryCard_AdditionDeck" href="/tw/Confusion_Card_Library">Confusion Card Library</a></li>
+                <li><a class="dropdown-item" data-i18n="function|name|171" href="/tw/Void_Chart">Void Chart</a></li>
+                <li><a class="dropdown-item" data-i18n="item_type_list|name|51001" href="/tw/Compass">Compass</a></li>
+                <li><a class="dropdown-item" data-i18n="TextTable_GameFunc|value|Func_FarmReference_MysticOrb" href="/tw/Probe">Probe</a></li>
+                <li><a class="dropdown-item" data-i18n="item_type_list|name|51002" href="/tw/Season_Compass">Season Compass</a></li>
+                <li><a class="dropdown-item" data-i18n="function|name|137" href="/tw/Path_of_the_Brave">Path of the Brave</a></li>
+                <li><hr class="dropdown-divider"></li>
+                <li><a class="dropdown-item" data-i18n="TextTable_GameFunc|value|Func_Common_Mind" href="/tw/Tip">Tip</a></li>
+                <li><a class="dropdown-item" data-i18n="TextTable_GameFunc|value|Func_Growth_GrowPath_Title" href="/tw/Path_of_Progression">Path of Progression</a></li>
+                <li><a class="dropdown-item" data-i18n="function|name|122" href="/tw/Help">Help</a></li>
+    
+              </ul>
+            </li>
+    
+    
+    
+          </ul>
+    
+    
+          <ul class="navbar-nav">
+            <li class="nav-item dropdown">
+              <a href="#" class="nav-link dropdown-toggle" role="button" data-bs-toggle="dropdown" aria-haspopup="true" aria-expanded="false"> <i class="fas fa-language fa-lg"></i></a>
+              <ul class="dropdown-menu language-menu">
+                <li><a class='dropdown-item' href='/en/'>EN English</a></li>
+                <li><a class='dropdown-item' href='/tw/'>TW 繁體中文</a></li>
+                <li><a class='dropdown-item' href='/cn/'>CN 简体中文</a></li>
+                <li><a class='dropdown-item' href='/ko/'>KO 한국어</a></li>
+                <li><a class='dropdown-item' href='/ja/'>JA Japanese</a></li>
+                <li><a class='dropdown-item' href='/ru/'>RU Русский</a></li>
+              </ul>
+            </li>
+          </ul>
+    
+          <form class="d-flex" role="search" action="search">
+            <input class="form-control me-2" type="search" placeholder="Search" aria-label="Search" id="navautosearch" name="q">
+          </form>
+    
+        </div>
+      </div>
+    </nav>
+
+    <script> sidebar160("leftside_banner", "left"); </script>
+    <script> sidebar160("rightside_banner", "right"); </script>
+
+    <div class="page">
+    <div class="page-content container" role="main">
+    
+    <div id="topbanner970"></div><script>topbanner970("topbanner970");</script>
+    <div   class='card mb-2 '>
+    <div class="card-header">Item /32 </div>
+    <div  class='collapse show'>
+    
+    
+    <script>
+$(document).ready(function () {
+    filterClick($('[name=filter]'));
+});
+</script>
+
+<form><div class="input-group my-2">
+    <button class="btn btn-outline-secondary" type="reset">Reset</button>
+    <input name="filter" class="form-control" placeholder="Search">
+</div></form><div class="row row-cols-1 row-cols-lg-3 g-2"><div class="col"><div class="d-flex border-top rounded"><div class="flex-shrink-0"><img src="https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/S16/NoAtlas_112_160/UI_mercenary_headicon_langnv_Icon1_112.webp" class="ui_item_base ui_item_quality1" loading="lazy" decoding="async" /></div><div class="flex-grow-1 mx-2 my-1"><a data-hover="/cache/tw/Torchlight_ItemBase_hover/83009cc5200dccd5955a52d71c89bbee4cf73578cadfb841f3024550fa183d01" href="Recommendation_Letter_-_Lone_Wolf">引薦信：獨狼</a><div>圓月升起之時，荒野上再無遮蔽，只剩下獵人與獵物。</div><div></div></div></div></div><div class="col"><div class="d-flex border-top rounded"><div class="flex-shrink-0"><img src="https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/S16/NoAtlas_112_160/UI_mercenary_headicon_mengmaxiang_Icon1_112.webp" class="ui_item_base ui_item_quality1" loading="lazy" decoding="async" /></div><div class="flex-grow-1 mx-2 my-1"><a data-hover="/cache/tw/Torchlight_ItemBase_hover/e7d5245fe20d97db6dd15411b22e737aca874e0cc5f0546b48624b71e918a01f" href="Recommendation_Letter_-_Mammoth">引薦信：猛獁象</a><div>這世上本來就沒有牆，只要力氣夠大，放眼望去全都是路。</div><div></div></div></div></div><div class="col"><div class="d-flex border-top rounded"><div class="flex-shrink-0"><img src="https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/S16/NoAtlas_112_160/UI_mercenary_headicon_shunan_Icon1_112.webp" class="ui_item_base ui_item_quality1" loading="lazy" decoding="async" /></div><div class="flex-grow-1 mx-2 my-1"><a data-hover="/cache/tw/Torchlight_ItemBase_hover/b5e7cf0c96c888dab61963e06bf98b80b4cd9d9bf798950de191938ea3d311d4" href="Recommendation_Letter_-_Witch_Rat">引薦信：巫鼠</a><div>承接一切搞破壞服務，確保您的每一分預算，都能變成他人的無妄之災。</div><div></div></div></div></div><div class="col"><div class="d-flex border-top rounded"><div class="flex-shrink-0"><img src="https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/S16/NoAtlas_112_160/UI_mercenary_headicon_cishi_Icon1_112.webp" class="ui_item_base ui_item_quality1" loading="lazy" decoding="async" /></div><div class="flex-grow-1 mx-2 my-1"><a data-hover="/cache/tw/Torchlight_ItemBase_hover/06efd89375e37026d36307ce475dd21b8cbfea57dd75f37e6405f6808572b4e3" href="Recommendation_Letter_-_Lion_Queen">引薦信：獅后</a><div>光明哺育我們，光明庇照我們，我們即烈陽的具身，我們即白晝的法則。</div><div></div></div></div></div><div class="col"><div class="d-flex border-top rounded"><div class="flex-shrink-0"><img src="https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/S16/NoAtlas_112_160/UI_mercenary_headicon_langnv_Icon1_112.webp" class="ui_item_base ui_item_quality1" loading="lazy" decoding="async" /></div><div class="flex-grow-1 mx-2 my-1"><a data-hover="/cache/tw/Torchlight_ItemBase_hover/83009cc5200dccd5955a52d71c89bbee4cf73578cadfb841f3024550fa183d01" href="Recommendation_Letter_-_Lone_Wolf">引薦信：獨狼</a><div>圓月升起之時，荒野上再無遮蔽，只剩下獵人與獵物。</div><div></div></div></div></div><div class="col"><div class="d-flex border-top rounded"><div class="flex-shrink-0"><img src="https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/S16/NoAtlas_112_160/UI_mercenary_headicon_mengmaxiang_Icon1_112.webp" class="ui_item_base ui_item_quality1" loading="lazy" decoding="async" /></div><div class="flex-grow-1 mx-2 my-1"><a data-hover="/cache/tw/Torchlight_ItemBase_hover/e7d5245fe20d97db6dd15411b22e737aca874e0cc5f0546b48624b71e918a01f" href="Recommendation_Letter_-_Mammoth">引薦信：猛獁象</a><div>這世上本來就沒有牆，只要力氣夠大，放眼望去全都是路。</div><div></div></div></div></div><div class="col"><div class="d-flex border-top rounded"><div class="flex-shrink-0"><img src="https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/S16/NoAtlas_112_160/UI_mercenary_headicon_shunan_Icon1_112.webp" class="ui_item_base ui_item_quality1" loading="lazy" decoding="async" /></div><div class="flex-grow-1 mx-2 my-1"><a data-hover="/cache/tw/Torchlight_ItemBase_hover/b5e7cf0c96c888dab61963e06bf98b80b4cd9d9bf798950de191938ea3d311d4" href="Recommendation_Letter_-_Witch_Rat">引薦信：巫鼠</a><div>承接一切搞破壞服務，確保您的每一分預算，都能變成他人的無妄之災。</div><div></div></div></div></div><div class="col"><div class="d-flex border-top rounded"><div class="flex-shrink-0"><img src="https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/S16/NoAtlas_112_160/UI_mercenary_headicon_cishi_Icon1_112.webp" class="ui_item_base ui_item_quality1" loading="lazy" decoding="async" /></div><div class="flex-grow-1 mx-2 my-1"><a data-hover="/cache/tw/Torchlight_ItemBase_hover/06efd89375e37026d36307ce475dd21b8cbfea57dd75f37e6405f6808572b4e3" href="Recommendation_Letter_-_Lion_Queen">引薦信：獅后</a><div>光明哺育我們，光明庇照我們，我們即烈陽的具身，我們即白晝的法則。</div><div></div></div></div></div><div class="col"><div class="d-flex border-top rounded"><div class="flex-shrink-0"><img src="https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/S16/NoAtlas_112_160/UI_mercenary_headicon_langnv_Icon1_112.webp" class="ui_item_base ui_item_quality2" loading="lazy" decoding="async" /></div><div class="flex-grow-1 mx-2 my-1"><a data-hover="/cache/tw/Torchlight_ItemBase_hover/976507a4c083fc112372a0161ec769d3691a0e52873491c1c9c6661c64a735bb" href="Recommendation_Letter_-_Lone_Wolf">引薦信：獨狼</a><div>圓月升起之時，荒野上再無遮蔽，只剩下獵人與獵物。</div><div></div></div></div></div><div class="col"><div class="d-flex border-top rounded"><div class="flex-shrink-0"><img src="https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/S16/NoAtlas_112_160/UI_mercenary_headicon_mengmaxiang_Icon1_112.webp" class="ui_item_base ui_item_quality2" loading="lazy" decoding="async" /></div><div class="flex-grow-1 mx-2 my-1"><a data-hover="/cache/tw/Torchlight_ItemBase_hover/8dfdec780a5fe74e9ff94dd0067ee7b3eb64da058ed63bc805512e291bac2968" href="Recommendation_Letter_-_Mammoth">引薦信：猛獁象</a><div>這世上本來就沒有牆，只要力氣夠大，放眼望去全都是路。</div><div></div></div></div></div><div class="col"><div class="d-flex border-top rounded"><div class="flex-shrink-0"><img src="https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/S16/NoAtlas_112_160/UI_mercenary_headicon_shunan_Icon1_112.webp" class="ui_item_base ui_item_quality2" loading="lazy" decoding="async" /></div><div class="flex-grow-1 mx-2 my-1"><a data-hover="/cache/tw/Torchlight_ItemBase_hover/2683abaff63beb7195b708eb72007ec293662f84a1bf449e46efa26132894cac" href="Recommendation_Letter_-_Witch_Rat">引薦信：巫鼠</a><div>承接一切搞破壞服務，確保您的每一分預算，都能變成他人的無妄之災。</div><div></div></div></div></div><div class="col"><div class="d-flex border-top rounded"><div class="flex-shrink-0"><img src="https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/S16/NoAtlas_112_160/UI_mercenary_headicon_cishi_Icon1_112.webp" class="ui_item_base ui_item_quality2" loading="lazy" decoding="async" /></div><div class="flex-grow-1 mx-2 my-1"><a data-hover="/cache/tw/Torchlight_ItemBase_hover/07af62fe070d11733c1972fced2616c67dcc88c54b2309dd07d79b6b8595d8d6" href="Recommendation_Letter_-_Lion_Queen">引薦信：獅后</a><div>光明哺育我們，光明庇照我們，我們即烈陽的具身，我們即白晝的法則。</div><div></div></div></div></div><div class="col"><div class="d-flex border-top rounded"><div class="flex-shrink-0"><img src="https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/S16/NoAtlas_112_160/UI_mercenary_headicon_langnv_Icon1_112.webp" class="ui_item_base ui_item_quality3" loading="lazy" decoding="async" /></div><div class="flex-grow-1 mx-2 my-1"><a data-hover="/cache/tw/Torchlight_ItemBase_hover/70f048ec34420534403779cb2042e36aa48a91cb425e743dace39689a5212ccb" href="Recommendation_Letter_-_Lone_Wolf">引薦信：獨狼</a><div>圓月升起之時，荒野上再無遮蔽，只剩下獵人與獵物。</div><div></div></div></div></div><div class="col"><div class="d-flex border-top rounded"><div class="flex-shrink-0"><img src="https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/S16/NoAtlas_112_160/UI_mercenary_headicon_mengmaxiang_Icon1_112.webp" class="ui_item_base ui_item_quality3" loading="lazy" decoding="async" /></div><div class="flex-grow-1 mx-2 my-1"><a data-hover="/cache/tw/Torchlight_ItemBase_hover/6653974a3a1f3d288c315aee299a84db7b123e17cda5b4064cacd7f450274028" href="Recommendation_Letter_-_Mammoth">引薦信：猛獁象</a><div>這世上本來就沒有牆，只要力氣夠大，放眼望去全都是路。</div><div></div></div></div></div><div class="col"><div class="d-flex border-top rounded"><div class="flex-shrink-0"><img src="https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/S16/NoAtlas_112_160/UI_mercenary_headicon_shunan_Icon1_112.webp" class="ui_item_base ui_item_quality3" loading="lazy" decoding="async" /></div><div class="flex-grow-1 mx-2 my-1"><a data-hover="/cache/tw/Torchlight_ItemBase_hover/5399495c7842a641e33c489fa9d1290c86e875ae615e57c0d3469c1569771479" href="Recommendation_Letter_-_Witch_Rat">引薦信：巫鼠</a><div>承接一切搞破壞服務，確保您的每一分預算，都能變成他人的無妄之災。</div><div></div></div></div></div><div class="col"><div class="d-flex border-top rounded"><div class="flex-shrink-0"><img src="https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/S16/NoAtlas_112_160/UI_mercenary_headicon_cishi_Icon1_112.webp" class="ui_item_base ui_item_quality3" loading="lazy" decoding="async" /></div><div class="flex-grow-1 mx-2 my-1"><a data-hover="/cache/tw/Torchlight_ItemBase_hover/037c4d668672adaf6999ffd034eaf8c068c1e44a900e7692c12b81d953ccb47e" href="Recommendation_Letter_-_Lion_Queen">引薦信：獅后</a><div>光明哺育我們，光明庇照我們，我們即烈陽的具身，我們即白晝的法則。</div><div></div></div></div></div><div class="col"><div class="d-flex border-top rounded"><div class="flex-shrink-0"><img src="https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/S16/NoAtlas_112_160/UI_mercenary_headicon_langnv_Icon1_112.webp" class="ui_item_base ui_item_quality100" loading="lazy" decoding="async" /></div><div class="flex-grow-1 mx-2 my-1"><a data-hover="/cache/tw/Torchlight_ItemBase_hover/a1a5cd9b2a02520e57ad7fc8e0ba72292bcad0183d9d712103cf6029087b1786" href="Recommendation_Letter_-_Lone_Wolf">引薦信：獨狼</a><div>圓月升起之時，荒野上再無遮蔽，只剩下獵人與獵物。</div><div></div></div></div></div><div class="col"><div class="d-flex border-top rounded"><div class="flex-shrink-0"><img src="https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/S16/NoAtlas_112_160/UI_mercenary_headicon_mengmaxiang_Icon1_112.webp" class="ui_item_base ui_item_quality100" loading="lazy" decoding="async" /></div><div class="flex-grow-1 mx-2 my-1"><a data-hover="/cache/tw/Torchlight_ItemBase_hover/1b718f3aab18ed10c5f49fbac6be46e95e764c1b44a1c60f2aa36eac7104382c" href="Recommendation_Letter_-_Mammoth">引薦信：猛獁象</a><div>這世上本來就沒有牆，只要力氣夠大，放眼望去全都是路。</div><div></div></div></div></div><div class="col"><div class="d-flex border-top rounded"><div class="flex-shrink-0"><img src="https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/S16/NoAtlas_112_160/UI_mercenary_headicon_shunan_Icon1_112.webp" class="ui_item_base ui_item_quality100" loading="lazy" decoding="async" /></div><div class="flex-grow-1 mx-2 my-1"><a data-hover="/cache/tw/Torchlight_ItemBase_hover/14fbb9b7c5f0165e94a4b6277977db39c2b15f236ccbf79d939bd369a38602a1" href="Recommendation_Letter_-_Witch_Rat">引薦信：巫鼠</a><div>承接一切搞破壞服務，確保您的每一分預算，都能變成他人的無妄之災。</div><div></div></div></div></div><div class="col"><div class="d-flex border-top rounded"><div class="flex-shrink-0"><img src="https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/S16/NoAtlas_112_160/UI_mercenary_headicon_cishi_Icon1_112.webp" class="ui_item_base ui_item_quality100" loading="lazy" decoding="async" /></div><div class="flex-grow-1 mx-2 my-1"><a data-hover="/cache/tw/Torchlight_ItemBase_hover/12af9001cd9ceedcba3d4a56dda1a9553ef5245e5bb5471cc31adade28f67e89" href="Recommendation_Letter_-_Lion_Queen">引薦信：獅后</a><div>光明哺育我們，光明庇照我們，我們即烈陽的具身，我們即白晝的法則。</div><div></div></div></div></div><div class="col"><div class="d-flex border-top rounded"><div class="flex-shrink-0"><img src="https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/S16/NoAtlas_112_160/UI_mercenary_headicon_langnv_Icon1_112.webp" class="ui_item_base ui_item_quality110" loading="lazy" decoding="async" /></div><div class="flex-grow-1 mx-2 my-1"><a data-hover="/cache/tw/Torchlight_ItemBase_hover/ff833e825e5a84f33de7764c729b203aa1e75e58e850d13aee8b89c83ac0839e" href="Recommendation_Letter_-_Blade_of_the_Silver_Moon">引薦信：銀月的鋒刃</a><div>月亮遠在天邊，但月亮的鋒芒可以向你而來。</div><div></div></div></div></div><div class="col"><div class="d-flex border-top rounded"><div class="flex-shrink-0"><img src="https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/S16/NoAtlas_112_160/UI_mercenary_headicon_langnv_Icon1_112.webp" class="ui_item_base ui_item_quality110" loading="lazy" decoding="async" /></div><div class="flex-grow-1 mx-2 my-1"><a data-hover="/cache/tw/Torchlight_ItemBase_hover/adb3e572777ee8b990343fa3197af6bb89ea40858bff1fabff61756f66dc29a5" href="Recommendation_Letter_-_Relentless_Claws">引薦信：追凶利爪</a><div>「繼續逃啊，跑得再快點兒。」<br/>直到獵物耗盡了最後一絲體力，她從高聳的岩壁輕巧躍下。</div><div></div></div></div></div><div class="col"><div class="d-flex border-top rounded"><div class="flex-shrink-0"><img src="https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/S16/NoAtlas_112_160/UI_mercenary_headicon_langnv_Icon1_112.webp" class="ui_item_base ui_item_quality110" loading="lazy" decoding="async" /></div><div class="flex-grow-1 mx-2 my-1"><a data-hover="/cache/tw/Torchlight_ItemBase_hover/43ab396f101e4c60eddff71a105ed75bee9f21f25830660dd7b4cf6c38334358" href="Recommendation_Letter_-_Howl_of_the_Pack">引薦信：群狼之嘯</a><div>風中傳來清越的長嘯，總讓人誤以為夜色裡只有一頭孤狼。當你循聲望去，或許已經落入了她的包圍圈。</div><div></div></div></div></div><div class="col"><div class="d-flex border-top rounded"><div class="flex-shrink-0"><img src="https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/S16/NoAtlas_112_160/UI_mercenary_headicon_mengmaxiang_Icon1_112.webp" class="ui_item_base ui_item_quality110" loading="lazy" decoding="async" /></div><div class="flex-grow-1 mx-2 my-1"><a data-hover="/cache/tw/Torchlight_ItemBase_hover/e318228e2d520223bee0c900a02a59d164ab0b1bb3573b9ef2d1b94efe1f48d4" href="Recommendation_Letter_-_Iron_Curtain">引薦信：鐵幕</a><div>也罷——這一次，我來扛下所有。</div><div></div></div></div></div><div class="col"><div class="d-flex border-top rounded"><div class="flex-shrink-0"><img src="https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/S16/NoAtlas_112_160/UI_mercenary_headicon_mengmaxiang_Icon1_112.webp" class="ui_item_base ui_item_quality110" loading="lazy" decoding="async" /></div><div class="flex-grow-1 mx-2 my-1"><a data-hover="/cache/tw/Torchlight_ItemBase_hover/865dfc9aa12345b63a2411789d5f9fb8d58a4305839388712361a25213cb64cb" href="Recommendation_Letter_-_Wild_Barbarian_King">引薦信：荒原的蠻王</a><div>王者自當擁有無上神力，無堅不可摧者，無理不可碎者。</div><div></div></div></div></div><div class="col"><div class="d-flex border-top rounded"><div class="flex-shrink-0"><img src="https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/S16/NoAtlas_112_160/UI_mercenary_headicon_mengmaxiang_Icon1_112.webp" class="ui_item_base ui_item_quality110" loading="lazy" decoding="async" /></div><div class="flex-grow-1 mx-2 my-1"><a data-hover="/cache/tw/Torchlight_ItemBase_hover/0fcf4ca491ea7bca9ad5f33fde401dcc055771fee1c6bab2defed1db057e7729" href="Recommendation_Letter_-_Vessel_of_Sin">引薦信：有罪之軀</a><div>這具龐大身軀上的傷口從未真正癒合，磅礴的力量由此源源湧出。誰擁有了他的甲冑，就能繼承他的力量。以及，他的痛苦。</div><div></div></div></div></div><div class="col"><div class="d-flex border-top rounded"><div class="flex-shrink-0"><img src="https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/S16/NoAtlas_112_160/UI_mercenary_headicon_shunan_Icon1_112.webp" class="ui_item_base ui_item_quality110" loading="lazy" decoding="async" /></div><div class="flex-grow-1 mx-2 my-1"><a data-hover="/cache/tw/Torchlight_ItemBase_hover/f9c102c92708747e35f57abe06db5a1f133276b9e854106dc0a370c2c9b24393" href="Recommendation_Letter_-_Curl-Tailed_Sentinel">引薦信：蜷尾哨兵</a><div>單打獨鬥是老古董的墓誌銘，群毆才是下水道裡的硬道理，怎麼樣，跟我走吧？</div><div></div></div></div></div><div class="col"><div class="d-flex border-top rounded"><div class="flex-shrink-0"><img src="https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/S16/NoAtlas_112_160/UI_mercenary_headicon_shunan_Icon1_112.webp" class="ui_item_base ui_item_quality110" loading="lazy" decoding="async" /></div><div class="flex-grow-1 mx-2 my-1"><a data-hover="/cache/tw/Torchlight_ItemBase_hover/a05d930b1f029edffa0f79ddeeae1b24fc4e19cea9eddbb4240175b201b1da7d" href="Recommendation_Letter_-_Plague">引薦信：鼠疫</a><div>且慢且慢，先別急著動手，容我放生幾隻饑餓的黑鼠……還有一場悄無聲息的惡疾。</div><div></div></div></div></div><div class="col"><div class="d-flex border-top rounded"><div class="flex-shrink-0"><img src="https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/S16/NoAtlas_112_160/UI_mercenary_headicon_shunan_Icon1_112.webp" class="ui_item_base ui_item_quality110" loading="lazy" decoding="async" /></div><div class="flex-grow-1 mx-2 my-1"><a data-hover="/cache/tw/Torchlight_ItemBase_hover/e49aae2165331cd8373ea3593847c365832b062fe81716cd3623d70d1593bb86" href="Recommendation_Letter_-_Rampaging_Rat">引薦信：暴走悍鼠</a><div>廢話少說，吃俺老鼠一箭！</div><div></div></div></div></div><div class="col"><div class="d-flex border-top rounded"><div class="flex-shrink-0"><img src="https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/S16/NoAtlas_112_160/UI_mercenary_headicon_cishi_Icon1_112.webp" class="ui_item_base ui_item_quality110" loading="lazy" decoding="async" /></div><div class="flex-grow-1 mx-2 my-1"><a data-hover="/cache/tw/Torchlight_ItemBase_hover/3b8cc2f03b303b51e018ed73df98600e88d33640602fb208bd17886b79962c23" href="Recommendation_Letter_-_Golden-Mane_Bastion">引薦信：金鬃堡壘</a><div>一道屹立於焦土之上的金色高牆，將僭越的野心隔絕在領地以外。</div><div></div></div></div></div><div class="col"><div class="d-flex border-top rounded"><div class="flex-shrink-0"><img src="https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/S16/NoAtlas_112_160/UI_mercenary_headicon_cishi_Icon1_112.webp" class="ui_item_base ui_item_quality110" loading="lazy" decoding="async" /></div><div class="flex-grow-1 mx-2 my-1"><a data-hover="/cache/tw/Torchlight_ItemBase_hover/efbf7edac01b988a2e9081237822ed345720920bda14a34e2b2fedd3f5936980" href="Recommendation_Letter_-_Scion_of_Light">引薦信：光明後裔</a><div>無需儀式與加冕，古老而耀目的族裔，生來擁有喝退一切邪穢的威儀。</div><div></div></div></div></div><div class="col"><div class="d-flex border-top rounded"><div class="flex-shrink-0"><img src="https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/S16/NoAtlas_112_160/UI_mercenary_headicon_cishi_Icon1_112.webp" class="ui_item_base ui_item_quality110" loading="lazy" decoding="async" /></div><div class="flex-grow-1 mx-2 my-1"><a data-hover="/cache/tw/Torchlight_ItemBase_hover/a07cbab255afab7b27a61fd248b15833f984d0d1e8b34eb16f402163fbf2c75c" href="Recommendation_Letter_-_Chant_of_Conquest">引薦信：征服之詠</a><div>以腳下的草原為起點，我們踏平城池與王座，向著烈陽所及的無垠疆土，衝鋒不息！</div><div></div></div></div></div></div>
+    
+    </div>
+</div>
+    </div>
+    </div>
+
+    <footer class="text-center text-lg-left container mt-2">
+      <div class="card p-4">
+        <div class="row">
+
+          <div class="col-lg-3 col-md-12 mb-4 mb-md-0">
+            <h5 class="text-uppercase">Sites</h5>
+            <ul class="list-unstyled mb-0">
+              <li> <a target="_blank" href="https://poedb.tw/">poedb.tw</a> </li>
+              <li> <a target="_blank" href="https://tlidb.com/">tlidb.com</a> </li>
+              <li> <a target="_blank" href="https://poe2db.tw/">poe2db.tw</a> </li>
+              <li> <a target="_blank" href="https://paldb.cc/">paldb.cc</a> </li>
+            </ul>
+          </div>
+
+          <div class="col-lg-3 col-md-12 mb-4 mb-md-0">
+            <h5 class="text-uppercase">About Site</h5>
+            <ul class="list-unstyled mb-0">
+              <li><a href="privacy">Privacy</a></li>
+              <li> <a target="_blank" href="https://www.reddit.com/user/chuanhsing">About US</a> </li>
+            </ul>
+          </div>
+
+          <div class="col-lg-3 col-md-6 mb-4 mb-md-0">
+            <h5 class="text-uppercase">Community</h5>
+            <ul class="list-unstyled mb-0">
+              <li> <a href="https://discord.gg/b4bs4bQsrW">編年史 Discord</a> </li>
+            </ul>
+          </div>
+
+        </div>
+      </div>
+      <div class="p-3">
+
+      <span data-i18n="Disclaimer">The site is based on beta testing data, not the final official release. This site is fan-made and not affiliated with XD in any way.</span>
+      </div>
+    </footer>
+
+    <a href="#top" id="toTop"><span class="fas fa-arrow-circle-up fa-3x"></span></a>
+    <div id="consent-box" style="display:none">
+      <button onclick="window.__cmp('showModal');">
+        Update cookie preferences
+      </button>
+    </div>
+    
+    <script>
+      if (window["nitroAds"] && window["nitroAds"].loaded) {
+        document.getElementById("consent-box").style.display = window["__tcfapi"]
+          ? ""
+          : "none";
+      } else {
+        document.addEventListener(
+          "nitroAds.loaded",
+          () =>
+            (document.getElementById("consent-box").style.display = window["__tcfapi"]
+              ? ""
+              : "none")
+        );
+      }
+    </script>
+  <script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"83af079277c347f9ba9fc040e0d21cb5","r":1,"spa":2}' crossorigin="anonymous"></script>
+</body>
+</html>
+

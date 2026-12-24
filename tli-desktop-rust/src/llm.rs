@@ -439,7 +439,7 @@ impl AnalysisPromptFocus {
         match self {
             Self::Comprehensive => "🎯 全面診斷",
             Self::DamageMarginal => "📈 傷害與邊際",
-            Self::OverflowAudit => "⚠️ 溢出檢查",
+            Self::OverflowAudit => "⚠ 溢出檢查",
             Self::SurvivalEhp => "🛡 生存 EHP",
         }
     }
