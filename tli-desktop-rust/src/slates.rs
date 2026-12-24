@@ -488,6 +488,9 @@ pub fn slate_texture_url(kind: SlateKind, god: GodKind) -> &'static str {
         SlateKind::PlutoTrial | SlateKind::PlutoTaint | SlateKind::PlutoExile => {
             "https://www.91tob.com/divinity-slate-icons/hades-judgment-cell.webp"
         }
+        SlateKind::PedigreeOfGods => {
+            "https://cdn.tlidb.com/UIV2/Common/Icon/UI/Textures/TalentSlate/NoAtlas_112_160/UI_MI_TalantNG_Gold_ZZ1_0_Icon_112.webp"
+        }
         SlateKind::PrairieFire => "https://www.91tob.com/divinity-slate-icons/UI_T_Nebula_09_BG.webp",
         _ => "https://www.91tob.com/divinity-slate-icons/UI_T_Nebula_08_BG_2%201.webp",
     }
@@ -598,30 +601,26 @@ pub fn allowed_talents_for_slot(
         ),
         SlateKind::PlutoTrial | SlateKind::PlutoTaint => {
             if slot_idx < 2 {
-                (
-                    "固定天賦（冥王基礎 / 傳奇）",
-                    FULL_SLATE_TALENTS
-                        .iter()
-                        .filter(|t| t.id.starts_with("pluto_fixed_"))
-                        .collect(),
-                )
+                let mut opts: Vec<&'static SlateTalentDef> = Vec::new();
+                opts.extend(FULL_SLATE_TALENTS.iter().filter(|t| t.id.starts_with("pluto_brand_")));
+                opts.extend(FULL_SLATE_TALENTS.iter().filter(|t| t.id.starts_with("pluto_fixed_leg_")));
+                opts.extend(FULL_SLATE_TALENTS.iter().filter(|t| t.id.starts_with("pluto_fixed_med_")));
+                opts.extend(FULL_SLATE_TALENTS.iter().filter(|t| t.id.starts_with("pluto_fixed_min_")));
+                ("固定天賦（至臻冥王置頂 + 冥王傳奇 / 中型 / 小型）", opts)
             } else {
-                (
-                    "烙印天賦點（至臻冥王 + 全六神小/中/傳奇）",
-                    FULL_SLATE_TALENTS
-                        .iter()
-                        .filter(|t| {
-                            t.id.starts_with("pluto_brand_")
-                                || t.id.starts_with("pluto_fixed_")
-                                || matches!(
-                                    t.tier,
-                                    TalentTier::Minor
-                                        | TalentTier::Medium
-                                        | TalentTier::LegendaryMedium
-                                )
-                        })
-                        .collect(),
-                )
+                // 優先將至臻冥王天賦點（55 筆）與冥王固定天賦（61 筆）置頂，避免被六神 1100+ 筆擠出前 150 筆視窗
+                let mut opts: Vec<&'static SlateTalentDef> = Vec::new();
+                opts.extend(FULL_SLATE_TALENTS.iter().filter(|t| t.id.starts_with("pluto_brand_")));
+                opts.extend(FULL_SLATE_TALENTS.iter().filter(|t| t.id.starts_with("pluto_fixed_leg_")));
+                opts.extend(FULL_SLATE_TALENTS.iter().filter(|t| t.id.starts_with("pluto_fixed_med_")));
+                opts.extend(FULL_SLATE_TALENTS.iter().filter(|t| t.id.starts_with("pluto_fixed_min_")));
+                opts.extend(FULL_SLATE_TALENTS.iter().filter(|t| {
+                    matches!(
+                        t.tier,
+                        TalentTier::Minor | TalentTier::Medium | TalentTier::LegendaryMedium
+                    )
+                }));
+                ("烙印天賦點（至臻冥王置頂 + 冥王全詞 + 六神）", opts)
             }
         }
         SlateKind::PlutoExile => match slot_idx {
@@ -632,29 +631,28 @@ pub fn allowed_talents_for_slot(
                     .filter(|t| t.id.starts_with("pluto_exile_"))
                     .collect(),
             ),
-            1 | 2 | 3 => (
-                "固定天賦（冥王基礎 / 傳奇）",
-                FULL_SLATE_TALENTS
-                    .iter()
-                    .filter(|t| t.id.starts_with("pluto_fixed_"))
-                    .collect(),
-            ),
-            _ => (
-                "烙印天賦點（至臻冥王 + 全六神小/中/傳奇）",
-                FULL_SLATE_TALENTS
-                    .iter()
-                    .filter(|t| {
-                        t.id.starts_with("pluto_brand_")
-                            || t.id.starts_with("pluto_fixed_")
-                            || matches!(
-                                t.tier,
-                                TalentTier::Minor
-                                    | TalentTier::Medium
-                                    | TalentTier::LegendaryMedium
-                            )
-                    })
-                    .collect(),
-            ),
+            1 | 2 | 3 => {
+                let mut opts: Vec<&'static SlateTalentDef> = Vec::new();
+                opts.extend(FULL_SLATE_TALENTS.iter().filter(|t| t.id.starts_with("pluto_brand_")));
+                opts.extend(FULL_SLATE_TALENTS.iter().filter(|t| t.id.starts_with("pluto_fixed_leg_")));
+                opts.extend(FULL_SLATE_TALENTS.iter().filter(|t| t.id.starts_with("pluto_fixed_med_")));
+                opts.extend(FULL_SLATE_TALENTS.iter().filter(|t| t.id.starts_with("pluto_fixed_min_")));
+                ("固定天賦（至臻冥王置頂 + 冥王傳奇 / 中型 / 小型）", opts)
+            }
+            _ => {
+                let mut opts: Vec<&'static SlateTalentDef> = Vec::new();
+                opts.extend(FULL_SLATE_TALENTS.iter().filter(|t| t.id.starts_with("pluto_brand_")));
+                opts.extend(FULL_SLATE_TALENTS.iter().filter(|t| t.id.starts_with("pluto_fixed_leg_")));
+                opts.extend(FULL_SLATE_TALENTS.iter().filter(|t| t.id.starts_with("pluto_fixed_med_")));
+                opts.extend(FULL_SLATE_TALENTS.iter().filter(|t| t.id.starts_with("pluto_fixed_min_")));
+                opts.extend(FULL_SLATE_TALENTS.iter().filter(|t| {
+                    matches!(
+                        t.tier,
+                        TalentTier::Minor | TalentTier::Medium | TalentTier::LegendaryMedium
+                    )
+                }));
+                ("烙印天賦點（至臻冥王置頂 + 冥王全詞 + 六神）", opts)
+            }
         },
         _ => ("", Vec::new()),
     }
@@ -1323,7 +1321,6 @@ pub fn evaluate_slate_board(board: &SlateBoard) -> SlateBoardEval {
         let brand_ids: HashSet<&str> = s
             .talent_ids
             .iter()
-            .skip(2)
             .flatten()
             .map(|id| id.as_str())
             .collect();
@@ -1348,27 +1345,37 @@ pub fn evaluate_slate_board(board: &SlateBoard) -> SlateBoardEval {
                     }
                 }
                 if activated {
-                    let has_1197 = brand_ids.contains("pluto_brand_sup_1197");
-                    let has_1235 = brand_ids.contains("pluto_brand_sup_1235");
-                    let has_1236 = brand_ids.contains("pluto_brand_sup_1236");
+                    // 審判自身烙印槽位 (slot_idx >= 2) 受「-30% 自身的烙印天賦效果」影響 (×0.70)；
+                    // 固定天賦槽位 (slot_idx < 2) 則維持 100% 原始係數，且多條同類詞綴可疊加。
+                    let mut bonus_all = 0.0_f64;
+                    let mut bonus_corner_star = 0.0_f64;
+                    let mut bonus_six_god = 0.0_f64;
+                    for (slot_idx, tid_opt) in s.talent_ids.iter().enumerate() {
+                        let Some(tid) = tid_opt.as_deref() else {
+                            continue;
+                        };
+                        let slot_mult = if slot_idx >= 2 { 0.70 } else { 1.0 };
+                        match tid {
+                            "pluto_brand_sup_1197" => bonus_all += 5.0 * slot_mult,
+                            "pluto_brand_sup_1235" => bonus_corner_star += 10.0 * slot_mult,
+                            "pluto_brand_sup_1236" => bonus_six_god += 10.0 * slot_mult,
+                            _ => {}
+                        }
+                    }
                     for &target_uid in &connected_uids {
-                        let mut boost_pct = 40.0_f64; // TLIDB SS14 審判基底 +40%
-                        if has_1197 {
-                            boost_pct += 5.0;
-                        }
+                        let mut boost_pct = 40.0_f64 + bonus_all; // TLIDB SS14 審判基底 +40%
                         if let Some(target) = slate_by_uid.get(&target_uid) {
-                            if has_1235
-                                && matches!(
-                                    target.kind,
-                                    SlateKind::CornerOfDivinity | SlateKind::FallingStarlight
-                                )
-                            {
-                                boost_pct += 10.0;
+                            if matches!(
+                                target.kind,
+                                SlateKind::CornerOfDivinity | SlateKind::FallingStarlight
+                            ) {
+                                boost_pct += bonus_corner_star;
                             }
-                            if has_1236 && target.kind.is_six_god() {
-                                boost_pct += 10.0;
+                            if target.kind.is_six_god() {
+                                boost_pct += bonus_six_god;
                             }
                         }
+                        boost_pct = (boost_pct * 100.0).round() / 100.0;
                         eval.trial_boosted_uids.insert(target_uid);
                         eval.trial_boost_pct_by_uid.insert(target_uid, boost_pct);
                     }
@@ -1622,12 +1629,19 @@ pub fn evaluate_slate_board(board: &SlateBoard) -> SlateBoardEval {
                     unique_limit: def.unique_limit,
                 });
 
-                // 冥王：審判 自身烙印天賦效果 -30%（slot_idx >= 2）
+                // 冥王：審判 自身烙印天賦效果 -30%（slot_idx >= 2）；依官方 Effect_Increase 規則，核心天賦不受效果提升影響
                 let is_trial_own_brand = s.kind == SlateKind::PlutoTrial && slot_idx >= 2;
-                let entry_scale = if is_trial_own_brand {
-                    scale * 0.70
+                let effective_boost_pct = if def.tier == TalentTier::Core {
+                    None
                 } else {
-                    scale
+                    boost_pct
+                };
+                let entry_scale = if is_trial_own_brand {
+                    0.70
+                } else if let Some(p) = effective_boost_pct {
+                    1.0 + p / 100.0
+                } else {
+                    1.0
                 };
 
                 // 冥王：放逐 權柄（slot_idx == 0）須同時滿足烙印填滿 + 相鄰 >= 4 + 不相鄰 >= 4
@@ -1645,8 +1659,33 @@ pub fn evaluate_slate_board(board: &SlateBoard) -> SlateBoardEval {
                         (true, None)
                     };
 
-                let disp = if let Some(p) = boost_pct {
-                    format!("{} [審判 +{:.0}%]", def.text, p)
+                let disp = if let Some(p) = effective_boost_pct {
+                    let pct_str = if (p - p.round()).abs() < 1e-4 {
+                        format!("{:.0}%", p)
+                    } else {
+                        format!("{:.1}%", p)
+                    };
+                    // 若為技能等級詞條，直接於右側明細標示放大後四捨五入實得等級，避免看起來仍是 +1
+                    let preview_tag = if def.text.contains("技能等級") || def.calc_mod.contains("技能等級") {
+                        let parsed = parse_affix_line(
+                            if !def.calc_mod.trim().is_empty() {
+                                def.calc_mod.lines().next().unwrap_or(def.text)
+                            } else {
+                                def.text
+                            },
+                            0.96,
+                            0.85,
+                        );
+                        if let Some(&v0) = parsed.values.first() {
+                            let eff_lv = (v0 * entry_scale).round() as i32;
+                            format!(" → 實得 {:+}", eff_lv)
+                        } else {
+                            String::new()
+                        }
+                    } else {
+                        String::new()
+                    };
+                    format!("{} [審判 +{}{}]", def.text, pct_str, preview_tag)
                 } else if is_trial_own_brand {
                     format!("{} [審判自身烙印 -30%]", def.text)
                 } else {
@@ -1706,12 +1745,10 @@ pub fn evaluate_slate_board(board: &SlateBoard) -> SlateBoardEval {
     }
 
     // 3. Adjacency-copying slates: 星星蛾火 / 蛾火燎原之刻 / 寰空神隙 / 眾星歸所
+    // 依火炬編年史 Effect_Increase 規則：「對核心天賦和被複製的天賦不生效」，複製詞條恆為 scale_factor = 1.0
     for s in &board.slates {
-        let boost_pct = eval.trial_boost_pct_by_uid.get(&s.uid).copied();
-        let scale = boost_pct.map(|p| 1.0 + p / 100.0).unwrap_or(1.0);
-        let trial_suffix = boost_pct
-            .map(|p| format!(" · 審判 +{:.0}%", p))
-            .unwrap_or_default();
+        let scale = 1.0_f64;
+        let trial_suffix = "";
         match s.kind {
             SlateKind::MothFire => {
                 // 複製指定方向相鄰石板的「最後一條非核心天賦」
