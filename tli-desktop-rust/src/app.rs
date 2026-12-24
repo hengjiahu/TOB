@@ -111,6 +111,7 @@ enum ActiveModal {
     DummySim,
     ConfirmReset,
     FeedbackReport,
+    UpdateDialog,
 }
 
 const FEEDBACK_FORM_PREFILL_URL: &str =
@@ -649,6 +650,12 @@ pub struct TliDesktopApp {
     feedback_tx: Sender<Result<(), String>>,
     feedback_rx: Receiver<Result<(), String>>,
 
+    // GitHub Releases 自動更新
+    update_state: crate::updater::UpdateState,
+    update_tx: Sender<crate::updater::UpdateMessage>,
+    update_rx: Receiver<crate::updater::UpdateMessage>,
+    update_auto_check_started: bool,
+
     // Modal search & filter state
     hero_search: String,
     memory_revival_search: String,
@@ -770,6 +777,7 @@ impl TliDesktopApp {
         let (live_models_tx, live_models_rx) = mpsc::channel();
         let (ocr_tx, ocr_rx) = mpsc::channel();
         let (feedback_tx, feedback_rx) = mpsc::channel();
+        let (update_tx, update_rx) = mpsc::channel();
 
         Self {
             baseline_bd,
@@ -814,6 +822,10 @@ impl TliDesktopApp {
             feedback_state: FeedbackReportState::default(),
             feedback_tx,
             feedback_rx,
+            update_state: crate::updater::UpdateState::default(),
+            update_tx,
+            update_rx,
+            update_auto_check_started: false,
             hero_search: String::new(),
             memory_revival_search: String::new(),
             memory_fixed_search: String::new(),
@@ -1321,6 +1333,16 @@ impl TliDesktopApp {
                     self.feedback_state.submit_status = Some(Err(msg.clone()));
                     self.status_message = msg;
                 }
+            }
+        }
+
+        // 1f. Poll GitHub Releases 自動更新（檢查失敗一律靜默，不跳窗打擾玩家）
+        while let Ok(msg) = self.update_rx.try_recv() {
+            if let crate::updater::UpdateMessage::CheckResult(Err(ref err)) = msg {
+                eprintln!("[updater] 檢查更新失敗（已靜默略過）：{}", err);
+            }
+            if self.update_state.apply_message(msg) {
+                self.active_modal = ActiveModal::UpdateDialog;
             }
         }
 
@@ -2216,6 +2238,12 @@ fn format_dps_human(dps: f64) -> String {
 impl eframe::App for TliDesktopApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.tick_visual_verify(ctx);
+        // 啟動後背景檢查一次更新；--verify-ui 自動截圖模式下跳過，避免影響畫面
+        if !self.update_auto_check_started && self.visual_verify.is_none() {
+            self.update_auto_check_started = true;
+            self.update_state.phase = crate::updater::UpdatePhase::Checking;
+            crate::updater::spawn_check(self.update_tx.clone(), ctx.clone());
+        }
         self.render_ui_frame(ctx);
     }
 
@@ -2549,6 +2577,9 @@ impl TliDesktopApp {
                                         self.feedback_state.submit_status = None;
                                     }
                                     self.active_modal = ActiveModal::FeedbackReport;
+                                }
+                                if self.update_state.has_update() {
+                                    self.ui_update_toolbar_button(ui);
                                 }
                             });
                         });
@@ -6229,8 +6260,9 @@ impl TliDesktopApp {
             return;
         }
 
-        // Esc key closes modal immediately
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        // Esc key closes modal immediately（強制更新彈窗除外）
+        let update_locked = self.update_modal_locked();
+        if !update_locked && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.active_modal = ActiveModal::None;
             return;
         }
@@ -8499,8 +8531,16 @@ impl TliDesktopApp {
                     });
                 }
             }
+            ActiveModal::UpdateDialog => {
+                if self.ui_update_dialog(ctx, max_modal_w, max_modal_h) {
+                    close = true;
+                }
+            }
         }
 
+        if close && self.update_modal_locked() {
+            close = false;
+        }
         if close {
             if self.active_modal == ActiveModal::DummySim {
                 self.dummy_sim.running = false;
@@ -8508,6 +8548,314 @@ impl TliDesktopApp {
             }
             self.active_modal = ActiveModal::None;
         }
+    }
+
+    /// 強制更新彈窗開啟中且尚未失敗時，禁止 Esc／點擊背景關閉。
+    fn update_modal_locked(&self) -> bool {
+        self.active_modal == ActiveModal::UpdateDialog && self.update_state.blocks_dismiss()
+    }
+
+    /// 頂部工具列「回報問題」旁的精簡更新提示按鈕。
+    fn ui_update_toolbar_button(&mut self, ui: &mut egui::Ui) {
+        use crate::updater::UpdatePhase;
+        let Some(rel) = self.update_state.release.as_ref() else {
+            return;
+        };
+        let forced = rel.force_update;
+        let (label, hover) = match &self.update_state.phase {
+            UpdatePhase::Downloading { downloaded, total } => {
+                let pct = total
+                    .filter(|t| *t > 0)
+                    .map(|t| format!("{:.0}%", *downloaded as f64 / t as f64 * 100.0))
+                    .unwrap_or_else(|| format!("{:.1} MB", *downloaded as f64 / 1_048_576.0));
+                (format!("⬇ 下載中 {}", pct), "新版下載中，點擊查看進度".to_string())
+            }
+            UpdatePhase::ReadyToApply(_) => (
+                format!("↻ 重啟更新 v{}", rel.version),
+                "新版已下載並驗證完成，點擊套用並重啟".to_string(),
+            ),
+            UpdatePhase::Failed(_) => (
+                format!("⚠ 更新失敗 v{}", rel.version),
+                "更新失敗，點擊重試或開啟下載頁".to_string(),
+            ),
+            _ if forced => (
+                format!("強制更新 v{}", rel.version),
+                "目前版本低於最低支援版本，請立即更新".to_string(),
+            ),
+            _ => (
+                format!("⬆ 更新 v{}", rel.version),
+                format!("發現新版本 v{}（目前 v{}）", rel.version, crate::updater::CURRENT_VERSION),
+            ),
+        };
+        let (fg, bg, border) = if forced {
+            (
+                egui::Color32::from_rgb(255, 236, 228),
+                egui::Color32::from_rgb(110, 34, 26),
+                egui::Color32::from_rgb(214, 92, 64),
+            )
+        } else {
+            (
+                egui::Color32::from_rgb(222, 255, 236),
+                egui::Color32::from_rgb(22, 70, 48),
+                egui::Color32::from_rgb(86, 186, 128),
+            )
+        };
+        let btn = egui::Button::new(
+            egui::RichText::new(label)
+                .size(scaled_size(ui, 12.5))
+                .color(fg)
+                .strong(),
+        )
+        .fill(bg)
+        .stroke(egui::Stroke::new(1.2_f32, border))
+        .rounding(egui::Rounding::same(5.0));
+        if ui.add(btn).on_hover_text(hover).clicked() {
+            self.active_modal = ActiveModal::UpdateDialog;
+        }
+    }
+
+    /// 儲存工作階段後以新版替換並重啟。
+    fn apply_downloaded_update(&mut self, ctx: &egui::Context, path: PathBuf) {
+        if self.has_user_session || self.dirty_since.is_some() {
+            self.save_session_now();
+        }
+        match crate::updater::apply_update_and_restart(&path) {
+            Ok(()) => {
+                self.status_message = "已套用新版，正在重新啟動…".to_string();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Err(err) => {
+                self.update_state.phase = crate::updater::UpdatePhase::Failed(err);
+            }
+        }
+    }
+
+    /// GitHub Releases 更新彈窗（固定深色配色，不跟隨系統主題）；回傳 `true` 代表關閉。
+    fn ui_update_dialog(&mut self, ctx: &egui::Context, max_modal_w: f32, max_modal_h: f32) -> bool {
+        use crate::updater::UpdatePhase;
+        let Some(rel) = self.update_state.release.clone() else {
+            return true;
+        };
+        let phase = self.update_state.phase.clone();
+        let locked = self.update_state.blocks_dismiss();
+        let win_w = 560.0_f32.min(max_modal_w);
+        let win_h = 470.0_f32.min(max_modal_h);
+
+        let mut close = false;
+        let mut trigger_download = false;
+        let mut trigger_apply: Option<PathBuf> = None;
+        let mut trigger_open_page = false;
+
+        const CARD_BG: egui::Color32 = egui::Color32::from_rgb(22, 25, 35);
+        const DANGER: egui::Color32 = egui::Color32::from_rgb(236, 110, 90);
+
+        egui::Window::new("⬆ 軟體更新")
+            .title_bar(false)
+            .order(egui::Order::Foreground)
+            .collapsible(false)
+            .resizable(false)
+            .fixed_size([win_w, win_h])
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .frame(
+                egui::Frame::none()
+                    .fill(egui::Color32::from_rgb(16, 18, 26))
+                    .stroke(egui::Stroke::new(1.6_f32, BRONZE_BORDER))
+                    .rounding(egui::Rounding::same(10.0))
+                    .inner_margin(egui::Margin::same(16.0)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(win_w - 32.0);
+                ui.horizontal(|ui| {
+                    let title = if rel.force_update { "⚠ 必須更新才能繼續使用" } else { "⬆ 發現新版本" };
+                    ui.colored_label(
+                        if rel.force_update { DANGER } else { EMBER_GOLD },
+                        egui::RichText::new(title).size(scaled_size(ui, 16.0)).strong(),
+                    );
+                    if !locked {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("✖ 關閉").clicked() {
+                                close = true;
+                            }
+                        });
+                    }
+                });
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(
+                        TEXT_MUTED,
+                        egui::RichText::new(format!("目前版本 v{}", crate::updater::CURRENT_VERSION))
+                            .size(scaled_size(ui, 13.0)),
+                    );
+                    ui.colored_label(TEXT_MUTED, egui::RichText::new("→").size(scaled_size(ui, 13.0)));
+                    ui.colored_label(
+                        GREEN_UP,
+                        egui::RichText::new(format!("最新版本 v{}", rel.version))
+                            .size(scaled_size(ui, 13.0))
+                            .strong(),
+                    );
+                });
+                if rel.force_update {
+                    if let Some(min) = rel.min_version.as_deref() {
+                        ui.colored_label(
+                            DANGER,
+                            egui::RichText::new(format!(
+                                "目前版本低於最低支援版本 v{}，請下載更新後再繼續使用。",
+                                min
+                            ))
+                            .size(scaled_size(ui, 12.0)),
+                        );
+                    }
+                }
+                ui.add_space(8.0);
+
+                ui.colored_label(
+                    TEXT_LIGHT,
+                    egui::RichText::new("更新內容").size(scaled_size(ui, 12.5)).strong(),
+                );
+                ui.add_space(4.0);
+                egui::Frame::none()
+                    .fill(CARD_BG)
+                    .stroke(egui::Stroke::new(1.0_f32, STEEL_DARK))
+                    .rounding(egui::Rounding::same(6.0))
+                    .inner_margin(egui::Margin::same(10.0))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        egui::ScrollArea::vertical()
+                            .id_salt("update_release_notes_scroll")
+                            .max_height((win_h - 250.0).max(90.0))
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                let notes = if rel.notes.trim().is_empty() {
+                                    "（此版本未提供更新說明）"
+                                } else {
+                                    rel.notes.trim()
+                                };
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(notes)
+                                            .size(scaled_size(ui, 12.0))
+                                            .color(TEXT_LIGHT),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                    });
+                ui.add_space(10.0);
+
+                match &phase {
+                    UpdatePhase::Downloading { downloaded, total } => {
+                        let mb = |b: u64| b as f64 / 1_048_576.0;
+                        let (frac, text) = match total.filter(|t| *t > 0) {
+                            Some(t) => (
+                                (*downloaded as f32 / t as f32).clamp(0.0, 1.0),
+                                format!("{:.1} / {:.1} MB", mb(*downloaded), mb(t)),
+                            ),
+                            None => (0.0, format!("{:.1} MB", mb(*downloaded))),
+                        };
+                        ui.add(
+                            egui::ProgressBar::new(frac)
+                                .desired_width(ui.available_width())
+                                .fill(egui::Color32::from_rgb(46, 140, 96))
+                                .text(format!("下載中 {:.0}%（{}）", frac * 100.0, text)),
+                        );
+                    }
+                    UpdatePhase::ReadyToApply(_) => {
+                        ui.colored_label(
+                            GREEN_UP,
+                            egui::RichText::new(if rel.sha256_url.is_some() {
+                                "✅ 下載完成，SHA-256 校驗通過。"
+                            } else {
+                                "✅ 下載完成（此版本未提供校驗檔）。"
+                            })
+                            .size(scaled_size(ui, 12.0)),
+                        );
+                        if cfg!(debug_assertions) {
+                            ui.colored_label(
+                                TEXT_MUTED,
+                                egui::RichText::new("開發版已停用自我覆蓋，套用將回報錯誤。")
+                                    .size(scaled_size(ui, 11.0)),
+                            );
+                        }
+                    }
+                    UpdatePhase::Failed(err) => {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!("❌ 更新失敗：{}", err))
+                                    .size(scaled_size(ui, 12.0))
+                                    .color(DANGER),
+                            )
+                            .wrap(),
+                        );
+                    }
+                    _ => {}
+                }
+                ui.add_space(8.0);
+
+                ui.horizontal(|ui| {
+                    let primary = |text: &str, size: f32| {
+                        egui::Button::new(
+                            egui::RichText::new(text)
+                                .size(size)
+                                .color(egui::Color32::WHITE)
+                                .strong(),
+                        )
+                        .fill(egui::Color32::from_rgb(28, 78, 102))
+                        .stroke(egui::Stroke::new(1.2_f32, ARCANE_CYAN))
+                        .rounding(egui::Rounding::same(5.0))
+                    };
+                    let btn_size = scaled_size(ui, 13.0);
+                    match &phase {
+                        UpdatePhase::Available => {
+                            if ui.add(primary("⬇ 立即下載更新", btn_size)).clicked() {
+                                trigger_download = true;
+                            }
+                        }
+                        UpdatePhase::Downloading { .. } => {
+                            ui.add_enabled(false, primary("下載中…", btn_size));
+                        }
+                        UpdatePhase::ReadyToApply(path) => {
+                            if ui.add(primary("↻ 立即套用並重啟", btn_size)).clicked() {
+                                trigger_apply = Some(path.clone());
+                            }
+                        }
+                        UpdatePhase::Failed(_) => {
+                            if ui.add(primary("🔄 重試下載", btn_size)).clicked() {
+                                trigger_download = true;
+                            }
+                            if ui.button("🌐 開啟下載頁").clicked() {
+                                trigger_open_page = true;
+                            }
+                        }
+                        _ => {}
+                    }
+                    if !locked && !matches!(phase, UpdatePhase::Failed(_)) {
+                        ui.add_space(6.0);
+                        if ui.button("稍後再說").clicked() {
+                            close = true;
+                        }
+                    }
+                });
+            });
+
+        if trigger_download {
+            self.update_state.phase = UpdatePhase::Downloading {
+                downloaded: 0,
+                total: rel.exe_size,
+            };
+            crate::updater::spawn_download(rel.clone(), self.update_tx.clone(), ctx.clone());
+        }
+        if let Some(path) = trigger_apply {
+            self.apply_downloaded_update(ctx, path);
+        }
+        if trigger_open_page {
+            let url = if rel.html_url.is_empty() {
+                crate::updater::releases_page_url().to_string()
+            } else {
+                rel.html_url.clone()
+            };
+            ctx.open_url(egui::OpenUrl::new_tab(url));
+        }
+        close && !self.update_state.blocks_dismiss()
     }
 
     /// 互動式「無敵二號 · 模擬打樁」視窗（支援木樁等級切換、即時三行官方 DPS、即時曲線與浮動傷害字）

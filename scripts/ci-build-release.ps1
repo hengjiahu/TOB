@@ -53,4 +53,9 @@ $releaseExeName = "tli-assistant-v$Version-windows-x64.exe"
 $releaseExePath = Join-Path $assetsDir $releaseExeName
 Copy-Item -Path $builtExe -Destination $releaseExePath -Force
 
+$sha256Hash = (Get-FileHash -Path $releaseExePath -Algorithm SHA256).Hash.ToLowerInvariant()
+$sha256Path = "$releaseExePath.sha256"
+Set-Content -Path $sha256Path -Value "$sha256Hash  $releaseExeName" -Encoding ASCII -NoNewline
+
 Write-Host "==> 已產出發布檔案：$releaseExePath"
+Write-Host "==> 已產出校驗檔案：$sha256Path"
