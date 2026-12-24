@@ -11,7 +11,23 @@
     [
       "@semantic-release/release-notes-generator",
       {
-        "preset": "conventionalcommits"
+        "preset": "conventionalcommits",
+        "presetConfig": {
+          "types": [
+            { "type": "feat", "section": "✨ 新功能" },
+            { "type": "fix", "section": "🐛 問題修正" },
+            { "type": "perf", "section": "⚡ 效能優化" },
+            { "type": "refactor", "section": "♻️ 重構" },
+            { "type": "docs", "section": "📝 文件" },
+            { "type": "test", "section": "✅ 測試" },
+            { "type": "chore", "section": "🔧 維護與整理" },
+            { "type": "build", "section": "📦 建置" },
+            { "type": "ci", "section": "🤖 CI/CD" }
+          ]
+        },
+        "writerOpts": {
+          "commitPartial": "*{{#if scope}} **{{scope}}:**{{~/if}} {{#if subject}}{{~subject}}{{~else}}{{~header}}{{~/if}}{{~#if hash}} ([{{shortHash}}]({{@root.host}}/{{@root.owner}}/{{@root.repository}}/commit/{{hash}})){{~/if}}{{#if body}}\n\n{{body}}\n{{/if}}\n"
+        }
       }
     ],
     [
