@@ -2122,22 +2122,42 @@ impl SlateEditorUiState {
                                             );
                                         }
                                         if entry.active {
-                                            if let Some(summary) = entry.parsed_dps_summary() {
-                                                ui.colored_label(
-                                                    GREEN_UP,
-                                                    egui::RichText::new(format!(
-                                                        "✔ 已計入 DPS（{}）",
-                                                        summary
-                                                    ))
-                                                    .small()
-                                                    .strong(),
-                                                );
-                                            } else {
-                                                ui.colored_label(
-                                                    ARCANE_CYAN,
-                                                    egui::RichText::new("✔ 已生效（機制 / 非直傷）")
+                                            match entry.eval_status() {
+                                                crate::slates::SlateEvalStatus::ParsedDirectDamage(summary) => {
+                                                    ui.colored_label(
+                                                        GREEN_UP,
+                                                        egui::RichText::new(format!(
+                                                            "✔ 已計入 DPS（{}）",
+                                                            summary
+                                                        ))
+                                                        .small()
+                                                        .strong(),
+                                                    );
+                                                }
+                                                crate::slates::SlateEvalStatus::HandledBySubsystem(mech) => {
+                                                    ui.colored_label(
+                                                        ARCANE_CYAN,
+                                                        egui::RichText::new(format!(
+                                                            "✔ 已計入機制（{}）",
+                                                            mech
+                                                        ))
                                                         .small(),
-                                                );
+                                                    );
+                                                }
+                                                crate::slates::SlateEvalStatus::BlockedByCondition => {
+                                                    ui.colored_label(
+                                                        EMBER_GOLD,
+                                                        egui::RichText::new("⏸ 條件詞綴（請至右側「條件」頁勾選）")
+                                                            .small(),
+                                                    );
+                                                }
+                                                crate::slates::SlateEvalStatus::UnhandledMechanic => {
+                                                    ui.colored_label(
+                                                        TEXT_MUTED,
+                                                        egui::RichText::new("⚠ 未計入計算（純觸發機制／尚無數值公式）")
+                                                            .small(),
+                                                    );
+                                                }
                                             }
                                         } else {
                                             let reason = entry

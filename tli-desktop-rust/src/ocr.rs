@@ -18,10 +18,15 @@ fn rules() -> &'static [PatternRule] {
 fn classify_damage_stat_id(prefix: &str, text: &str) -> String {
     let mut parts: Vec<&str> = vec![prefix];
 
-    // 技能型態作用域
-    if text.contains("法術") || text.contains("法术") || text.to_ascii_lowercase().contains("spell") {
+    // 技能型態作用域（修正「攻擊和法術」複合詞綴不該被判成純法術而使攻擊流派失效）
+    let lower = text.to_ascii_lowercase();
+    let has_spell = text.contains("法術") || text.contains("法术") || lower.contains("spell");
+    let has_attack = text.contains("攻擊") || text.contains("攻击") || lower.contains("attack");
+    if has_spell && has_attack {
+        parts.push("bothatkspell");
+    } else if has_spell {
         parts.push("spell");
-    } else if text.contains("攻擊") || text.contains("攻击") || text.to_ascii_lowercase().contains("attack") {
+    } else if has_attack {
         parts.push("attack");
     }
     if text.contains("近戰") || text.contains("近战") || text.to_ascii_lowercase().contains("melee") {
@@ -138,12 +143,12 @@ fn compile_rules() -> Vec<PatternRule> {
                 r"(?i)(?:附加(?:等同[於于])?|[額额]外[獲获]得|[獲获]得等同[於于]|造成[額额]外)\s*\+?(\d+(?:\.\d+)?)%\s*(?:的)?非?(?:物理|火焰|冰冷|[閃闪][電电]|元素|腐[蝕蚀])[傷伤]害的(?:火焰|冰冷|[閃闪][電电]|腐[蝕蚀]|元素|物理)[傷伤]害|(?:[獲获]得等同[於于]|附加等同[於于])非?(?:物理|火焰|冰冷|[閃闪][電电]|元素|腐[蝕蚀])[傷伤]害\s*(\d+(?:\.\d+)?)%\s*的(?:火焰|冰冷|[閃闪][電电]|腐[蝕蚀]|元素|物理)[傷伤]害|[將将]\s*(\d+(?:\.\d+)?)%\s*(?:的)?非?(?:物理|火焰|冰冷|[閃闪][電电]|元素|腐[蝕蚀])[傷伤]害附加[為为](?:火焰|冰冷|[閃闪][電电]|腐[蝕蚀]|元素|物理)[傷伤]害"
             ).unwrap(),
         },
-        // 3. 附加點傷（Flat Damage，支援單值或區間）
+        // 3. 附加點傷（Flat Damage，支援單值或區間；含「攻擊和法術」前後綴）
         PatternRule {
             stat_id: "flat_damage",
             bucket: DamageBucket::FlatDamage,
             regex: Regex::new(
-                r"(?i)(?:(?:[攻进][擊击]|法[術术])?附加\s*(\d+(?:\.\d+)?)\s*[-~到至]\s*(\d+(?:\.\d+)?)\s*[點点]?(?:火焰|冰冷|[閃闪][電电]|物理|腐[蝕蚀]|元素)?[傷伤]害|Adds\s*(\d+(?:\.\d+)?)\s*(?:to|-)\s*(\d+(?:\.\d+)?)\s*(?:Fire|Cold|Lightning|Physical|Erosion|Elemental)?\s*Damage)"
+                r"(?i)(?:(?:[攻进][擊击](?:[和與与]法[術术])?|法[術术](?:[和與与][攻进][擊击])?)?附加\s*(\d+(?:\.\d+)?)\s*[-~到至]\s*(\d+(?:\.\d+)?)\s*[點点]?(?:[攻进][擊击][和與与]法[術术]|法[術术][和與与][攻进][擊击]|[攻进][擊击]|法[術术])?(?:火焰|冰冷|[閃闪][電电]|物理|腐[蝕蚀]|元素)?[傷伤]害|Adds\s*(\d+(?:\.\d+)?)\s*(?:to|-)\s*(\d+(?:\.\d+)?)\s*(?:Attack\s*(?:and|&)\s*Spell\s*)?(?:Fire|Cold|Lightning|Physical|Erosion|Elemental)?\s*Damage)"
             ).unwrap(),
         },
         // 4. 敵人承受傷害（Damage Taken — 獨立乘區；嚴格避免誤抓「自身受到的傷害減免」）
@@ -154,12 +159,12 @@ fn compile_rules() -> Vec<PatternRule> {
                 r"(?i)(?:[敵敌]人(?:承受|[額额]外)\s*[額额]?外?\s*([+-]?\d+(?:\.\d+)?)%\s*(?:受到的)?(?:火焰|冰冷|[閃闪][電电]|物理|腐[蝕蚀]|元素|持[續续]|[擊击]中)?[傷伤]害|[敵敌]人受到的(?:火焰|冰冷|[閃闪][電电]|物理|腐[蝕蚀]|元素)?[傷伤]害\s*[額额]?外?\s*([+-]?\d+(?:\.\d+)?)%|承受[傷伤]害\s*([+-]?\d+(?:\.\d+)?)%|Enemies\s*take\s*([+-]?\d+(?:\.\d+)?)%\s*(?:increased|additional)?\s*Damage)"
             ).unwrap(),
         },
-        // 5. 防禦減傷（必須在傷害規則前攔截，避免「傷害減免」被當成增傷）
+        // 5. 防禦減傷（必須在傷害規則前攔截，避免「傷害減免」或「額外 -X% 受到的傷害」被當成增減傷）
         PatternRule {
             stat_id: "damage_mitigation",
             bucket: DamageBucket::DamageMitigation,
             regex: Regex::new(
-                r"(?i)(?:([+-]?\d+(?:\.\d+)?)%\s*(?:全域|全局|物理|元素|[擊击]中|持[續续]|受到的)?[傷伤]害[減减]免|(?:全域|全局|物理|元素|[擊击]中|持[續续])[傷伤]害[減减]免\s*([+-]?\d+(?:\.\d+)?)%|受到的(?:物理|元素|火焰|冰冷|[閃闪][電电]|腐[蝕蚀])?[傷伤]害\s*[額额]?外?\s*-(\d+(?:\.\d+)?)%)"
+                r"(?i)(?:([+-]?\d+(?:\.\d+)?)%\s*(?:全域|全局|物理|元素|[擊击]中|持[續续]|受到的)?[傷伤]害[減减]免|(?:全域|全局|物理|元素|[擊击]中|持[續续])[傷伤]害[減减]免\s*([+-]?\d+(?:\.\d+)?)%|受到的(?:物理|元素|火焰|冰冷|[閃闪][電电]|腐[蝕蚀])?[傷伤]害\s*[額额]?外?\s*-(\d+(?:\.\d+)?)%|[額额]外\s*-(\d+(?:\.\d+)?)%\s*受到的(?:物理|元素|火焰|冰冷|[閃闪][電电]|腐[蝕蚀]|[擊击]中|持[續续])?[傷伤]害)"
             ).unwrap(),
         },
         // 6. 雙倍傷害機率
@@ -215,7 +220,7 @@ fn compile_rules() -> Vec<PatternRule> {
             stat_id: "more_damage",
             bucket: DamageBucket::MoreDamage,
             regex: Regex::new(
-                r"(?i)(?:[額额]外(?:造成)?\s*([+-]?\d+(?:\.\d+)?)%\s*(?:火焰|冰冷|[閃闪][電电]|物理|腐[蝕蚀]|元素|法[術术]|[攻进][擊击]|近[戰战]|[遠远]程|直射|投射物|[範范][圍围]|持[續续]|[擊击]中|[異异]常|召喚物|召唤物|地面|影[襲袭]|破[擊击]|斬[擊击]|斩[击擊]|[該该]技能|[對对][勁劲][敵敌]造成的|最大|最小)*[傷伤]害|([+-]?\d+(?:\.\d+)?)%\s*[額额]外(?:火焰|冰冷|[閃闪][電电]|物理|腐[蝕蚀]|元素|法[術术]|[攻进][擊击]|近[戰战]|直射|投射物|[範范][圍围]|持[續续]|[擊击]中)?[傷伤]害|([+-]?\d+(?:\.\d+)?)%\s*additional\s*(?:Fire|Cold|Lightning|Physical|Erosion|Elemental|Spell|Attack|Melee|Projectile|Area)?\s*Damage)"
+                r"(?i)(?:[額额]外(?:造成)?\s*([+-]?\d+(?:\.\d+)?)%\s*(?:[攻进][擊击][和與与]法[術术]|法[術术][和與与][攻进][擊击]|火焰|冰冷|[閃闪][電电]|物理|腐[蝕蚀]|元素|法[術术]|[攻进][擊击]|近[戰战]|[遠远]程|直射|投射物|[範范][圍围]|持[續续]|[擊击]中|[異异]常|召喚物|召唤物|地面|影[襲袭]|破[擊击]|斬[擊击]|斩[击擊]|[該该]技能|[對对][勁劲][敵敌]造成的|最大|最小)*[傷伤]害|([+-]?\d+(?:\.\d+)?)%\s*[額额]外(?:[攻进][擊击][和與与]法[術术]|法[術术][和與与][攻进][擊击]|火焰|冰冷|[閃闪][電电]|物理|腐[蝕蚀]|元素|法[術术]|[攻进][擊击]|近[戰战]|直射|投射物|[範范][圍围]|持[續续]|[擊击]中)?[傷伤]害|([+-]?\d+(?:\.\d+)?)%\s*additional\s*(?:Attack\s*(?:and|&)\s*Spell|Fire|Cold|Lightning|Physical|Erosion|Elemental|Spell|Attack|Melee|Projectile|Area)?\s*Damage)"
             ).unwrap(),
         },
         // 10. 暴擊傷害（必須在 IncreasedDamage 之前）
@@ -306,21 +311,32 @@ fn compile_rules() -> Vec<PatternRule> {
             bucket: DamageBucket::LifeFlat,
             regex: Regex::new(r"(?i)([+-]?\d+(?:\.\d+)?)\s*(?:[點点])?最大生命").unwrap(),
         },
+        // 20a. 護盾充能速度 & 淘汰門檻（必須在 es_inc / es_flat 之前攔截，避免「護盾充能速度」誤進最大護盾加成）
+        PatternRule {
+            stat_id: "es_recharge_speed",
+            bucket: DamageBucket::EsRechargeSpeedPct,
+            regex: Regex::new(r"(?i)([+-]?\d+(?:\.\d+)?)%\s*(?:能量)?[護护]盾充能(?:開始|开始)?速度").unwrap(),
+        },
+        PatternRule {
+            stat_id: "cull_threshold",
+            bucket: DamageBucket::CullThresholdPct,
+            regex: Regex::new(r"(?i)淘汰生命[值]?低[於于]\s*(\d+(?:\.\d+)?)%").unwrap(),
+        },
         // 20. 護盾（More / Inc / Flat）
         PatternRule {
             stat_id: "es_more",
             bucket: DamageBucket::EnergyShieldMore,
-            regex: Regex::new(r"(?i)[額额]外\s*([+-]?\d+(?:\.\d+)?)%\s*(?:最大)?[護护]盾").unwrap(),
+            regex: Regex::new(r"(?i)[額额]外\s*([+-]?\d+(?:\.\d+)?)%\s*(?:最大|[該该][裝装][備备])?[護护]盾").unwrap(),
         },
         PatternRule {
             stat_id: "es_inc",
             bucket: DamageBucket::EnergyShieldInc,
-            regex: Regex::new(r"(?i)([+-]?\d+(?:\.\d+)?)%\s*(?:最大)?[護护]盾").unwrap(),
+            regex: Regex::new(r"(?i)([+-]?\d+(?:\.\d+)?)%\s*(?:最大|[該该][裝装][備备])?[護护]盾").unwrap(),
         },
         PatternRule {
             stat_id: "es_flat",
             bucket: DamageBucket::EnergyShieldFlat,
-            regex: Regex::new(r"(?i)([+-]?\d+(?:\.\d+)?)\s*(?:[點点])?(?:最大)?[護护]盾").unwrap(),
+            regex: Regex::new(r"(?i)([+-]?\d+(?:\.\d+)?)\s*(?:[點点])?(?:最大|[該该][裝装][備备])?[護护]盾").unwrap(),
         },
         // 21. 魔力（More / Inc / Flat）
         PatternRule {
@@ -348,33 +364,33 @@ fn compile_rules() -> Vec<PatternRule> {
         PatternRule {
             stat_id: "armor_more",
             bucket: DamageBucket::ArmorMore,
-            regex: Regex::new(r"(?i)[額额]外\s*([+-]?\d+(?:\.\d+)?)%\s*[護护]甲值?").unwrap(),
+            regex: Regex::new(r"(?i)[額额]外\s*([+-]?\d+(?:\.\d+)?)%\s*(?:[該该][裝装][備备])?[護护]甲值?").unwrap(),
         },
         PatternRule {
             stat_id: "armor_inc",
             bucket: DamageBucket::ArmorInc,
-            regex: Regex::new(r"(?i)([+-]?\d+(?:\.\d+)?)%\s*[護护]甲值?").unwrap(),
+            regex: Regex::new(r"(?i)([+-]?\d+(?:\.\d+)?)%\s*(?:[該该][裝装][備备])?[護护]甲值?").unwrap(),
         },
         PatternRule {
             stat_id: "armor_flat",
             bucket: DamageBucket::ArmorFlat,
-            regex: Regex::new(r"(?i)([+-]?\d+(?:\.\d+)?)\s*(?:[點点])?[護护]甲值?").unwrap(),
+            regex: Regex::new(r"(?i)([+-]?\d+(?:\.\d+)?)\s*(?:[點点])?(?:[該该][裝装][備备])?[護护]甲值?").unwrap(),
         },
         // 23. 閃避值（More / Inc / Flat）
         PatternRule {
             stat_id: "evasion_more",
             bucket: DamageBucket::EvasionMore,
-            regex: Regex::new(r"(?i)[額额]外\s*([+-]?\d+(?:\.\d+)?)%\s*[閃闪]避值?").unwrap(),
+            regex: Regex::new(r"(?i)[額额]外\s*([+-]?\d+(?:\.\d+)?)%\s*(?:[該该][裝装][備备])?[閃闪]避值?").unwrap(),
         },
         PatternRule {
             stat_id: "evasion_inc",
             bucket: DamageBucket::EvasionInc,
-            regex: Regex::new(r"(?i)([+-]?\d+(?:\.\d+)?)%\s*[閃闪]避值?").unwrap(),
+            regex: Regex::new(r"(?i)([+-]?\d+(?:\.\d+)?)%\s*(?:[該该][裝装][備备])?[閃闪]避值?").unwrap(),
         },
         PatternRule {
             stat_id: "evasion_flat",
             bucket: DamageBucket::EvasionFlat,
-            regex: Regex::new(r"(?i)([+-]?\d+(?:\.\d+)?)\s*(?:[點点])?[閃闪]避值?").unwrap(),
+            regex: Regex::new(r"(?i)([+-]?\d+(?:\.\d+)?)\s*(?:[點点])?(?:[該该][裝装][備备])?[閃闪]避值?").unwrap(),
         },
         // 24. 格擋率
         PatternRule {
@@ -416,7 +432,7 @@ fn compile_rules() -> Vec<PatternRule> {
         PatternRule {
             stat_id: "reap_recovery",
             bucket: DamageBucket::ReapRecoveryPct,
-            regex: Regex::new(r"(?i)([+-]?\d+(?:\.\d+)?)%\s*收割(?:冷[卻却])?回[復复]速度").unwrap(),
+            regex: Regex::new(r"(?i)([+-]?\d+(?:\.\d+)?)%\s*收割(?:冷[卻却])?[回恢][復复]速度").unwrap(),
         },
         PatternRule {
             stat_id: "aura_effect",
@@ -484,7 +500,7 @@ fn compile_rules() -> Vec<PatternRule> {
             stat_id: "increased_damage",
             bucket: DamageBucket::IncreasedDamage,
             regex: Regex::new(
-                r"(?i)(?:([+-]?\d+(?:\.\d+)?)%\s*(?:火焰|冰冷|[閃闪][電电]|物理|腐[蝕蚀]|元素|法[術术]|[攻进][擊击]|近[戰战]|[遠远]程|投射物|[範范][圍围]|持[續续]|[擊击]中|[異异]常|召喚物|召唤物|技能)*[傷伤]害|([+-]?\d+(?:\.\d+)?)%\s*(?:increased\s*)?(?:Fire|Cold|Lightning|Physical|Erosion|Elemental|Spell|Attack|Melee|Projectile|Area)?\s*Damage)"
+                r"(?i)(?:([+-]?\d+(?:\.\d+)?)%\s*(?:[攻进][擊击][和與与]法[術术]|法[術术][和與与][攻进][擊击]|火焰|冰冷|[閃闪][電电]|物理|腐[蝕蚀]|元素|法[術术]|[攻进][擊击]|近[戰战]|[遠远]程|投射物|[範范][圍围]|持[續续]|[擊击]中|[異异]常|召喚物|召唤物|技能)*[傷伤]害|([+-]?\d+(?:\.\d+)?)%\s*(?:increased\s*)?(?:Attack\s*(?:and|&)\s*Spell|Fire|Cold|Lightning|Physical|Erosion|Elemental|Spell|Attack|Melee|Projectile|Area)?\s*Damage)"
             ).unwrap(),
         },
     ]
@@ -657,6 +673,29 @@ fn refine_stat_id(base_id: &str, bucket: DamageBucket, text: &str) -> String {
                 "lucky_damage".to_string()
             }
         }
+        DamageBucket::DamageTaken => {
+            if text.contains("非腐蝕") || text.contains("非腐蚀") {
+                "taken_non_erosion".to_string()
+            } else if text.contains("持續") || text.contains("持续") || text.contains("點燃") || text.contains("創傷") || text.contains("凋零") {
+                "taken_dot".to_string()
+            } else if text.contains("法術") || text.contains("法术") {
+                "taken_spell".to_string()
+            } else if text.contains("物理") {
+                "taken_phys".to_string()
+            } else if text.contains("火焰") {
+                "taken_fire".to_string()
+            } else if text.contains("冰冷") {
+                "taken_cold".to_string()
+            } else if text.contains("閃電") || text.contains("闪电") {
+                "taken_lightning".to_string()
+            } else if text.contains("腐蝕") || text.contains("腐蚀") {
+                "taken_erosion".to_string()
+            } else if text.contains("元素") {
+                "taken_elem".to_string()
+            } else {
+                base_id.to_string()
+            }
+        }
         _ => base_id.to_string(),
     }
 }
@@ -803,6 +842,16 @@ pub fn parse_affix_line(raw_text: &str, confidence: f32, threshold: f32) -> Pars
         if rule.bucket == DamageBucket::Resistance && text.contains("穿透") {
             continue;
         }
+        // 防誤判：護盾充能 / 護盾退還 / 護盾返還 不可誤判為最大護盾加成或護盾平值
+        if matches!(
+            rule.bucket,
+            DamageBucket::EnergyShieldMore
+                | DamageBucket::EnergyShieldInc
+                | DamageBucket::EnergyShieldFlat
+        ) && (text.contains("充能") || text.contains("退還") || text.contains("退还") || text.contains("返還") || text.contains("返还"))
+        {
+            continue;
+        }
 
         if let Some(caps) = rule.regex.captures(text) {
             let mut values: Vec<f64> = if rule.bucket == DamageBucket::LuckyEffect {
@@ -865,6 +914,17 @@ pub fn parse_affix_line(raw_text: &str, confidence: f32, threshold: f32) -> Pars
     }
 }
 
+/// 判斷是否為防具／盾牌「該裝備…」局部防禦詞綴（必須先在該件防具本地結算，不可直接當全域 %）
+pub fn is_local_armor_affix_line(text: &str) -> bool {
+    let t = text.trim();
+    t.contains("該裝備護甲")
+        || t.contains("该装备护甲")
+        || t.contains("該裝備閃避")
+        || t.contains("该装备闪避")
+        || t.contains("該裝備護盾")
+        || t.contains("该装备护盾")
+}
+
 /// 判斷詞條是否為動態縮放詞綴（例如「每 10 點力量，額外 +8% 火焰傷害」），
 /// 避免被靜態 regex 誤當成常駐固定數值。
 pub fn is_scaling_affix_line(text: &str) -> bool {
@@ -908,6 +968,9 @@ pub fn is_conditional_affix_line(text: &str) -> bool {
         "攻擊時", "施法時", "暴擊時", "格擋時", "閃避時", "擁有戰意", "具有迷蹤",
         "擁有屏障", "每移動", "每靜止", "每消耗", "每有一種",
     ];
+    if (t.contains("生命低於") || t.contains("生命值低於") || t.contains("生命低于")) && t.contains('時') {
+        return true;
+    }
     triggers.iter().any(|kw| t.contains(kw))
 }
 
@@ -1054,10 +1117,10 @@ pub fn expand_affix_lines(raw_text: &str) -> Vec<String> {
             out.push(format!("{} 閃避值", &c[1]));
             continue;
         }
-        // 4. 複合多元素點傷: 法術附加 48 - 60 點冰冷，火焰，閃電和物理傷害
+        // 4. 複合多元素點傷: 法術附加 48 - 60 點冰冷，火焰，閃電和物理傷害 / 攻擊和法術附加...
         static COMP_FLAT_RE: OnceLock<Regex> = OnceLock::new();
         let flat_re = COMP_FLAT_RE.get_or_init(|| {
-            Regex::new(r"(?i)^(法術|攻擊)?附加\s*(\d+(?:\.\d+)?)\s*[-~到至]\s*(\d+(?:\.\d+)?)\s*[點点]?(.+)[傷伤]害$").unwrap()
+            Regex::new(r"(?i)^(攻擊[和與与]法術|法術[和與与]攻擊|法術|攻擊)?附加\s*(\d+(?:\.\d+)?)\s*[-~到至]\s*(\d+(?:\.\d+)?)\s*[點点]?(.+)[傷伤]害$").unwrap()
         });
         if let Some(c) = flat_re.captures(t) {
             let prefix = c.get(1).map(|m| m.as_str()).unwrap_or("");
@@ -1071,8 +1134,17 @@ pub fn expand_affix_lines(raw_text: &str) -> Vec<String> {
             if elems_s.contains("閃電") || elems_s.contains("闪电") { elems.push("閃電"); }
             if elems_s.contains("腐蝕") || elems_s.contains("腐蚀") { elems.push("腐蝕"); }
             if elems.len() >= 2 {
+                let effective_prefix = if !prefix.is_empty() {
+                    prefix
+                } else if (elems_s.contains("攻擊") || elems_s.contains("攻击"))
+                    && (elems_s.contains("法術") || elems_s.contains("法术"))
+                {
+                    "攻擊和法術"
+                } else {
+                    ""
+                };
                 for e in elems {
-                    out.push(format!("{}附加 {} - {} 點{}傷害", prefix, min_v, max_v, e));
+                    out.push(format!("{}附加 {} - {} 點{}傷害", effective_prefix, min_v, max_v, e));
                 }
                 continue;
             }

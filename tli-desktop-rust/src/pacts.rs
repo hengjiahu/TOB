@@ -230,7 +230,7 @@ pub struct PactBoardEval {
 }
 
 impl PactBoardEval {
-    /// 轉換成 DPS 引擎可用的 ParsedAffix 列表（僅納入 active=true 的效果）
+    /// 轉換成 DPS 引擎可用的 ParsedAffix 列表（僅納入 active=true 且非條件頁開關的詞條，避免條件詞綴未勾選即常駐生效）
     pub fn to_parsed_affixes(&self) -> Vec<(String, ParsedAffix)> {
         let mut out = Vec::new();
         for eff in &self.effects {
@@ -240,6 +240,9 @@ impl PactBoardEval {
             let normalized = normalize_range_affix_to_max(&eff.raw_text);
             let parsed = parse_affix_block(&normalized, 0.96, 0.85);
             for a in parsed {
+                if crate::effects::conditions::should_expose_as_condition(&a.raw_text) {
+                    continue;
+                }
                 out.push((eff.source_label.clone(), a));
             }
         }

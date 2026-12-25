@@ -16,9 +16,13 @@ use super::parse_helpers::{parse_leading_num_or_range, parse_trailing_pct, parse
 #[derive(Debug, Clone, Default)]
 pub struct DotSubEngineResult {
     pub has_dot_skill: bool,
+    pub base_hit_sum: f64,
     pub inc_pct: f64,
     pub more_list: Vec<f64>,
+    pub affliction_max_pct: f64,
+    pub dot_curse_taken_pct: f64,
     pub reap_sec: f64,
+    pub reap_recovery_pct: f64,
     pub estimated_dps: f64,
 }
 
@@ -135,9 +139,13 @@ impl DotSubEngineResult {
 
         Self {
             has_dot_skill,
+            base_hit_sum: pre_global_hit_sum,
             inc_pct,
             more_list,
+            affliction_max_pct,
+            dot_curse_taken_pct,
             reap_sec,
+            reap_recovery_pct,
             estimated_dps,
         }
     }
@@ -147,11 +155,15 @@ impl DotSubEngineResult {
 pub struct MinionSubEngineResult {
     pub has_minion_skill: bool,
     pub is_sentry: bool,
+    pub base_avg_hit: f64,
     pub inc_pct: f64,
     pub more_list: Vec<f64>,
     pub speed_inc_pct: f64,
     pub speed_more_list: Vec<f64>,
+    pub effective_freq: f64,
+    pub base_count: i32,
     pub count_bonus: i32,
+    pub total_count: i32,
     pub has_same_freq_resonance: bool,
     pub estimated_dps: f64,
 }
@@ -195,6 +207,7 @@ impl MinionSubEngineResult {
             "魔靈傷害",
             "智械傷害",
             "召喚物法術傷害",
+            "召喚物近戰傷害",
             "召喚物元素傷害",
             "召喚物火焰傷害",
             "召喚物冰冷傷害",
@@ -278,7 +291,8 @@ impl MinionSubEngineResult {
         }
 
         let base_count = if is_sentry { 2 } else { 3 };
-        let total_count = (base_count + count_bonus).max(1) as f64;
+        let total_count_i = (base_count + count_bonus).max(1);
+        let total_count = total_count_i as f64;
         let inc_m = (1.0 + inc_pct / 100.0).max(0.0);
         let more_m = more_list
             .iter()
@@ -300,11 +314,15 @@ impl MinionSubEngineResult {
         Self {
             has_minion_skill,
             is_sentry,
+            base_avg_hit: avg_hit,
             inc_pct,
             more_list,
             speed_inc_pct,
             speed_more_list,
+            effective_freq: m_freq,
+            base_count,
             count_bonus,
+            total_count: total_count_i,
             has_same_freq_resonance: has_same_freq,
             estimated_dps,
         }

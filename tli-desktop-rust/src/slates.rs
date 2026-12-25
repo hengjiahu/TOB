@@ -1089,7 +1089,7 @@ fn is_non_static_slate_clause(line: &str) -> bool {
     false
 }
 
-/// 解析單一 ResolvedSlateEntry（優先使用 calc_mod，若為空則安全回退解析 display_text）
+/// 解析單一 ResolvedSlateEntry（優先使用 calc_mod，若為空則安全回退解析 display_text；排除條件頁統一開關之詞條）
 fn parse_slate_entry_affixes(entry: &ResolvedSlateEntry) -> Vec<ParsedAffix> {
     let mut lines_to_parse: Vec<String> = Vec::new();
     if !entry.calc_mod.trim().is_empty() {
@@ -1112,6 +1112,9 @@ fn parse_slate_entry_affixes(entry: &ResolvedSlateEntry) -> Vec<ParsedAffix> {
 
     let mut out = Vec::new();
     for line in lines_to_parse {
+        if crate::effects::conditions::should_expose_as_condition(&line) {
+            continue;
+        }
         let mut parsed = parse_affix_line(&line, 0.96, 0.85);
         if (entry.scale_factor - 1.0).abs() > 1e-6 {
             for v in &mut parsed.values {
@@ -1126,6 +1129,14 @@ fn parse_slate_entry_affixes(entry: &ResolvedSlateEntry) -> Vec<ParsedAffix> {
         }
     }
     out
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlateEvalStatus {
+    ParsedDirectDamage(String),
+    HandledBySubsystem(String),
+    BlockedByCondition,
+    UnhandledMechanic,
 }
 
 impl ResolvedSlateEntry {
@@ -1151,6 +1162,71 @@ impl ResolvedSlateEntry {
         } else {
             Some(parts.join(" · "))
         }
+    }
+
+    /// 誠實評估單條石板詞條是否真的參與了計算（區分直傷解析 / 專用子系統接手 / 條件開關 / 未實作純機制）
+    pub fn eval_status(&self) -> SlateEvalStatus {
+        if let Some(summary) = self.parsed_dps_summary() {
+            return SlateEvalStatus::ParsedDirectDamage(summary);
+        }
+        let cleaned = clean_slate_display_for_parse(&self.display_text);
+        let raw_check = if !self.calc_mod.trim().is_empty() {
+            self.calc_mod.as_str()
+        } else {
+            cleaned.as_str()
+        };
+        if raw_check
+            .lines()
+            .any(crate::effects::conditions::should_expose_as_condition)
+            || crate::effects::conditions::should_expose_as_condition(&cleaned)
+        {
+            return SlateEvalStatus::BlockedByCondition;
+        }
+        let disp = cleaned.as_str();
+        if disp.contains("審判效果啟動")
+            || disp.contains("侵染效果啟動")
+            || disp.contains("放逐效果啟動")
+        {
+            return SlateEvalStatus::HandledBySubsystem("冥王神格規則".to_string());
+        }
+        if disp.contains("核心技能被") || disp.contains("輔助") {
+            return SlateEvalStatus::HandledBySubsystem("賦予輔助技能".to_string());
+        }
+        if crate::effects::parse_scaling_rule(disp).is_some()
+            || disp
+                .lines()
+                .any(|l| crate::effects::parse_scaling_rule(l).is_some())
+        {
+            return SlateEvalStatus::HandledBySubsystem("動態屬性縮放".to_string());
+        }
+        if !crate::effects::catalog::extract_status_effects_scaled(disp, "", 1.0).is_empty() {
+            return SlateEvalStatus::HandledBySubsystem("異常/控制狀態防禦".to_string());
+        }
+        if disp.contains("祝福") {
+            return SlateEvalStatus::HandledBySubsystem("三大祝福系統".to_string());
+        }
+        if disp.contains("戰意") {
+            return SlateEvalStatus::HandledBySubsystem("戰意系統".to_string());
+        }
+        if disp.contains("激進") || disp.contains("迅捷") {
+            return SlateEvalStatus::HandledBySubsystem("激進/迅捷增益".to_string());
+        }
+        if disp.contains("詛咒") || disp.contains("膽怯") || disp.contains("苦痛") || disp.contains("易傷") || disp.contains("熾熱") || disp.contains("蝕骨") || disp.contains("感電") || disp.contains("邪惡侵蝕") {
+            return SlateEvalStatus::HandledBySubsystem("詛咒系統".to_string());
+        }
+        if disp.contains("法術迸發") || disp.contains("凝河") || disp.contains("穩紮穩打") || disp.contains("慾求無厭") {
+            return SlateEvalStatus::HandledBySubsystem("法術迸發系統".to_string());
+        }
+        if disp.contains("加劇") || disp.contains("真實之焰") || disp.contains("冰結") || disp.contains("狂風") || disp.contains("盛氣凌人") || disp.contains("三聖") || disp.contains("三相") || disp.contains("悼言") || disp.contains("同樣作用於") {
+            return SlateEvalStatus::HandledBySubsystem("跨屬性機制連動".to_string());
+        }
+        if disp.contains("收割") || disp.contains("召喚物") || disp.contains("哨衛") || disp.contains("魔靈") {
+            return SlateEvalStatus::HandledBySubsystem("DoT/召喚子引擎".to_string());
+        }
+        if disp.contains("魔力自然恢復") || disp.contains("生命自然恢復") || disp.contains("技能消耗") || disp.contains("擊中時恢復") {
+            return SlateEvalStatus::HandledBySubsystem("資源續航系統".to_string());
+        }
+        SlateEvalStatus::UnhandledMechanic
     }
 }
 

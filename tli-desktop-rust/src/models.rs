@@ -68,6 +68,8 @@ pub enum DamageBucket {
     SpellBurstMax,
     SpellBurstChargeSpeed,
     MoreSpellBurstChargeSpeed,
+    EsRechargeSpeedPct,
+    CullThresholdPct,
     #[serde(other)]
     Unclassified,
 }
@@ -132,6 +134,8 @@ impl DamageBucket {
             DamageBucket::SpellBurstMax => "法術迸發上限",
             DamageBucket::SpellBurstChargeSpeed => "法術迸發充能速度 (Inc)",
             DamageBucket::MoreSpellBurstChargeSpeed => "額外法術迸發充能速度 (More)",
+            DamageBucket::EsRechargeSpeedPct => "護盾充能速度",
+            DamageBucket::CullThresholdPct => "生命淘汰門檻",
             DamageBucket::Unclassified => "未分類",
         }
     }
@@ -394,13 +398,9 @@ impl GearAffixEntry {
         render_template_with_values(self.active_template(), &self.values)
     }
 
-    /// 轉為計算機可解析格式（保留武器本地詞條的「該裝備」前綴避免重複計入全域，僅正規化防具防禦詞條與簡繁字）
+    /// 轉為計算機可解析格式（保留「該裝備…」前綴以區分武器／防具本地詞條與全域詞條，僅統一簡繁字）
     pub fn calc_text(&self) -> String {
-        self.rendered_text()
-            .replace("該裝備護甲值", "護甲值")
-            .replace("該裝備閃避值", "閃避值")
-            .replace("該裝備護盾", "護盾")
-            .replace("爆擊", "暴擊")
+        self.rendered_text().replace("爆擊", "暴擊")
     }
 }
 
@@ -434,6 +434,15 @@ pub const MAX_LEGENDARY_CORRODED_AFFIXES: usize = 2;
 pub const MAX_LEGENDARY_NON_GLOVE_CORRODED_BASE: usize = 1;
 
 impl EquipmentItem {
+    /// 判斷是否為盾牌裝備（副手可裝備武器或盾牌，盾牌具護甲/閃避/護盾底材而非武器攻擊面板）
+    pub fn is_shield(&self) -> bool {
+        self.base_type.contains("盾")
+            || (self.slot == GearSlot::WeaponOff
+                && (self.base_stats.contains("護甲")
+                    || self.base_stats.contains("閃避")
+                    || self.base_stats.contains("護盾")))
+    }
+
     /// 檢查並清洗傳奇裝備侵蝕規則：
     /// 1. 傳奇裝備最多 2 條侵蝕強化詞。
     /// 2. 侵蝕基礎詞與傳奇侵蝕強化詞不可同時存在（僅手套部位因災燼手套特例允許並存）。
@@ -739,7 +748,7 @@ pub const LICORICE_HERB_DEFS: &[HerbDef] = &[
         category: HerbCategory::Defense,
         values: [6.0, 7.0, 8.0, 9.0, 10.0],
         desc_fmt: "{v}% 受到的物理傷害轉化為隨機元素傷害",
-        calc_mod_fmt: "",
+        calc_mod_fmt: "{v}% 受到的物理傷害轉化為隨機元素傷害",
     },
     // 功能藥材（不受靈藥技能效果影響，間隔 0.5 秒）
     HerbDef {

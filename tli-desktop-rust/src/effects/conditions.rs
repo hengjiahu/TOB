@@ -67,7 +67,7 @@ pub fn stable_condition_key(source_label: &str, raw_text: &str) -> String {
 }
 
 /// 是否屬已由 `BlessingSystem` 或 `StatusDefenseSystem` 權威接管的條件詞條（禁止再重複塞進通用條件清單雙算）
-fn is_handled_by_domain_system(t: &str) -> bool {
+pub fn is_handled_by_domain_system(t: &str) -> bool {
     // 祝福門檻／滿層由 `BlessingSystem` 接管
     if (t.contains("至少擁有") || t.contains("至少拥有"))
         && (t.contains("聚能祝福") || t.contains("靈動祝福") || t.contains("堅韌祝福"))
@@ -88,7 +88,7 @@ fn is_handled_by_domain_system(t: &str) -> bool {
     false
 }
 
-fn should_expose_as_condition(t: &str) -> bool {
+pub fn should_expose_as_condition(t: &str) -> bool {
     let trimmed = t.trim();
     if trimmed.is_empty() || is_handled_by_domain_system(trimmed) {
         return false;

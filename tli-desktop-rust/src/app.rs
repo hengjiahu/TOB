@@ -1698,6 +1698,21 @@ impl TliDesktopApp {
         &mut self.gear_editor
     }
 
+    #[allow(dead_code)]
+    pub fn set_right_tab_formula_for_test(&mut self) {
+        self.right_tab = RightTab::Formula;
+    }
+
+    #[allow(dead_code)]
+    pub fn set_right_tab_stats_for_test(&mut self) {
+        self.right_tab = RightTab::Stats;
+    }
+
+    #[allow(dead_code)]
+    pub fn recalculate_for_test(&mut self) {
+        self.trigger_recalculate_now();
+    }
+
     /// 供自動化無頭測試直接驅動完整 UI 繪製
     pub fn render_ui_frame(&mut self, ctx: &egui::Context) {
         self.icon_cache.poll(ctx);
@@ -2739,8 +2754,13 @@ impl TliDesktopApp {
                                         lv45_unlocked,
                                     )
                                     .on_hover_text(format!(
-                                        "【藥香瓶 · 連動主動技能 #2：{}】\n特性等級：Lv.{}（自動同步甘草前調）\n藥香瓶靈藥倍率：×{:.2}（Inc {:+.0}% × More ×{:.2}{}）{}\n{}\n\n（點擊開啟藥材選擇彈窗）",
+                                        "【藥香瓶 · 連動主動技能 #2：{}】{}\n特性等級：Lv.{}（自動同步甘草前調）\n藥香瓶靈藥倍率：×{:.2}（Inc {:+.0}% × More ×{:.2}{}）{}\n{}\n\n（點擊開啟藥材選擇彈窗）",
                                         slot2_label,
+                                        if sh.licorice_slot2_valid {
+                                            ""
+                                        } else {
+                                            "\n⚠ 主動技能 #2 未裝備靈藥技能（藥香瓶詞綴尚未計入計算）"
+                                        },
                                         licorice_lv,
                                         elixir_mult,
                                         elixir_inc_pct,
@@ -4212,19 +4232,25 @@ impl TliDesktopApp {
             match label {
                 "傷害加成 (Inc 加算)" => res.sources.inc.as_slice(),
                 "額外傷害總倍率 (More 疊乘)" => res.sources.more.as_slice(),
-                "暴擊率" | "法術暴擊率" | "主手攻擊暴擊率" | "最終暴擊值" | "法術暴擊傷害" | "攻擊暴擊傷害" => {
+                "暴擊率" | "法術暴擊率" | "主手攻擊暴擊率" | "最終暴擊值" => {
                     res.sources.crit.as_slice()
                 }
+                "基礎暴擊值" => res.sources.crit_rating_flat.as_slice(),
+                "暴擊值加成" => res.sources.crit_rating_pct.as_slice(),
+                "法術暴擊傷害" | "攻擊暴擊傷害" => res.sources.crit_damage.as_slice(),
                 "雙倍傷害機率" => res.sources.double_dmg.as_slice(),
-                "施法速度" | "攻擊速度" | "主手攻擊速度" | "施法速度加成 (Inc)" | "攻擊速度加成 (Inc)" | "施法速度額外加成 (More)" | "攻擊速度額外加成 (More)" => {
+                "施法速度" | "攻擊速度" | "主手攻擊速度" | "雙持平均攻速" | "主手單把攻速" | "副手單把攻速"
+                | "施法速度加成 (Inc)" | "攻擊速度加成 (Inc)" | "施法速度額外加成 (More)" | "攻擊速度額外加成 (More)" => {
                     res.sources.speed.as_slice()
                 }
                 "法術迸發充能時間" | "法術迸發觸發頻率" => {
                     res.stat_sources.get("法術迸發充能恢復速度").map(|v| v.as_slice()).unwrap_or(&[])
                 }
-                "火焰穿透" | "冰冷穿透" | "閃電穿透" | "腐蝕穿透" | "護甲減傷穿透" => {
-                    res.sources.penetration.as_slice()
-                }
+                "火焰穿透" => res.sources.pen_by_elem[crate::calculator::ElemIdx::Fire as usize].as_slice(),
+                "冰冷穿透" => res.sources.pen_by_elem[crate::calculator::ElemIdx::Cold as usize].as_slice(),
+                "閃電穿透" => res.sources.pen_by_elem[crate::calculator::ElemIdx::Lightning as usize].as_slice(),
+                "腐蝕穿透" => res.sources.pen_by_elem[crate::calculator::ElemIdx::Erosion as usize].as_slice(),
+                "護甲減傷穿透" => res.sources.pen_armor.as_slice(),
                 "護甲值加成" | "護甲值額外加成" | "護甲物理傷害減免" => {
                     res.stat_sources.get("護甲值").map(|v| v.as_slice()).unwrap_or(&[])
                 }
@@ -4255,6 +4281,14 @@ impl TliDesktopApp {
                 "移動速度 (米/秒)" => {
                     res.stat_sources.get("移動速度加成").map(|v| v.as_slice()).unwrap_or(&[])
                 }
+                "移動速度 (額外)" => {
+                    res.stat_sources.get("移動速度額外加成").map(|v| v.as_slice()).unwrap_or(&[])
+                }
+                l if l.contains("附加物理") => res.sources.flat_by_elem[crate::calculator::ElemIdx::Phys as usize].as_slice(),
+                l if l.contains("附加火焰") => res.sources.flat_by_elem[crate::calculator::ElemIdx::Fire as usize].as_slice(),
+                l if l.contains("附加冰冷") => res.sources.flat_by_elem[crate::calculator::ElemIdx::Cold as usize].as_slice(),
+                l if l.contains("附加閃電") => res.sources.flat_by_elem[crate::calculator::ElemIdx::Lightning as usize].as_slice(),
+                l if l.contains("附加腐蝕") => res.sources.flat_by_elem[crate::calculator::ElemIdx::Erosion as usize].as_slice(),
                 l if l.contains("附加") => res.sources.flat.as_slice(),
                 _ => &[],
             }
@@ -4658,20 +4692,47 @@ impl TliDesktopApp {
                 EMBER_ORANGE,
                 "所有「額外」傷害詞綴與主屬性增傷逐條相乘：Π(1 + More_i%)",
             );
-            render_attr_row(
-                ui,
-                if sh.is_spell { "施法速度" } else { "主手攻擊速度" },
-                &format!("{:.2}", sh.main_hand_speed),
-                TEXT_LIGHT,
-                "",
-            );
-            if !sh.is_spell {
+            if sh.is_spell {
                 render_attr_row(
                     ui,
-                    "副手攻擊速度",
-                    &format!("{:.2}", sh.off_hand_speed),
+                    "施法速度",
+                    &format!("{:.2}", sh.main_hand_speed),
+                    TEXT_LIGHT,
+                    "",
+                );
+            } else if sh.is_dual_wield {
+                render_attr_row(
+                    ui,
+                    "雙持平均攻速",
+                    &format!("{:.2}", sh.main_hand_speed),
+                    ARCANE_CYAN,
+                    "編年史官方規則：雙持時採主手與副手武器攻速平均值計算",
+                );
+                render_attr_row(
+                    ui,
+                    "主手單把攻速",
+                    &format!("{:.2}", sh.main_hand_single_speed),
                     TEXT_MUTED,
                     "",
+                );
+                render_attr_row(
+                    ui,
+                    "副手單把攻速",
+                    &format!("{:.2}", sh.off_hand_single_speed),
+                    TEXT_MUTED,
+                    "",
+                );
+            } else {
+                render_attr_row(
+                    ui,
+                    "主手攻擊速度",
+                    &format!("{:.2}", sh.main_hand_speed),
+                    TEXT_LIGHT,
+                    if sh.off_hand_is_shield {
+                        "副手為盾牌（不具武器攻速，不均攤主手攻擊速度）"
+                    } else {
+                        ""
+                    },
                 );
             }
             render_attr_row(
@@ -4804,7 +4865,13 @@ impl TliDesktopApp {
                 "上限 100%（超過部分顯示總值與溢出量）",
             );
             render_attr_row(ui, "技能範圍加成", &format!("{:+.1}%", sh.skill_area_pct), TEXT_LIGHT, "");
-            render_attr_row(ui, "投射物數量", &format!("{:+}", sh.projectile_count), TEXT_LIGHT, "");
+            render_attr_row(
+                ui,
+                "投射物數量",
+                &format!("{:+}", sh.projectile_count),
+                TEXT_LIGHT,
+                "僅顯示面板投射物數量增量（不自動乘入直傷 DPS；若技能可霰彈重疊命中，請於計算樹頂部手動調整「單次命中次數」）",
+            );
             render_attr_row(
                 ui,
                 "投射物速度",
@@ -4855,13 +4922,22 @@ impl TliDesktopApp {
                     "滿層加劇對敵人造成的額外持續承受傷害（真實之焰取其 65% 轉為擊中火焰額外傷害）",
                 );
             }
+            if sh.cull_threshold_pct > 0.0 {
+                render_attr_row(
+                    ui,
+                    "生命淘汰門檻",
+                    &format!("低於 {:.1}% 淘汰", sh.cull_threshold_pct),
+                    EMBER_ORANGE,
+                    "實戰擊敗低於門檻血量的敵人（不自動換算至木樁直傷 DPS）",
+                );
+            }
             if sh.estimated_dot_dps > 0.0 {
                 render_attr_row(
                     ui,
                     "持續 / 異常 DPS 估算",
                     &format_dps_human(sh.estimated_dot_dps),
                     EMBER_ORANGE,
-                    "含持續/異常傷害 Inc/More、加劇、苦痛糾纏詛咒與收割回復速度加成",
+                    "已排除重複計算的持續傷害主池詞綴；含 DoT Inc/More、加劇、苦痛糾纏詛咒與收割回復速度加成",
                 );
             }
             if sh.estimated_minion_dps > 0.0 {
@@ -4870,7 +4946,7 @@ impl TliDesktopApp {
                     "召喚物 / 哨衛 DPS 估算",
                     &format_dps_human(sh.estimated_minion_dps),
                     ARCANE_CYAN,
-                    "含召喚物/哨衛傷害、攻施速、數量上限與 [同頻共振] 攻施速連動",
+                    "已排除重複計算的召喚詞綴；含召喚物/哨衛傷害、攻施速、預設基礎數量(哨衛2/召喚3)+上限加成與 [同頻共振]",
                 );
             }
         });
@@ -5074,7 +5150,29 @@ impl TliDesktopApp {
                         });
                 }
             }
-            render_attr_row(ui, "持續傷害減免", &format!("{:.1}%", sh.dot_dr_pct), TEXT_LIGHT, "");
+            render_attr_row(
+                ui,
+                "持續傷害減免",
+                &format!("{:.1}%", sh.dot_dr_pct),
+                TEXT_LIGHT,
+                "僅減免持續傷害（不計入上方擊中 EHP 與單次最大承受傷害）",
+            );
+            render_attr_row(
+                ui,
+                "受傷緩衝",
+                &format!("{:.1}%", sh.damage_buffer_pct),
+                if sh.damage_buffer_pct > 0.0 { ARCANE_CYAN } else { TEXT_MUTED },
+                "將部分承受傷害延遲至後續分段結算（僅機制參考，不計入單次最大承受 Max Hit）",
+            );
+            if sh.es_recharge_speed_pct.abs() > 0.05 || sh.max_energy_shield > 0.0 {
+                render_attr_row(
+                    ui,
+                    "護盾充能速度",
+                    &format!("{:+.1}%", sh.es_recharge_speed_pct),
+                    if sh.es_recharge_speed_pct.abs() > 0.05 { ARCANE_CYAN } else { TEXT_MUTED },
+                    "加快能量護盾充能恢復速度（僅機制參考，不計入擊中 EHP）",
+                );
+            }
         });
 
         // 6. 生命 / 護盾 / 魔力
@@ -5175,6 +5273,20 @@ impl TliDesktopApp {
             render_attr_row(ui, "移動速度 (增加)", &format!("{:+.1}%", sh.move_speed_inc_pct), TEXT_MUTED, "");
             render_attr_row(ui, "移動速度 (額外)", &format!("{:+.1}%", sh.move_speed_more_pct), TEXT_MUTED, "");
             render_attr_row(ui, "移動速度 (米/秒)", &format!("{:.2} 米/秒", sh.move_speed_mps), ARCANE_CYAN, "");
+            render_attr_row(
+                ui,
+                "冷卻恢復速度",
+                &format!("{:+.1}%", sh.skill_cooldown_pct),
+                if sh.skill_cooldown_pct.abs() > 0.05 { ARCANE_CYAN } else { TEXT_MUTED },
+                "縮短位移／冷卻技能恢復時間（不直接取代主技能攻/施速）",
+            );
+            render_attr_row(
+                ui,
+                "技能持續時間",
+                &format!("{:+.1}%", sh.skill_duration_pct),
+                if sh.skill_duration_pct.abs() > 0.05 { ARCANE_CYAN } else { TEXT_MUTED },
+                "影響持續類地面/增益/召喚技能持續時間（部分星座用於估算覆蓋率）",
+            );
         });
 
         // 10. 敵人 Debuff（含冰結 / 冰封）
@@ -5319,6 +5431,49 @@ impl TliDesktopApp {
         ui.add_space(6.0);
 
         // 3. 91TOB-style Interactive Collapsible Multiplier Tree
+        let render_source_row = |ui: &mut egui::Ui,
+                                 item: &BucketSourceItem,
+                                 item_val_col: egui::Color32,
+                                 weight_pct: Option<f64>| {
+            let zero_weight = weight_pct.is_some_and(|w| w < 0.05);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.colored_label(
+                    if zero_weight { TEXT_MUTED } else { ARCANE_CYAN },
+                    egui::RichText::new(format!("[{}]", item.source))
+                        .size(scaled_size(ui, 11.0)),
+                );
+                ui.colored_label(
+                    if zero_weight { TEXT_MUTED } else { item_val_col },
+                    egui::RichText::new(&item.value_text)
+                        .size(scaled_size(ui, 11.0))
+                        .strong(),
+                );
+                if let Some(w) = weight_pct {
+                    if w < 0.05 {
+                        ui.colored_label(
+                            TEXT_MUTED,
+                            egui::RichText::new("(權重 0% · 無對應元素切片)")
+                                .size(scaled_size(ui, 10.2)),
+                        );
+                    } else if w < 99.95 {
+                        ui.colored_label(
+                            ARCANE_CYAN,
+                            egui::RichText::new(format!("(切片權重 {:.0}%)", w))
+                                .size(scaled_size(ui, 10.2)),
+                        );
+                    }
+                }
+                if !item.detail.trim().is_empty() {
+                    ui.colored_label(
+                        TEXT_MUTED,
+                        egui::RichText::new(&item.detail)
+                            .size(scaled_size(ui, 11.0)),
+                    );
+                }
+            });
+        };
+
         let render_bucket_node = |ui: &mut egui::Ui,
                                   id: &str,
                                   title: &str,
@@ -5326,7 +5481,8 @@ impl TliDesktopApp {
                                   val_col: egui::Color32,
                                   _delta_pct: f64,
                                   base_lines: &[(&str, String)],
-                                  sources: &[BucketSourceItem]| {
+                                  sources: &[BucketSourceItem],
+                                  weights: Option<&[f64]>| {
             egui::Frame::none()
                 .fill(BG_INNER_CARD)
                 .stroke(egui::Stroke::new(1.0_f32, STEEL_DARK))
@@ -5355,34 +5511,14 @@ impl TliDesktopApp {
                             if sources.is_empty() {
                                 ui.weak("└ （目前無額外裝備/輔助/詞綴來源）");
                             } else {
-                                // 若乘區主色為青／藍色（與 [來源名稱] 同色系），倍數改用金黃色跳色以利快速分辨
                                 let item_val_col = if val_col == ARCANE_CYAN || val_col == ARCANE_BLUE {
                                     EMBER_GOLD
                                 } else {
                                     val_col
                                 };
-                                for item in sources {
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 4.0;
-                                        ui.colored_label(
-                                            ARCANE_CYAN,
-                                            egui::RichText::new(format!("[{}]", item.source))
-                                                .size(scaled_size(ui, 11.0)),
-                                        );
-                                        ui.colored_label(
-                                            item_val_col,
-                                            egui::RichText::new(&item.value_text)
-                                                .size(scaled_size(ui, 11.0))
-                                                .strong(),
-                                        );
-                                        if !item.detail.trim().is_empty() {
-                                            ui.colored_label(
-                                                TEXT_MUTED,
-                                                egui::RichText::new(&item.detail)
-                                                    .size(scaled_size(ui, 11.0)),
-                                            );
-                                        }
-                                    });
+                                for (idx, item) in sources.iter().enumerate() {
+                                    let w = weights.and_then(|ws| ws.get(idx).copied());
+                                    render_source_row(ui, item, item_val_col, w);
                                 }
                             }
                         });
@@ -5425,6 +5561,7 @@ impl TliDesktopApp {
                 ),
             ],
             &res.sources.flat,
+            None,
         );
 
         render_bucket_node(
@@ -5436,6 +5573,7 @@ impl TliDesktopApp {
             diff.inc_delta_pct,
             &[("基礎 Inc", format!("+{:.0}%", self.sandbox_bd.baseline.increased_damage_pct))],
             &res.sources.inc,
+            Some(&res.sources.inc_weights),
         );
 
         egui::Frame::none()
@@ -5521,38 +5659,20 @@ impl TliDesktopApp {
                                 });
                         }
 
-                        // 其餘額外傷害來源（排除已集中於上方區塊的「技能等級 (...)」條目）
-                        let other_more: Vec<&BucketSourceItem> = res
+                        // 其餘額外傷害來源（排除已集中於上方區塊的「技能等級 (...)」條目，並標註切片權重）
+                        let other_more: Vec<(usize, &BucketSourceItem)> = res
                             .sources
                             .more
                             .iter()
-                            .filter(|item| !item.source.starts_with("技能等級 ("))
+                            .enumerate()
+                            .filter(|(_, item)| !item.source.starts_with("技能等級 ("))
                             .collect();
                         if other_more.is_empty() && eff_lv <= 20 {
                             ui.weak("└ （目前無額外裝備/輔助/詞綴來源）");
                         } else {
-                            for item in other_more {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 4.0;
-                                    ui.colored_label(
-                                        ARCANE_CYAN,
-                                        egui::RichText::new(format!("[{}]", item.source))
-                                            .size(scaled_size(ui, 11.0)),
-                                    );
-                                    ui.colored_label(
-                                        EMBER_GOLD,
-                                        egui::RichText::new(&item.value_text)
-                                            .size(scaled_size(ui, 11.0))
-                                            .strong(),
-                                    );
-                                    if !item.detail.trim().is_empty() {
-                                        ui.colored_label(
-                                            TEXT_MUTED,
-                                            egui::RichText::new(&item.detail)
-                                                .size(scaled_size(ui, 11.0)),
-                                        );
-                                    }
-                                });
+                            for (orig_idx, item) in other_more {
+                                let w = res.sources.more_weights.get(orig_idx).copied();
+                                render_source_row(ui, item, EMBER_GOLD, w);
                             }
                         }
                     });
@@ -5568,6 +5688,7 @@ impl TliDesktopApp {
             diff.taken_delta_pct,
             &[("基礎承傷", format!("+{:.0}%", self.sandbox_bd.baseline.taken_damage_pct))],
             &res.sources.taken,
+            None,
         );
 
         egui::Frame::none()
@@ -5712,6 +5833,7 @@ impl TliDesktopApp {
             diff.double_dmg_delta_pct,
             &[("雙倍傷害機率", format_capped_pct(b.double_damage_chance_pct, b.double_damage_chance_uncapped_pct, 100.0, 1))],
             &res.sources.double_dmg,
+            None,
         );
 
         let non_phys_arm_mit =
@@ -5727,13 +5849,14 @@ impl TliDesktopApp {
                 ("敵人基礎抗性", format!("{:.0}%", self.sandbox_bd.baseline.enemy_resistance_pct)),
                 ("總抗性穿透", format!("-{:.1}%", b.total_penetration_pct)),
                 ("敵人有效抗性", format!("{:.1}%", b.effective_enemy_res_pct)),
-                ("敵人物理護甲減傷", format!("{:.0}%", self.sandbox_bd.baseline.enemy_armor_mit_pct)),
+                ("敵人物理護甲減傷", format!("{:.0}%（遊戲上限 90%）", self.sandbox_bd.baseline.enemy_armor_mit_pct)),
                 (
                     "非物理護甲減傷 (有效率 60%)",
                     format!("{:.1}% ({:.0}% × 0.6)", non_phys_arm_mit, self.sandbox_bd.baseline.enemy_armor_mit_pct),
                 ),
             ],
             &res.sources.penetration,
+            Some(&res.sources.pen_weights),
         );
 
         render_bucket_node(
@@ -5749,7 +5872,67 @@ impl TliDesktopApp {
                 ("額外速度 (More)", format!("×{:.3}", b.speed_more_factor)),
             ],
             &res.sources.speed,
+            None,
         );
+
+        if let Some(ref dot) = res.sheet.dot_subengine {
+            egui::Frame::none()
+                .fill(BG_INNER_CARD)
+                .stroke(egui::Stroke::new(1.0_f32, STEEL_DARK))
+                .rounding(egui::Rounding::same(5.0))
+                .inner_margin(egui::Margin::symmetric(8.0, 4.0))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let header = egui::RichText::new(format!(
+                        "子引擎 A. 持續 / 異常 DPS   {}",
+                        format_dps_human(dot.estimated_dps)
+                    ))
+                    .color(EMBER_ORANGE)
+                    .strong();
+                    egui::CollapsingHeader::new(header)
+                        .id_salt("calc_node_dot_subengine")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            let more_m = dot.more_list.iter().fold(1.0, |a, m| a * (1.0 + m / 100.0).max(0.0));
+                            ui.colored_label(TEXT_MUTED, format!("├ 非 DoT 基準均傷（已防雙算）：{:.1}", dot.base_hit_sum));
+                            ui.colored_label(TEXT_MUTED, format!("├ 持續傷害加成 (Inc)：{:+.1}%", dot.inc_pct));
+                            ui.colored_label(TEXT_MUTED, format!("├ 持續傷害額外 (More)：×{:.3} ({:?})", more_m, dot.more_list));
+                            ui.colored_label(TEXT_MUTED, format!("├ 加劇滿層 / 持續承傷：+{:.1}% / +{:.1}%", dot.affliction_max_pct, dot.dot_curse_taken_pct));
+                            ui.colored_label(TEXT_MUTED, format!("└ 收割：{:.2} 秒 · 收割回復 {:+.1}%", dot.reap_sec, dot.reap_recovery_pct));
+                        });
+                });
+            ui.add_space(4.0);
+        }
+
+        if let Some(ref mn) = res.sheet.minion_subengine {
+            egui::Frame::none()
+                .fill(BG_INNER_CARD)
+                .stroke(egui::Stroke::new(1.0_f32, STEEL_DARK))
+                .rounding(egui::Rounding::same(5.0))
+                .inner_margin(egui::Margin::symmetric(8.0, 4.0))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let kind_lbl = if mn.is_sentry { "哨衛" } else { "召喚物" };
+                    let header = egui::RichText::new(format!(
+                        "子引擎 B. {} DPS   {}",
+                        kind_lbl,
+                        format_dps_human(mn.estimated_dps)
+                    ))
+                    .color(ARCANE_CYAN)
+                    .strong();
+                    egui::CollapsingHeader::new(header)
+                        .id_salt("calc_node_minion_subengine")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            let more_m = mn.more_list.iter().fold(1.0, |a, m| a * (1.0 + m / 100.0).max(0.0));
+                            ui.colored_label(TEXT_MUTED, format!("├ 基準均傷（已防雙算）：{:.1}", mn.base_avg_hit));
+                            ui.colored_label(TEXT_MUTED, format!("├ {} 傷害 Inc / More：{:+.1}% / ×{:.3}", kind_lbl, mn.inc_pct, more_m));
+                            ui.colored_label(TEXT_MUTED, format!("├ 釋放頻率：{:.2} /s（Inc {:+.1}%{}）", mn.effective_freq, mn.speed_inc_pct, if mn.has_same_freq_resonance { " · 含同頻共振" } else { "" }));
+                            ui.colored_label(TEXT_MUTED, format!("└ 預設基礎數量：{} + 加成 {} = {} 隻", mn.base_count, mn.count_bonus, mn.total_count));
+                        });
+                });
+            ui.add_space(4.0);
+        }
 
         // 4. Diagnostics: Unverified / Unparsed modifiers (91TOB style red badge)
         if !res.unverified_notes.is_empty() {

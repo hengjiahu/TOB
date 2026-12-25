@@ -110,3 +110,8 @@
 ### 停靠式無敵二號打樁面板與動態監控（`combat_dummy_panel_layout`，2026-12-25）
 - 移除置中遮蔽彈窗 `ActiveModal::DummySim`，改由 `DummySimState::dock_open` 停靠覆蓋左＋中欄（~61%），右側 `數值與計算面板` 全程可見可操作；`calculator.rs` 新增 `TriggerEffectSnapshot`、`DynamicStackSnapshot` 等結構化快照（零改動公式），`DummySimState` 維護近 4 秒滑動消耗視窗做零卡頓爬坡／斷藍衰減縮放與「無上限／上限層數」進度條。
 - 驗證：`cargo test`（`lib` 21/21、`core_tests` 61/61、`ui_regression_tests` 4/4）與 `--verify-ui` 真實截圖 `19_dummy_docked.png` / `20_dummy_docked_140.png` 確認三卡像素對齊、零裁切／零溢位；`dist/tli-assistant.exe` 已更新。
+
+### 全系統詞綴與面板顯示深度稽核（`audit_affix_effects`，2026-12-25）
+- **生效缺口與詞庫校正**：`ocr.rs` 補齊 `攻擊和法術`（flat/inc/more/expand）、`額外 -X% 受到的(元素/物理)傷害`、`淘汰生命[值]?低於`、`EsRechargeSpeedPct`/`CullThresholdPct`、`ReapRecoveryPct`（恢/復）、`taken_dot` 隔離與 `生命[值]?低於...時` 條件偵測；防具＋副手盾牌改採逐件局部護甲/閃避/護盾計算（屏蔽盾牌副手攻速平均）；純哨衛納 `has_minion`、子引擎隔離主池同桶防雙算；石板/天賦/追憶/契靈統一經過 `should_expose_as_condition` 閘門；補齊 `能量壁壘`/`元素抵抗`/`領域擴張`、`致命掠影` Lv.1/`嬉戲` Lv.45/`顧此失彼`、`all_attr_t1~t3`/`int_spell_crit_t1~t3`、`甘草前調` 2 號槽位檢查＋`萬靈藥的副作用`、`MODULAR_AFFIX_POOL` 召喚模組與追隨者可疊加滑桿翻譯（`follower_stackable_calc_and_preview`）。
+- **面板透明度與誠實標示**：`SlateEvalStatus` 改為 4 種誠實狀態（直傷/子系統/待條件/純觸發未計入）；右側 10 分區拆出穿透/暴擊/點傷/防禦細分桶並修補 `lookup_sources` 與 `魔靈之源:冰花` 實血回、`多則能成`/`律己` 一致化；計算樹補齊雙生天命 More 與 `inc_weights`/`more_weights`/`pen_weights` 切片權重（0% 灰字標註）。
+- **驗證**：`cargo test`（`lib` 21/21、`core_tests` 64/64、`ui_regression_tests` 5/5）全數通過，Release `.exe` 已寫入 `dist/tli-assistant.exe`，20 張 `--verify-ui` 真實截圖均已目檢確認零溢位。
