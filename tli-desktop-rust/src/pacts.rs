@@ -230,7 +230,7 @@ pub struct PactBoardEval {
 }
 
 impl PactBoardEval {
-    /// 轉換成 DPS 引擎可用的 ParsedAffix 列表（僅納入 active=true 的效果）
+    /// 轉換成 DPS 引擎可用的 ParsedAffix 列表（僅納入 active=true 且非條件頁開關的詞條，避免條件詞綴未勾選即常駐生效）
     pub fn to_parsed_affixes(&self) -> Vec<(String, ParsedAffix)> {
         let mut out = Vec::new();
         for eff in &self.effects {
@@ -240,6 +240,9 @@ impl PactBoardEval {
             let normalized = normalize_range_affix_to_max(&eff.raw_text);
             let parsed = parse_affix_block(&normalized, 0.96, 0.85);
             for a in parsed {
+                if crate::effects::conditions::should_expose_as_condition(&a.raw_text) {
+                    continue;
+                }
                 out.push((eff.source_label.clone(), a));
             }
         }
@@ -645,17 +648,15 @@ pub fn evaluate_pact_board(board: &PactBoard) -> PactBoardEval {
             }
         }
 
-        // 計算本扇區各契約分支（3 條環分支 + 未定宿命分支）的「天命：星軌」小型宿命增幅倍率（每顆 +45%）
-        let mut branch_micro_mult = [1.0_f64; 3];
-        for b in 0..3 {
-            let med_idx = b * 3 + 2;
-            if allowed_destiny_slots.contains(&(s_idx, med_idx, false))
-                && sec.ring_overrides[med_idx].as_deref() == Some("kismet_star_trail")
+        // 計算本扇區（整條契約分支：包含 9 個環槽位與未定宿命擴充槽位）的「天命：星軌」小型宿命增幅倍率（每顆 +45%）
+        let mut sector_micro_mult = 1.0_f64;
+        for r_idx in 0..9 {
+            if allowed_destiny_slots.contains(&(s_idx, r_idx, false))
+                && sec.ring_overrides[r_idx].as_deref() == Some("kismet_star_trail")
             {
-                branch_micro_mult[b] += 0.45;
+                sector_micro_mult += 0.45;
             }
         }
-        let mut undetermined_micro_mult = 1.0_f64;
         if sec.undetermined_enabled {
             for (c_idx, ch) in sec
                 .undetermined_children
@@ -666,7 +667,7 @@ pub fn evaluate_pact_board(board: &PactBoard) -> PactBoardEval {
                 if allowed_destiny_slots.contains(&(s_idx, c_idx, true))
                     && ch.destiny_id.as_deref() == Some("kismet_star_trail")
                 {
-                    undetermined_micro_mult += 0.45;
+                    sector_micro_mult += 0.45;
                 }
             }
         }
@@ -682,7 +683,7 @@ pub fn evaluate_pact_board(board: &PactBoard) -> PactBoardEval {
                         .replace("如果契約板上存在兩個該天命，啟動以下效果：\n", "")
                         .replace("如果契約板上存在兩個該天命，啟動以下效果：", "");
                     let micro_mult = if def.destiny_type == DestinyType::MicroFate {
-                        branch_micro_mult[r_idx / 3]
+                        sector_micro_mult
                     } else {
                         1.0
                     };
@@ -756,7 +757,7 @@ pub fn evaluate_pact_board(board: &PactBoard) -> PactBoardEval {
                             .replace("如果契約板上存在兩個該天命，啟動以下效果：\n", "")
                             .replace("如果契約板上存在兩個該天命，啟動以下效果：", "");
                         let micro_mult = if def.destiny_type == DestinyType::MicroFate {
-                            undetermined_micro_mult
+                            sector_micro_mult
                         } else {
                             1.0
                         };
@@ -831,35 +832,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn star_trail_boosts_micro_fates_in_same_branch_and_undetermined() {
+    fn star_trail_boosts_micro_fates_across_entire_sector_and_undetermined() {
         let micro = DESTINY_DEFS
             .iter()
             .find(|d| d.destiny_type == DestinyType::MicroFate && d.affix_text.contains('%'))
             .expect("should have at least one percentage MicroFate");
 
         let mut base_board = PactBoard::default();
+        // 扇區 0：環上安裝 2 顆小型宿命（不同子段）＋未定宿命安裝 1 顆小型宿命
         base_board
             .try_set_ring_destiny(0, 0, Some(micro.id.to_string()))
             .unwrap();
         base_board
             .try_set_ring_destiny(0, 3, Some(micro.id.to_string()))
             .unwrap();
-        let base_eval = evaluate_pact_board(&base_board);
-        let base_text = normalize_range_affix_to_max(micro.affix_text);
-        let expected_boosted = crate::talents::scale_affix_numbers(&base_text, 1.45);
-
-        let mut star_board = base_board.clone();
-        // 在 Branch 0 的中型槽位 (idx=2) 安裝「天命：星軌」
-        star_board
-            .try_set_ring_destiny(0, 2, Some("kismet_star_trail".to_string()))
+        // 扇區 1：安裝 1 顆小型宿命（不應受到扇區 0 星軌影響）
+        base_board
+            .try_set_ring_destiny(1, 0, Some(micro.id.to_string()))
             .unwrap();
-        // 同時在未定宿命分支安裝 1 顆小型宿命 + 1 顆天命：星軌
-        star_board.sectors[0].apply_undetermined_layout(&[
+        base_board.sectors[0].apply_undetermined_layout(&[
             UndeterminedChildKind::Micro,
             UndeterminedChildKind::Medium,
         ]);
-        star_board
+        base_board
             .try_set_undetermined_child_destiny(0, 0, Some(micro.id.to_string()))
+            .unwrap();
+
+        let base_text = normalize_range_affix_to_max(micro.affix_text);
+        let expected_boosted_2 = crate::talents::scale_affix_numbers(&base_text, 1.90);
+
+        let mut star_board = base_board.clone();
+        // 扇區 0 環上裝 1 顆星軌 + 未定宿命裝 1 顆星軌 → 整個扇區 0 共 +90%
+        star_board
+            .try_set_ring_destiny(0, 2, Some("kismet_star_trail".to_string()))
             .unwrap();
         star_board
             .try_set_undetermined_child_destiny(0, 1, Some("kismet_star_trail".to_string()))
@@ -869,21 +874,73 @@ mod tests {
         let boosted_count = star_eval
             .effects
             .iter()
-            .filter(|e| e.active && e.title.contains("星軌 +45%") && e.raw_text == expected_boosted)
+            .filter(|e| {
+                e.active
+                    && e.sector_idx == 0
+                    && e.title.contains("星軌 +90%")
+                    && e.raw_text == expected_boosted_2
+            })
             .count();
         assert_eq!(
-            boosted_count, 2,
-            "Branch 0 與未定宿命分支的各 1 顆小型宿命都應受到星軌 +45% 增幅"
+            boosted_count, 3,
+            "同一扇區（環上全部槽位＋未定宿命擴充槽位）的 3 顆小型宿命都應疊加該扇區全部星軌（+90%）"
         );
-        // Branch 1 (idx=3) 不受 Branch 0 星軌影響
-        let unboosted_in_branch1 = star_eval
+        // 扇區 1 不受扇區 0 星軌影響
+        let unboosted_in_sector1 = star_eval
             .effects
             .iter()
-            .any(|e| e.active && e.title == micro.name && e.raw_text == micro.affix_text);
+            .any(|e| e.active && e.sector_idx == 1 && e.title == micro.name && e.raw_text == micro.affix_text);
         assert!(
-            unboosted_in_branch1,
-            "不同分支 (Branch 1) 的小型宿命不應受到 Branch 0 星軌影響（base_eval len = {}）",
-            base_eval.effects.len()
+            unboosted_in_sector1,
+            "其他扇區的小型宿命不應受到扇區 0 星軌影響"
         );
+    }
+
+    #[test]
+    fn star_trail_three_stacks_with_undetermined_aura_micro_fates() {
+        let mut board = PactBoard::default();
+        board.sectors[2].pact_slug = Some("Preserver_of_Eternity".to_string());
+        board.sectors[2].level = 6;
+        for idx in [0, 1, 3, 4, 6, 7] {
+            board
+                .try_set_ring_destiny(2, idx, Some("micro_fate_aura_effect".to_string()))
+                .unwrap();
+        }
+        for idx in [2, 5, 8] {
+            board
+                .try_set_ring_destiny(2, idx, Some("kismet_star_trail".to_string()))
+                .unwrap();
+        }
+        board.sectors[2].apply_undetermined_layout(&[
+            UndeterminedChildKind::Micro,
+            UndeterminedChildKind::Micro,
+            UndeterminedChildKind::Micro,
+            UndeterminedChildKind::Micro,
+        ]);
+        for c_idx in 0..4 {
+            board
+                .try_set_undetermined_child_destiny(
+                    2,
+                    c_idx,
+                    Some("micro_fate_aura_effect".to_string()),
+                )
+                .unwrap();
+        }
+
+        let eval = evaluate_pact_board(&board);
+        let boosted: Vec<_> = eval
+            .effects
+            .iter()
+            .filter(|e| e.active && e.sector_idx == 2 && e.raw_text.contains("光環效果"))
+            .collect();
+        assert_eq!(boosted.len(), 10, "環上 6 顆＋未定 4 顆共 10 顆光環效果小型宿命");
+        for e in boosted {
+            assert!(
+                e.title.contains("星軌 +135%"),
+                "預期標題含「星軌 +135%」，實際：{}",
+                e.title
+            );
+            assert_eq!(e.raw_text, "+7.05% 光環效果");
+        }
     }
 }

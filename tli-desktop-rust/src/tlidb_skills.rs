@@ -278,10 +278,10 @@ pub const FULL_PASSIVE_SKILLS: &[PassiveSkillEntry] = &[
     PassiveSkillEntry { name: "冰寒領域", tags: "光環, 範圍, 冰冷", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_IceAura_Icon_128.webp", default_mod_text: "額外 +35% 冰冷傷害", seal_mana_pct: 50.0 },
     PassiveSkillEntry { name: "靈敏", tags: "光環, 範圍", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_Agility_Icon_128.webp", default_mod_text: "+50% 暴擊值", seal_mana_pct: 50.0 },
     PassiveSkillEntry { name: "法術增幅", tags: "光環, 範圍, 法術", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_ElementalEnhance_Icon_128.webp", default_mod_text: "額外 +35% 法術傷害", seal_mana_pct: 50.0 },
-    PassiveSkillEntry { name: "能量壁壘", tags: "光環, 範圍", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_EnergyFort_Icon_128.webp", default_mod_text: "", seal_mana_pct: 50.0 },
+    PassiveSkillEntry { name: "能量壁壘", tags: "光環, 範圍", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_EnergyFort_Icon_128.webp", default_mod_text: "+319.7 最大護盾；額外 +13.36% 最大護盾", seal_mana_pct: 50.0 },
     PassiveSkillEntry { name: "魔源", tags: "光環, 範圍", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_SourceOfMana_Icon_128.webp", default_mod_text: "+90 魔力每秒自然恢復", seal_mana_pct: 10.0 },
     PassiveSkillEntry { name: "精準投射", tags: "光環, 範圍, 投射物", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_PreciseProjectile_Icon_128.webp", default_mod_text: "額外 +35% 投射物傷害", seal_mana_pct: 50.0 },
-    PassiveSkillEntry { name: "元素抵抗", tags: "光環, 範圍, 火焰, 冰冷, 閃電", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_ElementalResistance_Icon_128.webp", default_mod_text: "", seal_mana_pct: 50.0 },
+    PassiveSkillEntry { name: "元素抵抗", tags: "光環, 範圍, 火焰, 冰冷, 閃電", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_ElementalResistance_Icon_128.webp", default_mod_text: "額外 -12% 受到的元素傷害；+10% 元素抗性", seal_mana_pct: 50.0 },
     PassiveSkillEntry { name: "疾速", tags: "光環, 範圍", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_Haste_Icon_128.webp", default_mod_text: "+15% 移動速度", seal_mana_pct: 10.0 },
     PassiveSkillEntry { name: "深層苦痛", tags: "光環, 範圍", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_DeepPain_Icon_128.webp", default_mod_text: "額外 +35% 持續傷害", seal_mana_pct: 50.0 },
     PassiveSkillEntry { name: "腐蝕增幅", tags: "光環, 範圍, 腐蝕", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_ChaosEnhance_Icon_128.webp", default_mod_text: "額外 +35% 腐蝕傷害", seal_mana_pct: 50.0 },
@@ -299,7 +299,7 @@ pub const FULL_PASSIVE_SKILLS: &[PassiveSkillEntry] = &[
     PassiveSkillEntry { name: "召喚腐化之靈", tags: "法術, 召喚, 腐蝕, 魔靈, 智慧", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_SummonRotElement_Icon_128.webp", default_mod_text: "額外 -9.15% 受到的持續傷害", seal_mana_pct: 20.0 },
     PassiveSkillEntry { name: "激進號令", tags: "光環, 範圍, 召喚", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_MinionEnhance_Icon_128.webp", default_mod_text: "額外 +35% 召喚物傷害", seal_mana_pct: 50.0 },
     PassiveSkillEntry { name: "暴虐", tags: "光環, 範圍, 攻擊", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_AttackEnhance_Icon_128.webp", default_mod_text: "額外 +19% 攻擊傷害", seal_mana_pct: 50.0 },
-    PassiveSkillEntry { name: "領域擴張", tags: "光環, 範圍", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_AreaEnhance_Icon_128.webp", default_mod_text: "", seal_mana_pct: 50.0 },
+    PassiveSkillEntry { name: "領域擴張", tags: "光環, 範圍", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_AreaEnhance_Icon_128.webp", default_mod_text: "額外 +33% 範圍傷害；額外 +33% 範圍技能造成的異常傷害；10 米內至少有 8 個敵人時，+20% 技能範圍", seal_mana_pct: 50.0 },
     PassiveSkillEntry { name: "異常增幅", tags: "光環, 範圍", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_Skill_AilmentEnhance_Icon_128.webp", default_mod_text: "額外 +20% 異常傷害", seal_mana_pct: 50.0 },
     PassiveSkillEntry { name: "精密 狂猛", tags: "光環, 範圍, 近戰", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_RabidSpecial_Icon_128.webp", default_mod_text: "+80% 暴擊值；額外 +30% 傷害；+8% 攻擊速度", seal_mana_pct: 50.0 },
     PassiveSkillEntry { name: "精密 武器增幅", tags: "光環, 範圍, 物理", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/CommonSkill/128/UI_SkillIcon_Skill_WeaponSpecial_Icon_128.webp", default_mod_text: "額外 +40% 物理傷害", seal_mana_pct: 50.0 },
@@ -869,7 +869,7 @@ pub const MODULAR_AFFIX_POOL: &[ModularAffixDef] = &[
     ModularAffixDef { name: "範圍協定", is_protocol: true, desc: "該技能召喚的召喚物額外 +10% 範圍傷害；使自身和友軍 +60% 技能範圍", player_calc_mod: "+60% 技能範圍" },
     ModularAffixDef { name: "抵抗協定", is_protocol: true, desc: "該技能召喚的召喚物額外 +12% 元素傷害；使自身和友軍 +10% 元素抗性", player_calc_mod: "+10% 元素抗性" },
     ModularAffixDef { name: "異常協定", is_protocol: true, desc: "敵人每有一種異常狀態，召喚物額外 +3% 傷害；使自身和友軍額外 +12% 異常傷害", player_calc_mod: "額外 +12% 異常傷害" },
-    ModularAffixDef { name: "恢復協定", is_protocol: true, desc: "該技能召喚的召喚物 +10% 生命退還與護盾退還；使自身和友軍每秒自然恢復 3% 生命", player_calc_mod: "" },
+    ModularAffixDef { name: "恢復協定", is_protocol: true, desc: "該技能召喚的召喚物 +10% 生命退還與護盾退還；使自身和友軍每秒自然恢復 3% 生命", player_calc_mod: "每秒自然恢復 3% 生命" },
     ModularAffixDef { name: "冰冷協定", is_protocol: true, desc: "該技能召喚的召喚物造成冰冷傷害時，施加冰冷滲透", player_calc_mod: "" },
     ModularAffixDef { name: "火焰協定", is_protocol: true, desc: "該技能召喚的召喚物造成火焰傷害時，施加火焰滲透", player_calc_mod: "" },
     ModularAffixDef { name: "閃電協定", is_protocol: true, desc: "該技能召喚的召喚物造成閃電傷害時，施加閃電滲透", player_calc_mod: "" },
@@ -894,6 +894,25 @@ pub const MODULAR_AFFIX_POOL: &[ModularAffixDef] = &[
 pub fn find_modular_affix(name: &str) -> Option<&'static ModularAffixDef> {
     let target = name.trim();
     MODULAR_AFFIX_POOL.iter().find(|d| d.name == target)
+}
+
+impl ModularAffixDef {
+    /// 回傳針對「該技能召喚的召喚物」生效的詞綴文字（供召喚物子引擎計算，不污染玩家自身面板）
+    pub fn minion_calc_mod(&self) -> &'static str {
+        match self.name {
+            "急速協定" => "+20% 召喚物攻擊與施法速度",
+            "範圍協定" => "額外 +10% 召喚物傷害",
+            "抵抗協定" => "額外 +12% 召喚物元素傷害",
+            "增傷程式：物理" => "額外 +15% 召喚物物理傷害",
+            "增傷程式：冰冷" => "額外 +15% 召喚物冰冷傷害",
+            "增傷程式：火焰" => "額外 +15% 召喚物火焰傷害",
+            "增傷程式：閃電" => "額外 +15% 召喚物閃電傷害",
+            "增傷程式：腐蝕" => "額外 +15% 召喚物腐蝕傷害",
+            "法術程式" => "額外 +5% 召喚物法術傷害",
+            "狂猛程式" => "額外 +10% 召喚物近戰傷害",
+            _ => "",
+        }
+    }
 }
 
 /// 模組化專屬華貴（3號位）／崇高（5號位）輔助的 TLIDB SS14 精確顯示與 T2/T1/T0 數值設定

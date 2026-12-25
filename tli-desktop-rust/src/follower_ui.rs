@@ -1731,29 +1731,13 @@ pub fn render_follower_page(
                                                             .suffix(format!(" {}", spec.unit)),
                                                     );
                                                 });
-                                                let preview_text = if line == MYSTIC_SPREAD_STACK_KEY {
-                                                    let bonus = (cur_stacks as f64) * 14.0;
-                                                    Some(format!(
-                                                        "當前 {cur_stacks} / {} 層 → 額外 +{bonus:.0}% 法術傷害",
-                                                        spec.max_val
-                                                    ))
-                                                } else if line == PROJ_AMP_STACK_KEY {
-                                                    let proj_pct = (1.014_f64.powi(cur_stacks as i32) - 1.0) * 100.0;
-                                                    if has_glacial {
-                                                        let cold_pct = (1.004_f64.powi(cur_stacks as i32) - 1.0) * 100.0;
-                                                        Some(format!(
-                                                            "當前 {cur_stacks} / {} 層 → 額外 +{proj_pct:.1}% 投射物傷害 · 額外 +{cold_pct:.1}% 冰冷傷害",
-                                                            spec.max_val
-                                                        ))
-                                                    } else {
-                                                        Some(format!(
-                                                            "當前 {cur_stacks} / {} 層 → 額外 +{proj_pct:.1}% 投射物傷害",
-                                                            spec.max_val
-                                                        ))
-                                                    }
-                                                } else {
-                                                    None
-                                                };
+                                                let (_, preview_text) =
+                                                    crate::tlidb_followers::follower_stackable_calc_and_preview(
+                                                        line,
+                                                        cur_stacks,
+                                                        spec.max_val,
+                                                        has_glacial,
+                                                    );
                                                 if let Some(txt) = preview_text {
                                                     ui.label(
                                                         egui::RichText::new(txt)

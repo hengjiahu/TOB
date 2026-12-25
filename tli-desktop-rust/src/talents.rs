@@ -1187,10 +1187,13 @@ pub fn scale_affix_numbers(text: &str, factor: f64) -> String {
                 if sign == Some('+') && scaled >= 0.0 {
                     out.push('+');
                 }
-                if (scaled - scaled.round()).abs() < 0.05 {
-                    out.push_str(&format!("{:.0}", scaled.round()));
+                let rounded = (scaled * 100.0).round() / 100.0;
+                if (rounded - rounded.round()).abs() < 1e-9 {
+                    out.push_str(&format!("{:.0}", rounded.round()));
+                } else if (rounded * 10.0 - (rounded * 10.0).round()).abs() < 1e-9 {
+                    out.push_str(&format!("{:.1}", rounded));
                 } else {
-                    out.push_str(&format!("{:.1}", scaled));
+                    out.push_str(&format!("{:.2}", rounded));
                 }
             } else {
                 out.push_str(&num_slice);

@@ -1,0 +1,33 @@
+#!/bin/sh
+# 強制執行本專案 Git 分支開發規範（對應 GEMINI.md §4.3 與 .agent/rules/dispatcher.md §7）
+
+GIT_DIR="$(git rev-parse --git-dir 2>/dev/null)"
+MERGE_HEAD_PATH="$(git rev-parse --git-path MERGE_HEAD 2>/dev/null)"
+
+# 允許 merge 衝突收尾或 rebase 重播階段的正常暫時狀態提交
+if [ -f "$MERGE_HEAD_PATH" ] || [ -d "$GIT_DIR/rebase-merge" ] || [ -d "$GIT_DIR/rebase-apply" ]; then
+    exit 0
+fi
+
+BRANCH="$(git symbolic-ref --quiet --short HEAD 2>/dev/null)"
+if [ -z "$BRANCH" ]; then
+    echo "ERROR: 禁止在 detached HEAD 直接提交！請先從 main 切出 feature/<名稱> 或 fix/<名稱>。" >&2
+    exit 1
+fi
+
+case "$BRANCH" in
+    main|release)
+        echo "ERROR: 嚴禁直接在 '$BRANCH' 分支開發或提交！" >&2
+        echo "請先切出開發分支：git checkout -b feature/<簡短功能名> main" >&2
+        exit 1
+        ;;
+esac
+
+if ! printf '%s\n' "$BRANCH" | grep -Eq '^(feature|fix|temp)/[a-z0-9][a-z0-9._-]*$'; then
+    SUGGESTED="$(printf '%s' "$BRANCH" | tr '[:upper:]_' '[:lower:]-')"
+    echo "ERROR: 分支名稱 '$BRANCH' 不符合規範（必須為 feature/*、fix/* 或 temp/*，且僅含小寫英數/./_/-）。" >&2
+    echo "請先更名後再提交：git branch -m \"$BRANCH\" \"feature/$SUGGESTED\"" >&2
+    exit 1
+fi
+
+exit 0

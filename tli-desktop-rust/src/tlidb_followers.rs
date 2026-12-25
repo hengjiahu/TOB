@@ -1582,6 +1582,7 @@ pub fn audit_follower_affixes(setup: &FollowerSetup) -> FollowerAffixAudit {
                 audit.conditional_buffs.push(line);
             }
             AffixCategory::Stackable => {
+                // 加入 allowed_for_player 維持 UI 計數與摺疊外框顯示，實際計算於 active_player_calc_lines 改走 stackables 滑桿邏輯
                 audit.allowed_for_player.push(line.clone());
                 let spec = cls.stack_spec.unwrap_or(StackSliderSpec {
                     default_val: 1,
@@ -1742,15 +1743,143 @@ pub fn translate_follower_line_to_calc_lines(line: &str) -> Vec<String> {
     out
 }
 
+pub fn follower_stackable_calc_and_preview(
+    key: &str,
+    stacks: u32,
+    max_val: u32,
+    has_glacial: bool,
+) -> (Vec<String>, Option<String>) {
+    if stacks == 0 {
+        return (Vec::new(), None);
+    }
+    let s = stacks as f64;
+    if key == MYSTIC_SPREAD_STACK_KEY {
+        let bonus_pct = s * 14.0;
+        return (
+            vec![format!("額外 +{bonus_pct:.0}% 法術傷害")],
+            Some(format!("當前 {stacks} / {max_val} 層 → 額外 +{bonus_pct:.0}% 法術傷害")),
+        );
+    }
+    if key == PROJ_AMP_STACK_KEY {
+        let proj_more_pct = (1.014_f64.powi(stacks as i32) - 1.0) * 100.0;
+        let mut lines = vec![format!("額外 +{proj_more_pct:.1}% 投射物傷害")];
+        let preview = if has_glacial {
+            let cold_more_pct = (1.004_f64.powi(stacks as i32) - 1.0) * 100.0;
+            lines.push(format!("額外 +{cold_more_pct:.1}% 冰冷傷害"));
+            format!("當前 {stacks} / {max_val} 層 → 額外 +{proj_more_pct:.1}% 投射物傷害 · 額外 +{cold_more_pct:.1}% 冰冷傷害")
+        } else {
+            format!("當前 {stacks} / {max_val} 層 → 額外 +{proj_more_pct:.1}% 投射物傷害")
+        };
+        return (lines, Some(preview));
+    }
+
+    let body = key
+        .split_once([':', '：'])
+        .map(|(_, rest)| rest.trim())
+        .unwrap_or(key);
+
+    if body.contains("每有一種異常") || body.contains("異常催化") {
+        // 疊乘每種異常 +2% 敵人承受傷害
+        let pct = (1.02_f64.powi(stacks as i32) - 1.0) * 100.0;
+        return (
+            vec![format!("敵人額外 +{pct:.2}% 受到的傷害")],
+            Some(format!("當前 {stacks} / {max_val} 種異常 → 敵人額外 +{pct:.2}% 受到的傷害")),
+        );
+    }
+    if body.contains("每擁有1 層任意祝福") && body.contains("+6% 傷害") {
+        let pct = s * 6.0;
+        return (
+            vec![format!("+{pct:.0}% 傷害")],
+            Some(format!("當前 {stacks} / {max_val} 層祝福 → +{pct:.0}% 傷害")),
+        );
+    }
+    if body.contains("凋零獲得額外效果") || body.contains("非腐蝕傷害（疊乘）") {
+        // 非腐蝕傷害對比：簡化估算以 1.01^N 標記
+        let pct = (1.01_f64.powi(stacks as i32) - 1.0) * 100.0;
+        return (
+            vec![format!("敵人額外 +{pct:.2}% 受到的非腐蝕傷害")],
+            Some(format!("當前 {stacks} / {max_val} 層凋零 → 敵人額外 +{pct:.2}% 所受非腐蝕傷害")),
+        );
+    }
+    if body.contains("每層+10% 技能範圍") || (body.contains("每層") && body.contains("技能範圍")) {
+        let pct = s * 10.0;
+        return (
+            vec![format!("+{pct:.0}% 技能範圍")],
+            Some(format!("當前 {stacks} / {max_val} 層 → +{pct:.0}% 技能範圍")),
+        );
+    }
+    if body.contains("受到的法術傷害（疊乘）") {
+        let pct = (1.05_f64.powi(stacks as i32) - 1.0) * 100.0;
+        return (
+            vec![format!("敵人額外 +{pct:.2}% 受到的法術傷害")],
+            Some(format!("當前 {stacks} / {max_val} 層 → 敵人額外 +{pct:.2}% 受到的法術傷害")),
+        );
+    }
+    if body.contains("額外 +10% 受到的傷害") && body.contains("最多疊加 5 層") {
+        let pct = s * 10.0;
+        return (
+            vec![format!("敵人額外 +{pct:.0}% 受到的傷害")],
+            Some(format!("當前 {stacks} / {max_val} 層 → 敵人額外 +{pct:.0}% 受到的傷害")),
+        );
+    }
+    if body.contains("額外 +6% 攻擊傷害和攻擊造成的異常傷害") {
+        let pct = s * 6.0;
+        return (
+            vec![format!("額外 +{pct:.0}% 攻擊傷害")],
+            Some(format!("當前 {stacks} / {max_val} 層戰吼 → 額外 +{pct:.0}% 攻擊與異常傷害")),
+        );
+    }
+    if body.contains("額外 +7% 斬擊傷害（疊乘）") {
+        let pct = (1.07_f64.powi(stacks as i32) - 1.0) * 100.0;
+        return (
+            vec![format!("額外 +{pct:.1}% 傷害")],
+            Some(format!("當前 {stacks} / {max_val} 層斬擊 → 額外 +{pct:.1}% 斬擊傷害")),
+        );
+    }
+    if body.contains("額外 0.9% 幻影傷害（疊乘）") {
+        let pct = (1.009_f64.powi(stacks as i32) - 1.0) * 100.0;
+        return (
+            vec![format!("額外 +{pct:.1}% 傷害")],
+            Some(format!("當前 {stacks} / {max_val} 層幻影 → 額外 +{pct:.1}% 幻影傷害")),
+        );
+    }
+    if body.contains("法術迸發施放的技能額外 +15% 傷害") {
+        let pct = s * 15.0;
+        return (
+            vec![format!("額外 +{pct:.0}% 法術傷害")],
+            Some(format!("當前 {stacks} / {max_val} 個哨衛 → 法術迸發額外 +{pct:.0}% 傷害")),
+        );
+    }
+    if body.contains("收割時間") {
+        let pct = s * 30.0;
+        return (
+            vec![format!("+{pct:.0}% 收割恢復速度")],
+            Some(format!("當前 {stacks} / {max_val} 層 → +{pct:.0}% 收割時間/恢復")),
+        );
+    }
+    if body.contains("臨時生命") {
+        let pct = (s * 2.0).min(16.0);
+        return (
+            Vec::new(),
+            Some(format!("當前 {stacks} / {max_val} 層 → +{pct:.0}% 臨時生命（僅戰時護盾參考）")),
+        );
+    }
+    (Vec::new(), None)
+}
+
 /// 依 `setup.enabled` 與右欄個別開關 (`active_conditions`) 回傳實際送入傷害計算的詞條清單。
 pub fn active_player_calc_lines(setup: &FollowerSetup) -> Vec<String> {
     if !setup.enabled {
         return Vec::new();
     }
     let audit = audit_follower_affixes(setup);
+    let has_glacial = follower_has_glacial_trajectory(setup);
     let mut lines: Vec<String> = Vec::new();
     for line in audit.allowed_for_player {
         let cls = classify_follower_category(&line);
+        if cls.category == AffixCategory::Stackable {
+            continue;
+        }
         let is_on = setup
             .active_conditions
             .get(&line)
@@ -1778,20 +1907,8 @@ pub fn active_player_calc_lines(setup: &FollowerSetup) -> Vec<String> {
             .copied()
             .unwrap_or(spec.default_val)
             .min(spec.max_val);
-        if stacks == 0 {
-            continue;
-        }
-        if key == MYSTIC_SPREAD_STACK_KEY {
-            let bonus_pct = (stacks as f64) * 14.0;
-            lines.push(format!("額外 +{bonus_pct:.0}% 法術傷害"));
-        } else if key == PROJ_AMP_STACK_KEY {
-            let proj_more_pct = (1.014_f64.powi(stacks as i32) - 1.0) * 100.0;
-            lines.push(format!("額外 +{proj_more_pct:.1}% 投射物傷害"));
-            if follower_has_glacial_trajectory(setup) {
-                let cold_more_pct = (1.004_f64.powi(stacks as i32) - 1.0) * 100.0;
-                lines.push(format!("額外 +{cold_more_pct:.1}% 冰冷傷害"));
-            }
-        }
+        let (calc_lines, _) = follower_stackable_calc_and_preview(&key, stacks, spec.max_val, has_glacial);
+        lines.extend(calc_lines);
     }
 
     lines

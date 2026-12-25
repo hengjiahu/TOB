@@ -50,8 +50,21 @@
 2. **統一編譯產物位置與版本顯示**：
    - 依 `.cargo/config.toml`，Cargo 的 `target-dir` 位於 `C:/Users/JC/.gemini/antigravity/scratch/tli-desktop-rust/target`；每次 `cargo build --release` 後，**一律從該 `target/release/tli-assistant.exe` 複製覆寫至 `tli-desktop-rust/dist/tli-assistant.exe`**，**禁止**放在 `tli-desktop-rust/` 根目錄或其他 `dist/` 以外位置；若發現 `dist/` 外殘留舊 `.exe` 應一併清理。
    - 視窗標題與右下角狀態列由 `Cargo.toml` 的 `version` 動態顯示版本號；開發階段**禁止手動修改版本號或手動打 Tag**，版本號遞增一律由 `release` 分支的 GitHub Actions 自動化發布流程處理。
-3. **Git 分支開發與提交規範（Conventional Commits＋繁體中文）**：
-   - **嚴禁直接在 `main` 或 `release` 分支上開發或提交**。所有正式功能與修復必須從 `main` 切出 `feature/*`（或 `fix/*`）分支，臨時實驗切出 `temp/*` 分支（`temp/*` 嚴禁合併至 `main` 或 `release`）；完成驗證後再將 `feature/*` 合併回 `main` 並刪除分支。
+3. **Git 分支開發、Worktree 與提交規範（Conventional Commits＋繁體中文）**：
+   - **五大分支角色嚴格劃分（禁止任何無前綴裸名分支）**：
+     - **`feature/<kebab-name>`**：新功能分支（小寫英數與 `-`/`_`/`.`）。由 `main` 切出，測試通過並合回 `main` 後必須立即刪除。
+     - **`fix/<kebab-name>`**：Bug 修復分支。生命週期與清理規則同 `feature/*`。
+     - **`temp/<kebab-name>`**：臨時實驗分支。**嚴禁**合入 `main` 或 `release`，用畢直接刪除。
+     - **`main`**：唯一整合主幹（永遠保持可編譯、可通過測試）。**嚴禁直接在 `main` 開發或手動提交**，僅接收來自 `feature/*`／`fix/*` 的合併；推送至 `main` 不會觸發對外發布。
+     - **`release`**：正式對外發布分支。僅在準備發布玩家版時接收來自 `main` 的合併，由 GitHub Actions 自動計算版號、建立 Tag 與打包 `.exe`。
+   - **開工與防裸名分支鐵律（含 IDE Worktree）**：
+     - 啟用本地 Git Hook 護欄：倉庫已附 `.githooks/pre-commit`，設定 `git config core.hooksPath .githooks` 後會自動攔截在 `main`、`release`、`detached HEAD` 或任何未帶 `feature/`／`fix/`／`temp/` 前綴的分支執行 `git commit`。
+     - 若工作區（含 Antigravity worktree）建立於裸名分支，開工前第一步必須先執行 `git branch -m <原名> feature/<標準名>` 更名後再動工。
+   - **Worktree 安全合併與防「無法合併／無法刪除」標準流程**：
+     1. 合併前先於該 worktree 提交完整乾淨的 commit；若 `main` 已領先，先 `git rebase main` 確認無衝突。
+     2. 於主工作目錄（`main`）執行 `git merge --ff-only <branch>` 合回 `main`。
+     3. **先釋放 worktree 鎖定再刪分支**：Git 禁止刪除仍被 worktree 檢出的分支。合回後須先於主目錄執行 `git worktree remove <路徑>`（若當前視窗正佔用該目錄，改先於該目錄執行 `git checkout --detach HEAD` 解除鎖定），確認釋放後再執行 `git branch -d <branch>`。
+     4. 收工時執行 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-git-workflow.ps1` 確認零違規分支與零未清理分支。
    - Commit message 一律採用 **Conventional Commits** 格式並搭配**繁體中文**摘要（例如 `feat: ...`、`fix: ...`、`docs: ...`、`refactor: ...`、`chore: ...`），以便發布流程自動計算語義化版本號與更新日誌。
    - 僅暫存（`git add`）本次修改的相關原始碼、測試與文件（排除建置產物、`.exe` 與無關的本地未追蹤檔）。
 4. **嚴禁手動建立 Git Tag 與自動發布機制**：

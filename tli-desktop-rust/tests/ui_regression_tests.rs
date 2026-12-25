@@ -418,3 +418,177 @@ fn test_ui_regression_docked_dummy_panel_keeps_right_panel_and_no_overflow() {
         }
     }
 }
+
+#[test]
+fn test_ui_regression_audit_split_buckets_weights_subengines_and_honest_slate_status() {
+    use tli_assistant::models::{EquipmentItem, GearKind, GearSlot};
+
+    fn collect_text_shapes<'a>(
+        shapes: &'a [egui::epaint::ClippedShape],
+        out: &mut Vec<(String, egui::Rect)>,
+    ) {
+        for cs in shapes {
+            match &cs.shape {
+                egui::Shape::Text(ts) => {
+                    out.push((ts.galley.text().to_string(), ts.visual_bounding_rect()));
+                }
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        if let egui::Shape::Text(ts) = s {
+                            out.push((ts.galley.text().to_string(), ts.visual_bounding_rect()));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let ctx = egui::Context::default();
+    let mut app = TliDesktopApp::new_for_ctx(&ctx);
+
+    // 1. 建立帶盾牌副手、純哨衛技能、多種石板狀態的 BD（須同步更新 active_skills[0]，因 recalculate 會以 slot 0 同步 main_skill）
+    {
+        let bd = app.sandbox_bd_mut();
+        *bd = tli_assistant::models::BuildContext::blank();
+        bd.active_skills[0].name = "寒霜之核".to_string();
+        bd.active_skills[0].enabled = true;
+        bd.active_skills[0].level = 20;
+        bd.sync_main_skill_from_active_slot0();
+        bd.equipped.insert(
+            GearSlot::WeaponOff,
+            EquipmentItem {
+                id: "shield_ui".into(),
+                name: "凜冬鐵盾".into(),
+                slot: GearSlot::WeaponOff,
+                icon_url: String::new(),
+                kind: GearKind::Crafted,
+                is_two_handed: false,
+                base_type: "力量盾牌".into(),
+                corroded: false,
+                req_level: 80,
+                base_stats: "+1200 護甲值".into(),
+                structured_affixes: Vec::new(),
+                affixes: Vec::new(),
+            },
+        );
+        bd.custom_mods_text = "+50% 火焰傷害\n+30% 護盾充能速度".to_string();
+        bd.slate_board = tli_assistant::slates::SlateBoard::default();
+        let mut s_dmg = tli_assistant::slates::PlacedSlate::new(1, SlateKind::FallingStarlight, 0, 2);
+        s_dmg.god = GodKind::Might;
+        s_dmg.custom_raw_text = "+20% 冰冷傷害".to_string();
+        let mut s_cond = tli_assistant::slates::PlacedSlate::new(2, SlateKind::FallingStarlight, 3, 2);
+        s_cond.god = GodKind::Might;
+        s_cond.custom_raw_text = "當生命低於 35% 時，額外 +15% 傷害".to_string();
+        let mut s_unhandled = tli_assistant::slates::PlacedSlate::new(3, SlateKind::MothFire, 2, 1);
+        s_unhandled.custom_raw_text = "未實作純機制詞條範例".to_string();
+        let prairie = tli_assistant::slates::PlacedSlate::new(10, SlateKind::PrairieFire, 2, 2);
+        bd.slate_board.slates = vec![s_dmg, s_cond, s_unhandled, prairie];
+        bd.slate_board.next_uid = 11;
+        app.slate_editor_ui_mut().selected_uid = Some(10);
+    }
+    app.recalculate_for_test();
+
+    // 驗證右欄 10 分區 (Stats)、計算樹 (Formula) 與石板頁 (Slates) 在多解析度與縮放無溢出
+    let configs = [
+        (NavPage::Armory, false, "Stats 10 分區"),
+        (NavPage::Armory, true, "Formula 計算樹"),
+        (NavPage::Slates, false, "Slates 誠實狀態"),
+    ];
+    for &(w, h) in &[(1180.0_f32, 720.0_f32), (1480.0, 1400.0)] {
+        for &scale in &[1.0_f32, 1.40] {
+            app.set_font_scale(&ctx, scale);
+            for &(page, use_formula, label) in &configs {
+                app.set_nav_page(page);
+                if use_formula {
+                    app.set_right_tab_formula_for_test();
+                } else {
+                    app.set_right_tab_stats_for_test();
+                }
+                let _ = run_headless_frame(&ctx, &mut app, w, h);
+                let (used, output) = run_headless_frame(&ctx, &mut app, w, h);
+                assert!(
+                    used.right() <= w + 4.0 && used.bottom() <= h + 4.0,
+                    "Overflow on {} at {}x{} scale={}: used={:?}",
+                    label,
+                    w,
+                    h,
+                    scale,
+                    used
+                );
+
+                let mut texts = Vec::new();
+                collect_text_shapes(&output.shapes, &mut texts);
+                if page == NavPage::Armory && use_formula {
+                    if h >= 1000.0 && (scale - 1.0).abs() < 0.01 {
+                        assert!(
+                            texts.iter().any(|(t, _)| t.contains("子引擎 B. 哨衛 DPS")),
+                            "計算樹應渲染子引擎 B. 哨衛 DPS; found={:?}",
+                            texts.iter().map(|(t, _)| t.as_str()).filter(|t| t.contains("子引擎") || t.contains(". ")).collect::<Vec<_>>()
+                        );
+                        if let Some((_, rect)) = texts.iter().find(|(t, _)| t.contains("2. 傷害加成 (Inc)")) {
+                            let click_pos = egui::pos2(rect.left() - 8.0, rect.center().y);
+                            for pressed in [true, false] {
+                                let raw = egui::RawInput {
+                                    screen_rect: Some(egui::Rect::from_min_size(
+                                        egui::Pos2::ZERO,
+                                        egui::vec2(w, h),
+                                    )),
+                                    events: vec![
+                                        egui::Event::PointerMoved(click_pos),
+                                        egui::Event::PointerButton {
+                                            pos: click_pos,
+                                            button: egui::PointerButton::Primary,
+                                            pressed,
+                                            modifiers: egui::Modifiers::NONE,
+                                        },
+                                    ],
+                                    ..Default::default()
+                                };
+                                let _ = ctx.run(raw, |ctx| app.render_ui_frame(ctx));
+                            }
+                            let (used_exp, out_exp) = run_headless_frame(&ctx, &mut app, w, h);
+                            assert!(
+                                used_exp.right() <= w + 4.0 && used_exp.bottom() <= h + 4.0,
+                                "Expanded Formula overflow at {}x{}: used={:?}",
+                                w, h, used_exp
+                            );
+                            let mut exp_texts = Vec::new();
+                            collect_text_shapes(&out_exp.shapes, &mut exp_texts);
+                            let dbg_lines: Vec<&str> = exp_texts
+                                .iter()
+                                .map(|(t, _)| t.as_str())
+                                .filter(|t| {
+                                    t.contains("權重")
+                                        || t.contains("基礎 Inc")
+                                        || t.contains("火焰")
+                                        || t.contains("自訂")
+                                })
+                                .collect();
+                            assert!(
+                                exp_texts.iter().any(|(t, _)| t.contains("權重 0% · 無對應元素切片")),
+                                "展開 2. 傷害加成 (Inc) 後應對無效 +50% 火焰傷害顯示 (權重 0% · 無對應元素切片); dbg={:?}",
+                                dbg_lines
+                            );
+                        }
+                    }
+                } else if page == NavPage::Slates && h >= 1000.0 && (scale - 1.0).abs() < 0.01 {
+                    assert!(
+                        texts.iter().any(|(t, _)| t.contains("✔ 已計入 DPS")),
+                        "Slates 應顯示誠實的 ✔ 已計入 DPS 標記; texts={:?}",
+                        texts.iter().map(|(t, _)| t.as_str()).filter(|t| t.contains("DPS") || t.contains("條件") || t.contains("未計入")).collect::<Vec<_>>()
+                    );
+                    assert!(
+                        texts.iter().any(|(t, _)| t.contains("條件詞綴（請至右側「條件」頁勾選）")),
+                        "Slates 應顯示 ⏸ 條件詞綴 誠實標記"
+                    );
+                    assert!(
+                        texts.iter().any(|(t, _)| t.contains("未計入計算（純觸發機制／尚無數值公式）")),
+                        "Slates 應顯示 ⚠ 未計入計算 誠實標記; texts={:?}",
+                        texts.iter().map(|(t, _)| t.as_str()).filter(|t| t.contains("已計入") || t.contains("條件") || t.contains("未計入") || t.contains("範例") || t.contains("來源")).collect::<Vec<_>>()
+                    );
+                }
+            }
+        }
+    }
+}

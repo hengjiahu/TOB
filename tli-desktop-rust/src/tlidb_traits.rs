@@ -37,7 +37,7 @@ pub const HERO_TRAIT_SPECS: &[HeroTraitSpec] = &[
             TraitNodeEntry { name: "怒不可遏", desc: "每擁有 1 點怒氣 +1.1% 暴擊值；爆裂暴擊時生成 3 點怒氣（間隔 0.03 秒）", calc_mod_text: "", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/HeroTraits/Rehan/YeManRen302.webp" },
         ],
         lv60: &[
-            TraitNodeEntry { name: "顧此失彼", desc: "非爆裂技能額外 -80% 傷害；額外 +110% 爆裂傷害", calc_mod_text: "額外 +110% 傷害", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/HeroTraits/Rehan/YeManRen501.webp" },
+            TraitNodeEntry { name: "顧此失彼", desc: "非爆裂技能額外 -80% 傷害；額外 +110% 爆裂傷害", calc_mod_text: "", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/HeroTraits/Rehan/YeManRen501.webp" },
         ],
         lv75: &[
             TraitNodeEntry { name: "盡情揮發", desc: "對攻擊速度的加成與額外加成的 110% 同樣作用於爆裂冷卻恢復速度", calc_mod_text: "", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/HeroTraits/Rehan/YeManRenRagePlus.webp" },
@@ -212,7 +212,7 @@ pub const HERO_TRAIT_SPECS: &[HeroTraitSpec] = &[
         ],
         lv75: &[
             TraitNodeEntry { name: "極樂狂宴", desc: "周圍 1 米內敵人額外 -30% 受到的傷害；煉獄範圍敵人受 40 級熾熱詛咒；+1 額外詛咒上限", calc_mod_text: "", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/HeroTraits/Gemma/BingHuoRen501.webp" },
-            TraitNodeEntry { name: "裙下之臣", desc: "20% 自身受到物理傷害轉為火焰傷害；煉獄內敵人 100% 所受物理傷害轉為火焰傷害、額外 +50% 受到的傷害、額外 +30% 火焰傷害", calc_mod_text: "敵人承受 +50% 傷害", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/HeroTraits/Gemma/BingHuoRen502.webp" },
+            TraitNodeEntry { name: "裙下之臣", desc: "20% 自身受到物理傷害轉為火焰傷害；煉獄內敵人 100% 所受物理傷害轉為火焰傷害、額外 +50% 受到的傷害、額外 +30% 火焰傷害", calc_mod_text: "20% 受到的物理傷害轉化為火焰傷害\n敵人承受 +50% 傷害\n額外 +30% 火焰傷害", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/HeroTraits/Gemma/BingHuoRen502.webp" },
         ],
     },
     HeroTraitSpec {
@@ -224,7 +224,7 @@ pub const HERO_TRAIT_SPECS: &[HeroTraitSpec] = &[
         ],
         lv60: &[
             TraitNodeEntry { name: "寒夜凝冰", desc: "敵人獲得凝冰；+100% 凝冰效果", calc_mod_text: "", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/HeroTraits/Gemma/BingHuoRen303.webp" },
-            TraitNodeEntry { name: "霜染舞步", desc: "-2 秒冰霜脈衝間隔；敵人最近每被冰霜脈衝擊中 1 次額外 +18% 所受冰冷傷害 8 秒（最多 4 層）", calc_mod_text: "敵人承受 +18% 傷害", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/HeroTraits/Gemma/BingHuoRen304.webp" },
+            TraitNodeEntry { name: "霜染舞步", desc: "-2 秒冰霜脈衝間隔；敵人最近每被冰霜脈衝擊中 1 次額外 +18% 所受冰冷傷害 8 秒（最多 4 層）", calc_mod_text: "", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/HeroTraits/Gemma/BingHuoRen304.webp" },
         ],
         lv75: &[
             TraitNodeEntry { name: "苦寒浸染", desc: "敵人被冰霜脈衝擊中時 -45% 冰冷抗性 6 秒；額外 +100% 冰霜脈衝技能範圍", calc_mod_text: "", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/HeroTraits/Gemma/BingHuoRen604.webp" },

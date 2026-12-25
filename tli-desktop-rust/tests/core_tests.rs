@@ -4991,3 +4991,449 @@ fn test_review_fixes_utf8_curse_immunity_and_situational_wiring() {
     assert!(b_on.attack_aggression.active);
     assert!((b_on.spell_aggression.effect_pct - 75.0).abs() < 1e-4);
 }
+
+#[test]
+fn test_audit_affix_parsing_defense_subengines_and_catalogs() {
+    use tli_assistant::calculator::{
+        support_level_seal_and_aura_params, support_level_seal_and_aura_summary,
+    };
+    use tli_assistant::models::{
+        ConditionBuff, EquipmentItem, GearKind, GearSlot, HerbSelection, HeroMemorySlot,
+        PactspiritSlot, SkillLinkSlot,
+    };
+    use tli_assistant::ocr::is_local_armor_affix_line;
+    use tli_assistant::slates::{
+        GodKind, PlacedSlate, ResolvedSlateEntry, SlateEvalStatus, SlateKind, TalentTier,
+    };
+    use tli_assistant::tlidb_revival::TLIDB_REVIVAL_AFFIXES;
+    use tli_assistant::tlidb_skills::{FULL_ACTIVE_SKILLS, FULL_PASSIVE_SKILLS};
+
+    // 1. 「攻擊和法術」全域套用至攻擊 BD & 「收割恢復速度」/「消滅」/「護盾充能速度」不應空轉
+    let atk_and_spell_flat = parse_affix_line("附加 10 - 20 點攻擊和法術物理傷害", 0.95, 0.85);
+    assert_eq!(
+        atk_and_spell_flat.stat_id.as_deref(),
+        Some("flat_bothatkspell_phys")
+    );
+    let reap_rec = parse_affix_line("+25% 收割恢復速度", 0.95, 0.85);
+    assert_eq!(reap_rec.bucket, DamageBucket::ReapRecoveryPct);
+    let cull_aff = parse_affix_line("淘汰生命值低於 18% 的敵人", 0.95, 0.85);
+    assert_eq!(cull_aff.bucket, DamageBucket::CullThresholdPct);
+    let es_recharge_aff = parse_affix_line("+40% 能量護盾充能速度", 0.95, 0.85);
+    assert_eq!(es_recharge_aff.bucket, DamageBucket::EsRechargeSpeedPct);
+
+    let mut atk_ctx = BuildContext::blank();
+    atk_ctx.main_skill.name = "旋風斬".to_string();
+    atk_ctx.main_skill.is_spell = false;
+    atk_ctx.main_skill.base_flat_min = 0.0;
+    atk_ctx.main_skill.base_flat_max = 0.0;
+    atk_ctx.main_skill.added_damage_effectiveness = 1.0;
+    atk_ctx.custom_mods_text =
+        "附加 10 - 20 點攻擊和法術物理傷害\n+50% 攻擊和法術傷害\n額外 +20% 攻擊和法術傷害\n+30% 護盾充能速度"
+            .to_string();
+    let atk_res = calculate_build_dps(&atk_ctx, false);
+    assert!((atk_res.buckets.base_flat_avg - 15.0).abs() < 1e-4);
+    assert!(atk_res.buckets.total_inc_pct >= 50.0 - 1e-4);
+    assert!(atk_res.buckets.more_factor >= 1.20 - 1e-4);
+    assert!(atk_res.sheet.es_recharge_speed_pct >= 30.0 - 1e-4);
+
+    // 2. 盾牌副手底材防禦生效、不參與雙持攻速平均，且局部護甲詞綴僅放大該件防具
+    assert!(is_local_armor_affix_line("+100% 該裝備護甲值"));
+    assert!(!is_local_armor_affix_line("+100% 護甲值"));
+
+    let mut shield_ctx = BuildContext::blank();
+    shield_ctx.main_skill.name = "旋風斬".to_string();
+    shield_ctx.main_skill.is_spell = false;
+    shield_ctx.main_skill.base_speed = 1.5;
+    shield_ctx.equipped.insert(
+        GearSlot::WeaponOff,
+        EquipmentItem {
+            id: "sh1".into(),
+            name: "塔盾".into(),
+            slot: GearSlot::WeaponOff,
+            icon_url: String::new(),
+            kind: GearKind::Crafted,
+            is_two_handed: false,
+            base_type: "力量盾牌".into(),
+            corroded: false,
+            req_level: 80,
+            base_stats: "+1000 護甲值".into(),
+            structured_affixes: Vec::new(),
+            affixes: vec![parse_affix_line("+100% 該裝備護甲值", 0.95, 0.85)],
+        },
+    );
+    shield_ctx.equipped.insert(
+        GearSlot::Chest,
+        EquipmentItem {
+            id: "ch1".into(),
+            name: "板甲".into(),
+            slot: GearSlot::Chest,
+            icon_url: String::new(),
+            kind: GearKind::Crafted,
+            is_two_handed: false,
+            base_type: "力量胸甲".into(),
+            corroded: false,
+            req_level: 80,
+            base_stats: "+500 護甲值".into(),
+            structured_affixes: Vec::new(),
+            affixes: Vec::new(),
+        },
+    );
+    let shield_res = calculate_build_dps(&shield_ctx, false);
+    assert!(shield_res.sheet.off_hand_is_shield);
+    assert!(!shield_res.sheet.is_dual_wield);
+    assert_eq!(shield_res.sheet.off_hand_single_speed, 0.0);
+    // 盾牌 1000 * (1 + 100%) = 2000 + 胸甲 500 = 2500；全域 armor_inc_pct 不可混入該裝備 +100%
+    assert!(
+        (shield_res.sheet.armor - 2500.0).abs() < 1e-3,
+        "預期護甲 2500，實際 {}",
+        shield_res.sheet.armor
+    );
+    assert!(
+        shield_res.sheet.armor_inc_pct < 1.0,
+        "局部護甲%不應灌入全域 armor_inc_pct，實際 {}",
+        shield_res.sheet.armor_inc_pct
+    );
+
+    // 3. 純哨衛技能具備 has_minion == true；Minion 子引擎不重複疊乘主池同桶詞綴；taken_dot 隔離
+    for sentry_name in [
+        "聚焰之核",
+        "雷光羈絆",
+        "冰霜羈絆",
+        "絕境陣",
+        "寒霜之核",
+        "雷降之核",
+        "幽刃英靈",
+        "飛箭英靈",
+        "射術羈絆",
+    ] {
+        let entry = FULL_ACTIVE_SKILLS
+            .iter()
+            .find(|s| s.name == sentry_name)
+            .expect("應收錄哨衛技能");
+        assert!(entry.tags.contains("哨衛"));
+    }
+
+    let mut sentry_ctx = BuildContext::blank();
+    sentry_ctx.main_skill.name = "寒霜之核".to_string();
+    sentry_ctx.main_skill.is_spell = true;
+    sentry_ctx.main_skill.base_flat_min = 500.0;
+    sentry_ctx.main_skill.base_flat_max = 500.0;
+    sentry_ctx.main_skill.added_damage_effectiveness = 1.0;
+    let sentry_base_res = calculate_build_dps(&sentry_ctx, false);
+    let m_base_sub = sentry_base_res
+        .sheet
+        .minion_subengine
+        .as_ref()
+        .expect("哨衛應啟動 Minion 子引擎");
+
+    sentry_ctx.custom_mods_text =
+        "額外 +25% 召喚物傷害\n+40% 哨衛傷害\n敵人額外受到 +30% 持續傷害".to_string();
+    let sentry_res = calculate_build_dps(&sentry_ctx, false);
+    let m_sub = sentry_res
+        .sheet
+        .minion_subengine
+        .as_ref()
+        .expect("哨衛應啟動 Minion 子引擎");
+    assert!(m_sub.is_sentry);
+    assert!(
+        (m_sub.base_avg_hit - m_base_sub.base_avg_hit).abs() < 1e-3,
+        "子引擎 base_avg_hit 不應提前混入主池 1.25x 召喚物 More（{} vs {}）",
+        m_sub.base_avg_hit,
+        m_base_sub.base_avg_hit
+    );
+    assert!(
+        ((m_sub.estimated_dps / m_base_sub.estimated_dps) - 1.75).abs() < 1e-3,
+        "哨衛子引擎 DPS 應僅計算 1 次 (1+40%)*1.25 = 1.75x，實際 {:.4}x",
+        m_sub.estimated_dps / m_base_sub.estimated_dps
+    );
+    assert!(
+        sentry_res.buckets.taken_factor <= sentry_base_res.buckets.taken_factor + 1e-6,
+        "敵人額外受到 +30% 持續傷害不應污染玩家直傷 taken_factor={} (base={})",
+        sentry_res.buckets.taken_factor,
+        sentry_base_res.buckets.taken_factor
+    );
+
+    // 4. 統一條件閘門：未勾選條件時，石板／天賦／追憶／契靈的條件詞條不應生效
+    let mut cond_ctx = BuildContext::blank();
+    cond_ctx.main_skill.name = "旋風斬".to_string();
+    cond_ctx.main_skill.is_spell = false;
+    cond_ctx.main_skill.base_flat_min = 100.0;
+    cond_ctx.main_skill.base_flat_max = 100.0;
+    cond_ctx.main_skill.added_damage_effectiveness = 1.0;
+    let mut ps = PlacedSlate::new(1, SlateKind::CornerOfDivinity, 1, 1);
+    ps.god = GodKind::Might;
+    ps.custom_raw_text = "當生命低於 35% 時，額外 +50% 傷害".to_string();
+    cond_ctx.slate_board.slates.push(ps);
+
+    cond_ctx.talent_board.slots[0].tree_slug = Some("Warrior".to_string());
+    // 善始善終: "低血時，額外 +40% 攻擊傷害\n你的最大護盾恆定為 0"
+    cond_ctx.talent_board.slots[0].core_24_id = Some("14001200".to_string());
+
+    cond_ctx.hero.lv1_extra_memory = Some(HeroMemorySlot {
+        level: 45,
+        slot_label: "本源的追憶".into(),
+        name: "測試追憶".into(),
+        enabled: true,
+        raw_text: "處於滿血狀態時，額外 +30% 傷害".into(),
+        enhance_level: 50,
+        profit_loss_active: false,
+        base_stat_idx: 0,
+        revival_idx: 0,
+        fixed_affixes: [(0, 0.0); 2],
+        random_affixes: [(0, 0.0); 2],
+    });
+    cond_ctx.pactspirits.push(PactspiritSlot {
+        name: "測試契靈".into(),
+        enabled: true,
+        raw_text: "最近造成暴擊時，額外 +40% 傷害".into(),
+    });
+    let res_cond_off = calculate_build_dps(&cond_ctx, false);
+    assert!(
+        (res_cond_off.buckets.more_factor - 1.0).abs() < 1e-4,
+        "條件未勾選時，石板/天賦/追憶/契靈的條件詞條不可偷跑生效，more={}",
+        res_cond_off.buckets.more_factor
+    );
+    for (idx, cond_str) in [
+        "當生命低於 35% 時，額外 +50% 傷害",
+        "低血時，額外 +40% 攻擊傷害",
+        "處於滿血狀態時，額外 +30% 傷害",
+        "最近造成暴擊時，額外 +40% 傷害",
+    ]
+    .iter()
+    .enumerate()
+    {
+        cond_ctx.conditions.push(ConditionBuff {
+            id: format!("audit_cond_{}", idx),
+            name: cond_str.to_string(),
+            description: String::new(),
+            enabled: true,
+            raw_text: cond_str.to_string(),
+        });
+    }
+    let res_cond_on = calculate_build_dps(&cond_ctx, false);
+    assert!(
+        res_cond_on.buckets.more_factor > 2.0,
+        "勾選全部條件後應正常套用疊乘，more={}",
+        res_cond_on.buckets.more_factor
+    );
+
+    // 5. 被動光環缺口修復：能量壁壘 / 元素抵抗 / 領域擴張 & 多則能成/律己數值一致
+    for aura_name in ["能量壁壘", "元素抵抗", "領域擴張"] {
+        let entry = FULL_PASSIVE_SKILLS
+            .iter()
+            .find(|p| p.name == aura_name)
+            .expect("應收錄光環");
+        assert!(
+            !entry.default_mod_text.is_empty(),
+            "{} default_mod_text 不可為空",
+            aura_name
+        );
+    }
+    let multi_params = support_level_seal_and_aura_params("多則能成", 20, "", 1);
+    let multi_sum = support_level_seal_and_aura_summary("多則能成", 20, "").unwrap();
+    assert!((multi_params.local_aura_eff_pct - 6.0).abs() < 1e-4);
+    assert!(multi_sum.contains("+6.0%"), "summary={}", multi_sum);
+    let disc_params = support_level_seal_and_aura_params("精密 律己", 20, "", 1);
+    let disc_sum = support_level_seal_and_aura_summary("精密 律己", 20, "").unwrap();
+    assert!((disc_params.local_comp - 0.35).abs() < 1e-4);
+    assert!((disc_params.local_aura_eff_pct - (-19.0)).abs() < 1e-4);
+    assert!(
+        disc_sum.contains("+35.0%") && disc_sum.contains("-19.0%"),
+        "summary={}",
+        disc_sum
+    );
+
+    // 6. 英雄特性（狂人雷恩 顧此失彼 爆裂/非爆裂、致命掠影 Lv.1+人造月亮賦予「散射」、魔靈之源:冰花）
+    let mut gucs_ctx = BuildContext::blank();
+    gucs_ctx.main_skill.name = "烈焰斬".to_string();
+    gucs_ctx.main_skill.is_spell = false;
+    gucs_ctx.main_skill.base_flat_min = 100.0;
+    gucs_ctx.main_skill.base_flat_max = 100.0;
+    gucs_ctx.main_skill.added_damage_effectiveness = 1.0;
+    gucs_ctx.hero.hero_name = "狂人 雷恩".to_string();
+    gucs_ctx.hero.trait_name = "怒火".to_string();
+    gucs_ctx.hero.memories[0].enabled = true;
+    gucs_ctx.hero.memories[0].name = "本源追憶Lv45".into();
+    gucs_ctx.hero.memories[1].enabled = true;
+    gucs_ctx.hero.memories[1].name = "本源追憶Lv60".into();
+    gucs_ctx.hero.selected_trait_nodes[0] = Some(0); // 義憤填膺 (純機制，不加全局 More)
+    gucs_ctx.hero.selected_trait_nodes[1] = Some(0); // 顧此失彼
+    let gucs_non_burst = calculate_build_dps(&gucs_ctx, false);
+    assert!(
+        (gucs_non_burst.buckets.more_factor - 0.20).abs() < 1e-4,
+        "顧此失彼對非爆裂技能應為 0.20x (-80% 更多)，實際 {}",
+        gucs_non_burst.buckets.more_factor
+    );
+    gucs_ctx.main_skill.name = "烈焰斬(爆裂)".to_string();
+    let gucs_burst = calculate_build_dps(&gucs_ctx, false);
+    assert!(
+        (gucs_burst.buckets.more_factor - 2.10).abs() < 1e-4,
+        "顧此失彼對爆裂技能應為 2.10x (+110% 更多)，實際 {}",
+        gucs_burst.buckets.more_factor
+    );
+
+    let idx_moon = TLIDB_REVIVAL_AFFIXES
+        .iter()
+        .position(|r| r.title.contains("人造月亮"))
+        .unwrap();
+    let mut fatal_ctx = BuildContext::blank();
+    fatal_ctx.main_skill.name = "裂變火球".to_string();
+    fatal_ctx.main_skill.is_spell = true;
+    fatal_ctx.hero.hero_name = "聖槍 卡里諾".to_string();
+    fatal_ctx.hero.trait_name = "致命掠影".to_string();
+    fatal_ctx.hero.memories[0].enabled = true;
+    fatal_ctx.hero.memories[0].name = "本源追憶".into();
+    fatal_ctx.hero.memories[0].revival_idx = idx_moon;
+    let fatal_res = calculate_build_dps(&fatal_ctx, false);
+    assert!(
+        fatal_res
+            .granted_supports
+            .iter()
+            .any(|g| g.name == "散射" && g.source.contains("致命掠影")),
+        "致命掠影 Lv.1+人造月亮應自動賦予「散射」，實際 {:?}",
+        fatal_res.granted_supports
+    );
+
+    let mut ice_spirit_ctx = BuildContext::blank();
+    ice_spirit_ctx.main_skill.name = "烈焰斬".to_string();
+    ice_spirit_ctx.custom_mods_text = "獲得寒冰之靈的魔靈之源效果".to_string();
+    let ice_res = calculate_build_dps(&ice_spirit_ctx, false);
+    assert!(
+        ice_res.sheet.sustain.life_regen_per_sec >= ice_res.sheet.max_life * 0.038,
+        "魔靈之源:冰花應提供真實 3.825%/秒 生命回復，regen={} max_life={}",
+        ice_res.sheet.sustain.life_regen_per_sec,
+        ice_res.sheet.max_life
+    );
+
+    // 7. 復甦詞綴 all_attr_t1 -20% 全屬性 & int_spell_crit_t1 動態智慧比例
+    let idx_all_attr = TLIDB_REVIVAL_AFFIXES
+        .iter()
+        .position(|r| r.id == "all_attr_t1")
+        .unwrap();
+    let idx_int_crit = TLIDB_REVIVAL_AFFIXES
+        .iter()
+        .position(|r| r.id == "int_spell_crit_t1")
+        .unwrap();
+    let mut rev_ctx = BuildContext::blank();
+    rev_ctx.main_skill.name = "裂變火球".to_string();
+    rev_ctx.main_skill.is_spell = true;
+    rev_ctx.custom_mods_text = "+100 智慧".to_string();
+    let rev_base = calculate_build_dps(&rev_ctx, false);
+    rev_ctx.hero.memories[0].enabled = true;
+    rev_ctx.hero.memories[0].name = "復甦測試".into();
+    rev_ctx.hero.memories[0].revival_idx = idx_all_attr;
+    let rev_attr_res = calculate_build_dps(&rev_ctx, false);
+    assert!(
+        rev_attr_res.sheet.intelligence < rev_base.sheet.intelligence + 90.0,
+        "all_attr_t1 應套用 -20% 全屬性懲罰，實際 {}",
+        rev_attr_res.sheet.intelligence
+    );
+    rev_ctx.hero.memories[0].revival_idx = idx_int_crit;
+    let rev_crit_low_int = calculate_build_dps(&rev_ctx, false);
+    assert!(
+        rev_crit_low_int.buckets.crit_rating_inc_pct < 208.0,
+        "int_spell_crit_t1 不應直接鎖死 +208%，100 智左右實際 {:.2}%",
+        rev_crit_low_int.buckets.crit_rating_inc_pct
+    );
+
+    // 8. 甘草前調第 2 主動槽 gating + 萬靈藥的副作用反轉
+    let idx_side_effect = TLIDB_REVIVAL_AFFIXES
+        .iter()
+        .position(|r| r.title.contains("萬靈藥的副作用"))
+        .unwrap();
+    let mut herb_ctx = BuildContext::blank();
+    herb_ctx.main_skill.name = "裂變火球".to_string();
+    herb_ctx.main_skill.is_spell = true;
+    herb_ctx.main_skill.base_flat_min = 100.0;
+    herb_ctx.main_skill.base_flat_max = 100.0;
+    herb_ctx.main_skill.added_damage_effectiveness = 1.0;
+    herb_ctx.hero.hero_name = "藥香師 賽琪".to_string();
+    herb_ctx.hero.trait_name = "甘草前調".to_string();
+    herb_ctx.hero.herb_choices[0] = Some(HerbSelection {
+        herb_id: "sharp_leaf".to_string(),
+        level: 5,
+    });
+    let res_no_slot2 = calculate_build_dps(&herb_ctx, false);
+    assert!(!res_no_slot2.sheet.licorice_slot2_valid);
+    assert!((res_no_slot2.buckets.more_factor - 1.0).abs() < 1e-4);
+
+    let mut slot2 = SkillLinkSlot::empty(false);
+    slot2.name = "基礎藥香瓶".to_string();
+    slot2.enabled = true;
+    herb_ctx.active_skills[1] = slot2;
+    let res_with_slot2 = calculate_build_dps(&herb_ctx, false);
+    assert!(res_with_slot2.sheet.licorice_slot2_valid);
+    assert!(res_with_slot2.buckets.more_factor > 1.05);
+
+    herb_ctx.hero.memories[0].enabled = true;
+    herb_ctx.hero.memories[0].name = "本源追憶".into();
+    herb_ctx.hero.memories[0].revival_idx = idx_side_effect;
+    let res_side_effect = calculate_build_dps(&herb_ctx, false);
+    assert!(
+        (res_side_effect.buckets.more_factor - 1.0).abs() < 1e-4,
+        "萬靈藥的副作用應停用已選的 sharp_leaf，more={}",
+        res_side_effect.buckets.more_factor
+    );
+    assert!(
+        res_side_effect.buckets.taken_factor > 1.0 && res_side_effect.sheet.global_dr_pct > 0.0,
+        "萬靈藥的副作用應啟用未選的彌散孢子/韌苔，taken={} dr={}",
+        res_side_effect.buckets.taken_factor,
+        res_side_effect.sheet.global_dr_pct
+    );
+
+    // 9. inc_weights / more_weights / pen_weights 0% 標示 與 SlateEvalStatus 4 種誠實狀態
+    let mut w_ctx = BuildContext::blank();
+    w_ctx.main_skill.name = "裂變火球".to_string();
+    w_ctx.main_skill.is_spell = true;
+    w_ctx.main_skill.base_flat_min = 100.0;
+    w_ctx.main_skill.base_flat_max = 100.0;
+    w_ctx.main_skill.added_damage_effectiveness = 1.0;
+    w_ctx.custom_mods_text = "+50% 冰冷傷害\n額外 +20% 冰冷傷害\n+15% 冰冷穿透".to_string();
+    let w_res = calculate_build_dps(&w_ctx, false);
+    assert!(
+        w_res.sources.inc_weights.iter().any(|&w| w == 0.0),
+        "純火技能對 +50% 冰冷傷害 權重應為 0%，實際 {:?}",
+        w_res.sources.inc_weights
+    );
+    assert!(
+        w_res.sources.more_weights.iter().any(|&w| w == 0.0),
+        "純火技能對 額外+20% 冰冷傷害 權重應為 0%，實際 {:?}",
+        w_res.sources.more_weights
+    );
+    assert!(
+        w_res.sources.pen_weights.iter().any(|&w| w == 0.0),
+        "純火技能對 +15% 冰冷穿透 權重應為 0%，實際 {:?}",
+        w_res.sources.pen_weights
+    );
+
+    let mk_slate_entry = |disp: &str| ResolvedSlateEntry {
+        source_slate_uid: 1,
+        source_label: "六神方塊".to_string(),
+        talent_id: None,
+        tier: TalentTier::Minor,
+        display_text: disp.to_string(),
+        calc_mod: String::new(),
+        scale_factor: 1.0,
+        unique_limit: false,
+        active: true,
+        inactive_reason: None,
+        is_copied: false,
+        copied_from_label: None,
+    };
+    assert!(matches!(
+        mk_slate_entry("+20% 火焰傷害").eval_status(),
+        SlateEvalStatus::ParsedDirectDamage(_)
+    ));
+    assert!(matches!(
+        mk_slate_entry("當生命低於 35% 時，額外 +20% 傷害").eval_status(),
+        SlateEvalStatus::BlockedByCondition
+    ));
+    assert!(matches!(
+        mk_slate_entry("審判效果啟動：目標每秒失去生命").eval_status(),
+        SlateEvalStatus::HandledBySubsystem(_)
+    ));
+    assert!(matches!(
+        mk_slate_entry("擊敗敵人時有機率掉落額外秘源晶簇").eval_status(),
+        SlateEvalStatus::UnhandledMechanic
+    ));
+}
