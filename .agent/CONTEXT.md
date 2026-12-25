@@ -125,3 +125,7 @@
 ### 雙生天命成對狀態與 AI 診斷誤報修正（`fix/pact-dual-kismet-status`，2026-12-25）
 - `pacts.rs` 新增 `PactEffectInactiveReason`（`None`/`DualPairedSecond`/`DualUnpaired`/`DualOverLimit`/`SlotOverLimit`）；`analysis_prompt.rs` 移除誤用 `is_overridden` 造成的假 `(被覆蓋)`，將成對第 2 顆移出 `⚠ 未生效天命` 並於生效項標註 `[雙生成對 2/2]`；`pact_ui.rs` 右側總覽將第 2 顆改顯示綠色 `🔗 [已配對·效果合併計入]`。
 - **驗證**：`cargo test`（`lib` 23/23、`core_tests` 66/66、`ui_regression_tests` 5/5）全過，`dist/tli-assistant.exe` 與 `--verify-ui` 截圖（`07_pacts.png`/`12_pact_modal_140.png`/`18_analysis_panel.png`）已目檢確認零溢位。
+
+### 首領征伐·邪龍（金色浩劫·奧達克）預估層數與 3 分鐘衝層模擬（`feature/combat-dummy-dragon-estimation`，2026-12-25）
+- 新增 `src/dragon.rs` 閉式血量模型（每 100 層翻倍、`Lv.85` 基準 `25T×180s = 3,750 層`／`50T = 3,850 層`／`60T = 3,876 層`，單層血量 `S(L)-S(L-1)` 零漂移）與內嵌真實遊戲金龍圖像 `assets/ordrak_dragon.png`（`DRAGON_SPRITE_ICON`）。
+- `app.rs` 打樁面板支援雙模式切換（`無敵二號` 附預估邪龍摘要列與一鍵切換 ↔ `首領征伐·邪龍` 3 分鐘倒數自動結算、當前層血條、`0–180s` 衝層曲線含 30s 標記線、`1x/5x/10x/30x` 子步防卡藍快轉）；`cargo test`（`lib` 27/27、`core_tests` 67/67、`ui_regression_tests` 6/6）0 警告全過，`dist/tli-assistant.exe` 與 `--verify-ui` 截圖（`19~22`）已目檢確認零溢位。

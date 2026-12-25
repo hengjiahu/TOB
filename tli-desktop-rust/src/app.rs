@@ -1,8 +1,12 @@
 use crate::assets::{
     default_gear_slot_icon_url, format_memory_base_stat_scaled, memory_base_options,
     memory_enhance_meta, memory_icon_for_level, skill_tags_match_all, traits_for_hero, IconCache,
-    DUMMY_SPRITE_ICON, HERO_PRESETS, MEMORY_FIXED_AFFIXES, MEMORY_RANDOM_AFFIXES,
-    PASSIVE_SKILL_FILTER_TAGS, SKILL_FILTER_TAGS,
+    DRAGON_SPRITE_ICON, DUMMY_SPRITE_ICON, HERO_PRESETS, MEMORY_FIXED_AFFIXES,
+    MEMORY_RANDOM_AFFIXES, PASSIVE_SKILL_FILTER_TAGS, SKILL_FILTER_TAGS,
+};
+use crate::dragon::{
+    dragon_exact_layers, dragon_progress_from_total_damage, estimate_dragon_summary,
+    format_layer_count, DRAGON_DURATION_SECS, DRAGON_EARLY_BURST_SECS,
 };
 use crate::gear_ui::{show_gear_editor_modal, GearEditorState, GearModalAction};
 use crate::analysis_prompt::{
@@ -237,10 +241,19 @@ struct FloatingDmgText {
     font_size: f32,
 }
 
+/// 停靠式打樁面板模式：無敵二號木樁 vs 首領征伐·邪龍（金色浩劫·奧達克）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DummySimMode {
+    Dummy,
+    Dragon,
+}
+
 #[derive(Debug, Clone)]
 struct DummySimState {
     /// 是否停靠顯示於左側＋中間欄（保留右側「數值與計算面板」全程可見且可操作）
     dock_open: bool,
+    mode: DummySimMode,
+    dragon_finished: bool,
     running: bool,
     speed_mult: f32,
     dummy_level: u8,
@@ -263,6 +276,8 @@ struct DummySimState {
     /// 目前動態疊加相對於計算引擎穩態 DPS 的即時倍率（無消耗類疊加時固定 1.0）
     last_ramp_mult: f64,
     dps_history: VecDeque<(f64, f64)>,
+    /// 邪龍衝層曲線歷史：`(sim_time, exact_layers)`，完整保留 0–180s
+    layer_history: VecDeque<(f64, f64)>,
     floating_nums: Vec<FloatingDmgText>,
     last_frame_time: Option<Instant>,
     // 資源消耗流派（耗血 / 萬藍）即時血條與魔條狀態
@@ -278,8 +293,12 @@ struct DummySimState {
 
 impl Default for DummySimState {
     fn default() -> Self {
+        let mut layer_history = VecDeque::new();
+        layer_history.push_back((0.0, 0.0));
         Self {
             dock_open: false,
+            mode: DummySimMode::Dummy,
+            dragon_finished: false,
             running: false,
             speed_mult: 1.0,
             dummy_level: 85,
@@ -299,6 +318,7 @@ impl Default for DummySimState {
             recent_spends: VecDeque::new(),
             last_ramp_mult: 1.0,
             dps_history: VecDeque::new(),
+            layer_history,
             floating_nums: Vec::new(),
             last_frame_time: None,
             enable_resource_sim: true,
@@ -315,6 +335,7 @@ impl Default for DummySimState {
 
 impl DummySimState {
     fn reset(&mut self) {
+        self.dragon_finished = false;
         self.elapsed_sec = 0.0;
         self.total_damage = 0.0;
         self.hit_count = 0;
@@ -330,6 +351,8 @@ impl DummySimState {
         self.recent_spends.clear();
         self.last_ramp_mult = 1.0;
         self.dps_history.clear();
+        self.layer_history.clear();
+        self.layer_history.push_back((0.0, 0.0));
         self.floating_nums.clear();
         self.last_frame_time = if self.running { Some(Instant::now()) } else { None };
         self.resource_initialized = false;
@@ -534,11 +557,77 @@ impl DummySimState {
         self.floating_nums.retain(|f| f.age < f.max_age);
         self.hit_flash = (self.hit_flash - (real_dt as f32) * 5.0).max(0.0);
 
-        if !self.running || avg_hit <= 0.0 || effective_speed <= 0.0 {
+        if !self.running
+            || avg_hit <= 0.0
+            || effective_speed <= 0.0
+            || (self.mode == DummySimMode::Dragon && self.dragon_finished)
+        {
             return;
         }
 
-        let sim_dt = real_dt * (self.speed_mult as f64);
+        let raw_sim_dt = real_dt * (self.speed_mult as f64);
+        let total_sim_dt = if self.mode == DummySimMode::Dragon {
+            raw_sim_dt.min((DRAGON_DURATION_SECS - self.elapsed_sec).max(0.0))
+        } else {
+            raw_sim_dt
+        };
+        if total_sim_dt <= 1e-9 {
+            return;
+        }
+
+        // 高倍速（10x / 30x）以 <= 0.08s 子步推進，防止單步 hit_weight 過大誤判卡藍並確保 0–30s 衝層曲線平滑
+        let sub_steps = (total_sim_dt / 0.08).ceil().clamp(1.0, 24.0) as u32;
+        let sim_dt = total_sim_dt / (sub_steps as f64);
+        for _ in 0..sub_steps {
+            self.step_sim_slice(
+                sim_dt,
+                avg_hit,
+                effective_speed,
+                crit_factor,
+                crit_chance_pct,
+                crit_dmg_pct,
+                double_factor,
+                double_chance_pct,
+                lucky_damage_mult,
+                lucky_rolls,
+                hit_min_ratio,
+                hit_max_ratio,
+                sustain,
+                dynamic_stacks,
+                base_flat_avg,
+                total_inc_pct,
+            );
+        }
+
+        if self.mode == DummySimMode::Dragon && self.elapsed_sec >= DRAGON_DURATION_SECS - 1e-6 {
+            self.elapsed_sec = DRAGON_DURATION_SECS;
+            self.running = false;
+            self.dragon_finished = true;
+            self.layer_history
+                .push_back((DRAGON_DURATION_SECS, dragon_exact_layers(self.total_damage)));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn step_sim_slice(
+        &mut self,
+        sim_dt: f64,
+        avg_hit: f64,
+        effective_speed: f64,
+        crit_factor: f64,
+        crit_chance_pct: f64,
+        crit_dmg_pct: f64,
+        double_factor: f64,
+        double_chance_pct: f64,
+        lucky_damage_mult: f64,
+        lucky_rolls: i8,
+        hit_min_ratio: f64,
+        hit_max_ratio: f64,
+        sustain: &crate::calculator::ResourceSustainSummary,
+        dynamic_stacks: &[crate::calculator::DynamicStackSnapshot],
+        base_flat_avg: f64,
+        total_inc_pct: f64,
+    ) {
         let start_t = self.elapsed_sec;
         self.elapsed_sec += sim_dt;
         self.hit_accumulator += sim_dt * effective_speed;
@@ -852,7 +941,7 @@ impl DummySimState {
             }
         }
 
-        // Sample live DPS chart point every 0.25s sim time (keep last 60s)
+        // Sample live DPS chart point & dragon layer history every 0.25s sim time
         self.sample_accumulator += sim_dt;
         if self.sample_accumulator >= 0.25 {
             self.sample_accumulator = 0.0;
@@ -860,6 +949,11 @@ impl DummySimState {
             self.dps_history.push_back((self.elapsed_sec, cur_plot_dps));
             while self.dps_history.len() > 240 {
                 self.dps_history.pop_front();
+            }
+            self.layer_history
+                .push_back((self.elapsed_sec, dragon_exact_layers(self.total_damage)));
+            while self.layer_history.len() > 800 {
+                self.layer_history.pop_front();
             }
         }
     }
@@ -1546,6 +1640,7 @@ impl TliDesktopApp {
                     }) {
                         self.dummy_sim.dummy_level = lv;
                     }
+                    self.dummy_sim.mode = DummySimMode::Dummy;
                     self.dummy_sim.dock_open = true;
                     self.dummy_sim.reset();
                     self.dummy_sim.running = true;
@@ -1558,7 +1653,29 @@ impl TliDesktopApp {
                     self.active_modal = ActiveModal::None;
                     self.nav_page = NavPage::Armory;
                     self.right_tab = RightTab::Stats;
+                    self.dummy_sim.mode = DummySimMode::Dummy;
                     self.dummy_sim.dock_open = true;
+                }
+                20 => {
+                    vv.current_filename = "21_dragon_mode_docked.png".to_string();
+                    self.set_font_scale(ctx, 1.0);
+                    self.active_modal = ActiveModal::None;
+                    self.nav_page = NavPage::Armory;
+                    self.right_tab = RightTab::Stats;
+                    self.dummy_sim.dock_open = true;
+                    self.switch_dummy_mode(ctx, DummySimMode::Dragon);
+                    self.dummy_sim.speed_mult = 30.0;
+                    // 推進約 48 秒模擬時間，完整呈現前 30s 急衝點、衝層曲線與當前層血條
+                    self.advance_dummy_sim_for_preview(48.0);
+                }
+                21 => {
+                    vv.current_filename = "22_dragon_mode_docked_140.png".to_string();
+                    self.set_font_scale(ctx, 1.40);
+                    self.active_modal = ActiveModal::None;
+                    self.nav_page = NavPage::Armory;
+                    self.right_tab = RightTab::Stats;
+                    self.dummy_sim.dock_open = true;
+                    self.dummy_sim.mode = DummySimMode::Dragon;
                 }
                 _ => {
                     self.set_font_scale(ctx, 1.0);
@@ -1684,6 +1801,98 @@ impl TliDesktopApp {
         self.dummy_sim.dock_open = false;
         self.dummy_sim.running = false;
         self.dummy_sim.reset();
+    }
+
+    fn switch_dummy_mode(&mut self, ctx: &egui::Context, mode: DummySimMode) {
+        self.dummy_sim.mode = mode;
+        match mode {
+            DummySimMode::Dragon => {
+                let is_lv85 = (self.sandbox_bd.baseline.enemy_resistance_pct - 60.0).abs() < 0.5
+                    && (self.sandbox_bd.baseline.enemy_armor_mit_pct - 80.0).abs() < 0.5;
+                self.dummy_sim.dummy_level = 85;
+                if !is_lv85 {
+                    self.sandbox_bd.baseline.enemy_resistance_pct = 60.0;
+                    self.sandbox_bd.baseline.enemy_armor_mit_pct = 80.0;
+                    self.sandbox_bd.baseline.enemy_non_phys_armor_eff = 0.6;
+                    self.trigger_recalculate_async(ctx, true);
+                    self.status_message =
+                        "已切換至首領征伐·邪龍模式（對齊 Lv.85 基準：抗 60% · 甲 80%），背景同步重算 DPS 中…".to_string();
+                } else {
+                    self.status_message =
+                        "已切換至首領征伐·邪龍（金色浩劫·奧達克 · 3 分鐘衝層模擬）".to_string();
+                }
+            }
+            DummySimMode::Dummy => {
+                if self.dummy_sim.speed_mult > 5.0 {
+                    self.dummy_sim.speed_mult = 5.0;
+                }
+            }
+        }
+        self.dummy_sim.running = true;
+        self.dummy_sim.reset();
+        self.dummy_sim.last_frame_time = Some(Instant::now());
+    }
+
+    /// 供視覺驗證截圖穩定推進指定模擬秒數
+    fn advance_dummy_sim_for_preview(&mut self, sim_secs: f64) {
+        let diff_arc = Arc::clone(&self.cached_diff);
+        let res = &diff_arc.sandbox_result;
+        let b = &res.buckets;
+        let panel_dps = res.estimated_dps;
+        let effective_hits_per_sec = if res.avg_hit > 1e-9 && panel_dps > 0.0 {
+            panel_dps / res.avg_hit
+        } else {
+            b.effective_speed
+        };
+        if res.avg_hit <= 0.0 || effective_hits_per_sec <= 0.0 {
+            return;
+        }
+        let lucky_rolls: i8 = if res.sheet.very_lucky_damage {
+            3
+        } else if res.sheet.lucky_damage {
+            2
+        } else if res.sheet.lucky_damage_mult < 0.999 {
+            -2
+        } else {
+            1
+        };
+        let target = if self.dummy_sim.mode == DummySimMode::Dragon {
+            sim_secs.min(DRAGON_DURATION_SECS)
+        } else {
+            sim_secs
+        };
+        let step_dt = 0.25_f64;
+        let steps = (target / step_dt).ceil() as u32;
+        for _ in 0..steps {
+            let rem = if self.dummy_sim.mode == DummySimMode::Dragon {
+                (DRAGON_DURATION_SECS - self.dummy_sim.elapsed_sec).max(0.0)
+            } else {
+                step_dt
+            };
+            let dt = step_dt.min(rem);
+            if dt <= 1e-6 {
+                break;
+            }
+            self.dummy_sim.step_sim_slice(
+                dt,
+                res.avg_hit,
+                effective_hits_per_sec,
+                b.crit_factor,
+                b.effective_crit_chance_pct,
+                b.effective_crit_damage_pct,
+                b.double_damage_factor,
+                b.double_damage_chance_pct,
+                res.sheet.lucky_damage_mult,
+                lucky_rolls,
+                res.sheet.hit_min_ratio,
+                res.sheet.hit_max_ratio,
+                &res.sheet.sustain,
+                &res.sheet.dynamic_stacks,
+                b.base_flat_avg,
+                b.total_inc_pct,
+            );
+        }
+        self.dummy_sim.last_frame_time = Some(Instant::now());
     }
 
     fn refresh_cache_and_autosave(&mut self) {
@@ -1849,6 +2058,12 @@ impl TliDesktopApp {
         } else {
             self.close_dummy_dock();
         }
+    }
+
+    /// 供自動化 UI 回歸測試切換打樁模式（無敵二號 / 首領征伐·邪龍）
+    pub fn set_dummy_mode_for_test(&mut self, ctx: &egui::Context, mode: DummySimMode) {
+        self.dummy_sim.dock_open = true;
+        self.switch_dummy_mode(ctx, mode);
     }
 
     #[allow(dead_code)]
@@ -9800,6 +10015,15 @@ impl TliDesktopApp {
         let cycle_avg = self.dummy_sim.cycle_avg_dps();
         let peak_5s = self.dummy_sim.peak_5s_dps();
         let avg_5s = self.dummy_sim.avg_5s_dps();
+        let is_dragon = self.dummy_sim.mode == DummySimMode::Dragon;
+        let est_input_dps = if self.dummy_sim.elapsed_sec >= 1.0 && cycle_avg > 0.0 {
+            cycle_avg
+        } else {
+            panel_dps
+        };
+        let dragon_est = estimate_dragon_summary(est_input_dps);
+        let dragon_prog = dragon_progress_from_total_damage(self.dummy_sim.total_damage);
+        let mut switch_to_mode: Option<DummySimMode> = None;
 
         let outer_frame = egui::Frame::none()
             .fill(egui::Color32::from_rgb(13, 17, 25))
@@ -9815,9 +10039,9 @@ impl TliDesktopApp {
             ui.set_min_height(inner_h);
             ui.set_max_height(inner_h);
 
-            // 1. Header（拆為乾淨單排：左側標題＋狀態膠囊，右側等級選單＋關閉鈕，避免 horizontal_wrapped + right_to_left 撐爆寬度）
-            let right_ctrl_w = (inner_w * 0.44).clamp(190.0, 285.0);
-            let title_w = (inner_w - right_ctrl_w - 8.0).max(120.0);
+            // 1. Header（左側雙模式切換＋防禦膠囊，右側等級選單／邪龍基準標記＋關閉鈕）
+            let right_ctrl_w = (inner_w * 0.36).clamp(155.0, 250.0);
+            let title_w = (inner_w - right_ctrl_w - 8.0).max(150.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 ui.allocate_ui_with_layout(
@@ -9825,15 +10049,32 @@ impl TliDesktopApp {
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         ui.set_max_width(title_w);
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new("🔥 無敵二號 · 模擬打樁")
-                                    .size(scaled_size(ui, 14.5))
-                                    .color(EMBER_GOLD)
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let draw_mode_btn = |ui: &mut egui::Ui, label: &str, active: bool| {
+                            let btn = egui::Button::new(
+                                egui::RichText::new(label)
+                                    .size(scaled_size(ui, 12.2))
+                                    .color(if active { EMBER_GOLD } else { TEXT_MUTED })
                                     .strong(),
                             )
-                            .truncate(),
-                        );
+                            .fill(if active {
+                                egui::Color32::from_rgb(48, 34, 16)
+                            } else {
+                                egui::Color32::from_rgb(20, 26, 38)
+                            })
+                            .stroke(egui::Stroke::new(
+                                1.1_f32,
+                                if active { EMBER_GOLD } else { STEEL_DARK },
+                            ))
+                            .rounding(egui::Rounding::same(5.0));
+                            ui.add(btn)
+                        };
+                        if draw_mode_btn(ui, "🔥 無敵二號", !is_dragon).clicked() && is_dragon {
+                            switch_to_mode = Some(DummySimMode::Dummy);
+                        }
+                        if draw_mode_btn(ui, "★ 首領征伐·邪龍", is_dragon).clicked() && !is_dragon {
+                            switch_to_mode = Some(DummySimMode::Dragon);
+                        }
                         egui::Frame::none()
                             .fill(egui::Color32::from_rgb(24, 32, 46))
                             .stroke(egui::Stroke::new(1.0_f32, STEEL_BORDER))
@@ -9848,7 +10089,7 @@ impl TliDesktopApp {
                                             self.sandbox_bd.baseline.enemy_resistance_pct,
                                             self.sandbox_bd.baseline.enemy_armor_mit_pct,
                                         ))
-                                        .size(scaled_size(ui, 10.0))
+                                        .size(scaled_size(ui, 9.8))
                                         .color(TEXT_MUTED),
                                     )
                                     .truncate(),
@@ -9864,34 +10105,53 @@ impl TliDesktopApp {
                         if ui.button("✖").on_hover_text("關閉打樁面板 (Esc)").clicked() {
                             close = true;
                         }
-                        let cur_label = format!("Lv.{} 木樁", self.dummy_sim.dummy_level);
-                        let combo_w = (right_ctrl_w - 42.0).clamp(110.0, 210.0);
-                        let mut selected_preset: Option<(u8, f64, f64)> = None;
-                        egui::ComboBox::from_id_salt("dummy_level_selector")
-                            .width(combo_w)
-                            .selected_text(cur_label)
-                            .show_ui(ui, |ui| {
-                                for &(lv, lbl, res_pct, armor_pct) in DUMMY_LEVEL_PRESETS {
-                                    let is_sel = self.dummy_sim.dummy_level == lv;
-                                    if ui.selectable_label(is_sel, lbl).clicked() {
-                                        selected_preset = Some((lv, res_pct, armor_pct));
+                        if is_dragon {
+                            egui::Frame::none()
+                                .fill(egui::Color32::from_rgb(33, 27, 18))
+                                .stroke(egui::Stroke::new(1.0_f32, BRONZE_BORDER))
+                                .rounding(egui::Rounding::same(4.0))
+                                .inner_margin(egui::Margin::symmetric(6.0, 2.0))
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new("金色浩劫·奧達克")
+                                                .size(scaled_size(ui, 10.6))
+                                                .color(EMBER_GOLD)
+                                                .strong(),
+                                        )
+                                        .truncate(),
+                                    );
+                                });
+                        } else {
+                            let cur_label = format!("Lv.{} 木樁", self.dummy_sim.dummy_level);
+                            let combo_w = (right_ctrl_w - 40.0).clamp(96.0, 185.0);
+                            let mut selected_preset: Option<(u8, f64, f64)> = None;
+                            egui::ComboBox::from_id_salt("dummy_level_selector")
+                                .width(combo_w)
+                                .selected_text(cur_label)
+                                .show_ui(ui, |ui| {
+                                    for &(lv, lbl, res_pct, armor_pct) in DUMMY_LEVEL_PRESETS {
+                                        let is_sel = self.dummy_sim.dummy_level == lv;
+                                        if ui.selectable_label(is_sel, lbl).clicked() {
+                                            selected_preset = Some((lv, res_pct, armor_pct));
+                                        }
                                     }
-                                }
-                            });
-                        if let Some((lv, res_pct, armor_pct)) = selected_preset {
-                            self.dummy_sim.dummy_level = lv;
-                            self.sandbox_bd.baseline.enemy_resistance_pct = res_pct;
-                            self.sandbox_bd.baseline.enemy_armor_mit_pct = armor_pct;
-                            self.sandbox_bd.baseline.enemy_non_phys_armor_eff = 0.6;
-                            self.trigger_recalculate_async(ctx, true);
-                            self.dummy_sim.reset();
-                            self.status_message = format!(
-                                "已切換至 Lv.{} 木樁（抗性 {:.0}% · 護甲 {:.0}% · 非物理護甲減傷 {:.0}%），背景同步重算 DPS 中…",
-                                lv,
-                                res_pct,
-                                armor_pct,
-                                armor_pct * 0.6
-                            );
+                                });
+                            if let Some((lv, res_pct, armor_pct)) = selected_preset {
+                                self.dummy_sim.dummy_level = lv;
+                                self.sandbox_bd.baseline.enemy_resistance_pct = res_pct;
+                                self.sandbox_bd.baseline.enemy_armor_mit_pct = armor_pct;
+                                self.sandbox_bd.baseline.enemy_non_phys_armor_eff = 0.6;
+                                self.trigger_recalculate_async(ctx, true);
+                                self.dummy_sim.reset();
+                                self.status_message = format!(
+                                    "已切換至 Lv.{} 木樁（抗性 {:.0}% · 護甲 {:.0}% · 非物理護甲減傷 {:.0}%），背景同步重算 DPS 中…",
+                                    lv,
+                                    res_pct,
+                                    armor_pct,
+                                    armor_pct * 0.6
+                                );
+                            }
                         }
                     },
                 );
@@ -9936,20 +10196,82 @@ impl TliDesktopApp {
 
             ui.add_space(6.0);
 
-            // 2. Top 3 Official In-Game Dummy DPS Cards（顯式計算等高 Rect，保證三張卡片頂／底邊像素級對齊）
+            // 2. Top 3 Cards（無敵二號：官方三卡 / 邪龍模式：突破層數＋預估 3 分鐘層數＋實測平均 DPS）
             let card_gap = 8.0_f32;
             let card_w = ((inner_w - card_gap * 2.0) / 3.0).floor().max(110.0);
-            let card_h = (68.0 * self.font_scale.max(1.0)).clamp(68.0, 92.0);
+            let card_h = (66.0 * self.font_scale.max(1.0)).clamp(66.0, 88.0);
             let (cards_row_rect, _) = ui.allocate_exact_size(
                 egui::vec2(inner_w, card_h),
                 egui::Sense::hover(),
             );
-            let cards_spec = [
-                ("週期內平均 DPS", cycle_avg, STEEL_BORDER, TEXT_LIGHT, "總傷害 ÷ 累計時間"),
-                ("5 秒內最高 DPS", peak_5s, EMBER_GOLD, EMBER_GOLD, "近 5 秒單秒峰值"),
-                ("5 秒內平均 DPS", avg_5s, ARCANE_CYAN, ARCANE_CYAN, "近 5 秒滾動平均"),
-            ];
-            for (idx, &(title, val, border_col, val_col, sub)) in cards_spec.iter().enumerate() {
+            let cards_spec: [(String, String, egui::Color32, egui::Color32, String); 3] = if is_dragon {
+                let final_est_layers = if self.dummy_sim.dragon_finished {
+                    dragon_prog.cleared_layers
+                } else {
+                    dragon_est.layers_180s
+                };
+                [
+                    (
+                        "當前突破層數".to_string(),
+                        format!("{} 層", format_layer_count(dragon_prog.cleared_layers)),
+                        EMBER_ORANGE,
+                        EMBER_ORANGE,
+                        format!(
+                            "總傷 {} · 第{}層 {:.0}%",
+                            format_dps_human(self.dummy_sim.total_damage),
+                            format_layer_count(dragon_prog.current_layer),
+                            dragon_prog.current_layer_progress * 100.0
+                        ),
+                    ),
+                    (
+                        if self.dummy_sim.dragon_finished {
+                            "3 分鐘最終結算層數".to_string()
+                        } else {
+                            "預估 3 分鐘最終層數".to_string()
+                        },
+                        format!("{} 層", format_layer_count(final_est_layers)),
+                        EMBER_GOLD,
+                        EMBER_GOLD,
+                        format!(
+                            "30s 約{}層 · +100層需 {}",
+                            format_layer_count(dragon_est.layers_30s),
+                            format_dps_human(dragon_est.next_100_dps)
+                        ),
+                    ),
+                    (
+                        "實測平均 DPS".to_string(),
+                        format_dps_human(cycle_avg),
+                        ARCANE_CYAN,
+                        ARCANE_CYAN,
+                        format!("紅字 1s 峰值 {}", format_dps_human(peak_5s)),
+                    ),
+                ]
+            } else {
+                [
+                    (
+                        "週期內平均 DPS".to_string(),
+                        format_dps_human(cycle_avg),
+                        STEEL_BORDER,
+                        TEXT_LIGHT,
+                        "總傷害 ÷ 累計時間".to_string(),
+                    ),
+                    (
+                        "5 秒內最高 DPS".to_string(),
+                        format_dps_human(peak_5s),
+                        EMBER_GOLD,
+                        EMBER_GOLD,
+                        "近 5 秒單秒峰值".to_string(),
+                    ),
+                    (
+                        "5 秒內平均 DPS".to_string(),
+                        format_dps_human(avg_5s),
+                        ARCANE_CYAN,
+                        ARCANE_CYAN,
+                        "近 5 秒滾動平均".to_string(),
+                    ),
+                ]
+            };
+            for (idx, (title, val_txt, border_col, val_col, sub)) in cards_spec.iter().enumerate() {
                 let x = cards_row_rect.left() + (idx as f32) * (card_w + card_gap);
                 let rect = egui::Rect::from_min_size(
                     egui::pos2(x, cards_row_rect.top()),
@@ -9960,11 +10282,11 @@ impl TliDesktopApp {
                 p.rect_stroke(
                     rect,
                     egui::Rounding::same(6.0),
-                    egui::Stroke::new(1.3_f32, border_col),
+                    egui::Stroke::new(1.3_f32, *border_col),
                 );
                 let mut child = ui.new_child(
                     egui::UiBuilder::new()
-                        .max_rect(rect.shrink2(egui::vec2(9.0, 6.0)))
+                        .max_rect(rect.shrink2(egui::vec2(9.0, 5.5)))
                         .layout(egui::Layout::top_down(egui::Align::Min)),
                 );
                 child.spacing_mut().item_spacing.y = 1.0;
@@ -9976,19 +10298,106 @@ impl TliDesktopApp {
                     )
                     .truncate(),
                 );
-                child.colored_label(
-                    val_col,
-                    egui::RichText::new(format_dps_human(val))
-                        .size(scaled_size(&child, 20.0))
-                        .strong(),
+                child.add(
+                    egui::Label::new(
+                        egui::RichText::new(val_txt)
+                            .size(scaled_size(&child, 19.5))
+                            .color(*val_col)
+                            .strong(),
+                    )
+                    .truncate(),
                 );
                 child.add(
                     egui::Label::new(
                         egui::RichText::new(sub)
-                            .size(scaled_size(&child, 10.0))
+                            .size(scaled_size(&child, 9.8))
                             .color(TEXT_MUTED),
                     )
                     .truncate(),
+                );
+            }
+
+            // 2a. 無敵二號專屬：精簡預估邪龍層數摘要列（含一鍵切換邪龍模式）
+            if !is_dragon {
+                ui.add_space(5.0);
+                let strip_resp = egui::Frame::none()
+                    .fill(egui::Color32::from_rgb(21, 26, 36))
+                    .stroke(egui::Stroke::new(1.0_f32, EMBER_GOLD.gamma_multiply(0.58)))
+                    .rounding(egui::Rounding::same(5.0))
+                    .inner_margin(egui::Margin::symmetric(8.0, 4.0))
+                    .show(ui, |ui| {
+                        let strip_w = (inner_w - 18.0).max(300.0);
+                        let btn_w = (88.0 * self.font_scale.max(1.0)).clamp(88.0, 128.0);
+                        let txt_w = (strip_w - btn_w - 8.0).max(160.0);
+                        let row_h = (22.0 * self.font_scale.max(1.0)).clamp(22.0, 30.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(txt_w, row_h),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.set_max_width(txt_w);
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(format!(
+                                                "★ 預估邪龍 3 分鐘：{} 層",
+                                                format_layer_count(dragon_est.layers_180s)
+                                            ))
+                                            .size(scaled_size(ui, 11.4))
+                                            .color(EMBER_GOLD)
+                                            .strong(),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(format!(
+                                                "前 30s 約 {} 層 · +100層需 {}",
+                                                format_layer_count(dragon_est.layers_30s),
+                                                format_dps_human(dragon_est.next_100_dps)
+                                            ))
+                                            .size(scaled_size(ui, 10.0))
+                                            .color(TEXT_MUTED),
+                                        )
+                                        .truncate(),
+                                    );
+                                    if self.dummy_sim.dummy_level != 85 {
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new("建議切 Lv.85")
+                                                    .size(scaled_size(ui, 9.8))
+                                                    .color(EMBER_ORANGE)
+                                                    .strong(),
+                                            )
+                                            .truncate(),
+                                        );
+                                    }
+                                },
+                            );
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(btn_w, row_h),
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.set_max_width(btn_w);
+                                    let sw_btn = egui::Button::new(
+                                        egui::RichText::new("邪龍模擬 →")
+                                            .size(scaled_size(ui, 10.6))
+                                            .color(EMBER_GOLD)
+                                            .strong(),
+                                    )
+                                    .fill(egui::Color32::from_rgb(43, 33, 18))
+                                    .stroke(egui::Stroke::new(1.0_f32, EMBER_GOLD.gamma_multiply(0.85)))
+                                    .rounding(egui::Rounding::same(4.0));
+                                    if ui.add(sw_btn).clicked() {
+                                        switch_to_mode = Some(DummySimMode::Dragon);
+                                    }
+                                },
+                            );
+                        });
+                    })
+                    .response;
+                strip_resp.on_hover_text(
+                    "依每 100 層血量翻倍模型（實測基準：Lv.85 下 25T·180s = 3,750 層）換算；打樁超過 1 秒後自動採實測平均 DPS（含耗藍／疊傷動態）。",
                 );
             }
 
@@ -10170,31 +10579,66 @@ impl TliDesktopApp {
                                 ui.set_min_size(egui::vec2(aw, ah));
                                 ui.set_max_size(egui::vec2(aw, ah));
 
-                                let mins = (self.dummy_sim.elapsed_sec / 60.0).floor() as u32;
-                                let secs = self.dummy_sim.elapsed_sec % 60.0;
                                 ui.horizontal(|ui| {
-                                    ui.colored_label(
-                                        if self.dummy_sim.running { GREEN_UP } else { TEXT_MUTED },
-                                        egui::RichText::new(if self.dummy_sim.running {
-                                            "● 打樁中"
+                                    if is_dragon {
+                                        let (st_lbl, st_col) = if self.dummy_sim.dragon_finished {
+                                            ("★ 3 分鐘結算", EMBER_GOLD)
+                                        } else if self.dummy_sim.running {
+                                            ("● 征伐中", GREEN_UP)
                                         } else {
-                                            "⏸ 已暫停"
-                                        })
-                                        .size(scaled_size(ui, 10.8))
-                                        .strong(),
-                                    );
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            ("⏸ 已暫停", TEXT_MUTED)
+                                        };
                                         ui.colored_label(
-                                            TEXT_LIGHT,
-                                            egui::RichText::new(format!("⏱ {:02}:{:04.1}", mins, secs))
-                                                .size(scaled_size(ui, 11.2))
-                                                .monospace()
+                                            st_col,
+                                            egui::RichText::new(st_lbl)
+                                                .size(scaled_size(ui, 10.8))
                                                 .strong(),
                                         );
-                                    });
+                                        let rem = (DRAGON_DURATION_SECS - self.dummy_sim.elapsed_sec).max(0.0);
+                                        let r_mins = (rem / 60.0).floor() as u32;
+                                        let r_secs = rem % 60.0;
+                                        let t_col = if self.dummy_sim.dragon_finished {
+                                            EMBER_GOLD
+                                        } else if rem <= 10.0 {
+                                            egui::Color32::from_rgb(248, 113, 113)
+                                        } else {
+                                            TEXT_LIGHT
+                                        };
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            ui.colored_label(
+                                                t_col,
+                                                egui::RichText::new(format!("⏱ 剩餘 {:02}:{:04.1}", r_mins, r_secs))
+                                                    .size(scaled_size(ui, 11.0))
+                                                    .monospace()
+                                                    .strong(),
+                                            );
+                                        });
+                                    } else {
+                                        let mins = (self.dummy_sim.elapsed_sec / 60.0).floor() as u32;
+                                        let secs = self.dummy_sim.elapsed_sec % 60.0;
+                                        ui.colored_label(
+                                            if self.dummy_sim.running { GREEN_UP } else { TEXT_MUTED },
+                                            egui::RichText::new(if self.dummy_sim.running {
+                                                "● 打樁中"
+                                            } else {
+                                                "⏸ 已暫停"
+                                            })
+                                            .size(scaled_size(ui, 10.8))
+                                            .strong(),
+                                        );
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            ui.colored_label(
+                                                TEXT_LIGHT,
+                                                egui::RichText::new(format!("⏱ {:02}:{:04.1}", mins, secs))
+                                                    .size(scaled_size(ui, 11.2))
+                                                    .monospace()
+                                                    .strong(),
+                                            );
+                                        });
+                                    }
                                 });
 
-                                let canvas_h = (ah - 42.0).max(90.0);
+                                let canvas_h = (ah - if is_dragon { 60.0 } else { 42.0 }).max(74.0);
                                 let (arena_rect, _) = ui.allocate_exact_size(
                                     egui::vec2(aw, canvas_h),
                                     egui::Sense::hover(),
@@ -10206,53 +10650,78 @@ impl TliDesktopApp {
 
                                 p.circle_filled(
                                     egui::pos2(cx, cy + 2.0),
-                                    (canvas_h * 0.44).min(68.0),
+                                    (canvas_h * 0.46).min(72.0),
                                     egui::Color32::from_rgba_unmultiplied(
-                                        235,
-                                        125,
+                                        if is_dragon { 242 } else { 235 },
+                                        if is_dragon { 158 } else { 125 },
                                         38,
-                                        (18.0 + flash * 42.0) as u8,
+                                        (22.0 + flash * 42.0) as u8,
                                     ),
                                 );
                                 p.circle_filled(
                                     egui::pos2(cx, cy + 2.0),
-                                    (canvas_h * 0.25).min(40.0),
+                                    (canvas_h * 0.27).min(42.0),
                                     egui::Color32::from_rgba_unmultiplied(
                                         255,
-                                        178,
+                                        184,
                                         72,
-                                        (22.0 + flash * 58.0) as u8,
+                                        (24.0 + flash * 58.0) as u8,
                                     ),
                                 );
                                 p.circle_stroke(
-                                    egui::pos2(cx, arena_rect.bottom() - 12.0),
+                                    egui::pos2(cx, arena_rect.bottom() - 10.0),
                                     (canvas_h * 0.34).min(52.0),
                                     egui::Stroke::new(1.1_f32, BRONZE_BORDER.gamma_multiply(0.32)),
                                 );
 
-                                let sprite_side = (canvas_h * 0.90).min(aw * 0.72).max(72.0);
                                 let shake_x = if flash > 0.25 {
                                     let dir = if self.dummy_sim.hit_count % 2 == 0 { 1.0 } else { -1.0 };
                                     dir * 2.8 * flash
                                 } else {
                                     0.0
                                 };
-                                let sprite_rect = egui::Rect::from_center_size(
-                                    egui::pos2(cx + shake_x, cy + 2.0),
-                                    egui::vec2(sprite_side, sprite_side),
-                                );
-                                if let Some(tex) = self.icon_cache.get_or_request(ctx, DUMMY_SPRITE_ICON) {
-                                    let tint = if flash > 0.4 {
-                                        egui::Color32::from_rgb(255, 240, 215)
-                                    } else {
-                                        egui::Color32::WHITE
-                                    };
-                                    p.image(
-                                        tex.id(),
-                                        sprite_rect,
-                                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                                        tint,
+                                let tint = if flash > 0.4 {
+                                    egui::Color32::from_rgb(255, 240, 215)
+                                } else {
+                                    egui::Color32::WHITE
+                                };
+                                if is_dragon {
+                                    // 動態依內嵌立繪原生寬高比 contain 顯示，完整呈現雙翼且零變形
+                                    if let Some(tex) = self.icon_cache.get_or_request(ctx, DRAGON_SPRITE_ICON) {
+                                        let ts = tex.size_vec2();
+                                        let dragon_aspect = (ts.x / ts.y.max(1.0)).max(0.2);
+                                        let max_w = (aw * 0.96).max(80.0);
+                                        let max_h = (canvas_h * 0.98).max(60.0);
+                                        let (dw, dh) = if max_w / max_h > dragon_aspect {
+                                            (max_h * dragon_aspect, max_h)
+                                        } else {
+                                            (max_w, max_w / dragon_aspect)
+                                        };
+                                        let sprite_rect = egui::Rect::from_center_size(
+                                            egui::pos2(cx + shake_x, cy),
+                                            egui::vec2(dw, dh),
+                                        );
+                                        p.image(
+                                            tex.id(),
+                                            sprite_rect,
+                                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                                            tint,
+                                        );
+                                    }
+                                } else {
+                                    let sprite_side = (canvas_h * 0.90).min(aw * 0.72).max(72.0);
+                                    let sprite_rect = egui::Rect::from_center_size(
+                                        egui::pos2(cx + shake_x, cy + 2.0),
+                                        egui::vec2(sprite_side, sprite_side),
                                     );
+                                    if let Some(tex) = self.icon_cache.get_or_request(ctx, DUMMY_SPRITE_ICON) {
+                                        p.image(
+                                            tex.id(),
+                                            sprite_rect,
+                                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                                            tint,
+                                        );
+                                    }
                                 }
 
                                 for f in &self.dummy_sim.floating_nums {
@@ -10281,6 +10750,69 @@ impl TliDesktopApp {
                                         &f.text,
                                         fid,
                                         col,
+                                    );
+                                }
+
+                                if is_dragon && self.dummy_sim.dragon_finished {
+                                    let ban_h = 24.0_f32;
+                                    let ban_rect = egui::Rect::from_min_max(
+                                        egui::pos2(arena_rect.left() + 6.0, arena_rect.bottom() - ban_h - 4.0),
+                                        egui::pos2(arena_rect.right() - 6.0, arena_rect.bottom() - 4.0),
+                                    );
+                                    p.rect_filled(
+                                        ban_rect,
+                                        4.0,
+                                        egui::Color32::from_rgba_unmultiplied(28, 20, 8, 232),
+                                    );
+                                    p.rect_stroke(
+                                        ban_rect,
+                                        4.0,
+                                        egui::Stroke::new(1.2_f32, EMBER_GOLD),
+                                    );
+                                    p.text(
+                                        ban_rect.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        format!(
+                                            "★ 3 分鐘結算 · 最終達成 {} 層",
+                                            format_layer_count(dragon_prog.cleared_layers)
+                                        ),
+                                        scaled_font(ui, 10.8),
+                                        EMBER_GOLD,
+                                    );
+                                }
+
+                                if is_dragon {
+                                    let rem_frac = (1.0 - dragon_prog.current_layer_progress).clamp(0.0, 1.0) as f32;
+                                    let (hp_rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(aw, 15.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    let hp_p = ui.painter_at(hp_rect);
+                                    hp_p.rect_filled(hp_rect, 3.0, egui::Color32::from_rgb(28, 34, 46));
+                                    let fill_rect = egui::Rect::from_min_size(
+                                        hp_rect.min,
+                                        egui::vec2(hp_rect.width() * rem_frac, hp_rect.height()),
+                                    );
+                                    hp_p.rect_filled(
+                                        fill_rect,
+                                        3.0,
+                                        egui::Color32::from_rgb(208, 106, 36),
+                                    );
+                                    hp_p.rect_stroke(
+                                        hp_rect,
+                                        3.0,
+                                        egui::Stroke::new(0.8_f32, BRONZE_BORDER.gamma_multiply(0.75)),
+                                    );
+                                    hp_p.text(
+                                        hp_rect.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        format!(
+                                            "第 {} 層血量 · 剩餘 {:.0}%",
+                                            format_layer_count(dragon_prog.current_layer),
+                                            rem_frac * 100.0
+                                        ),
+                                        scaled_font(ui, 9.6),
+                                        egui::Color32::WHITE,
                                     );
                                 }
 
@@ -10330,18 +10862,23 @@ impl TliDesktopApp {
                                 ui.horizontal(|ui| {
                                     ui.colored_label(
                                         TEXT_LIGHT,
-                                        egui::RichText::new("📈 即時 DPS 曲線")
-                                            .size(scaled_size(ui, 11.2))
-                                            .strong(),
+                                        egui::RichText::new(if is_dragon {
+                                            "📈 邪龍衝層曲線 (0–180s)"
+                                        } else {
+                                            "📈 即時 DPS 曲線"
+                                        })
+                                        .size(scaled_size(ui, 11.2))
+                                        .strong(),
                                     );
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        let ref_txt = if is_dragon {
+                                            format!("--- 預估 {} 層", format_layer_count(dragon_est.layers_180s))
+                                        } else {
+                                            format!("--- 穩態 {}", format_dps_human(panel_dps))
+                                        };
                                         ui.colored_label(
                                             ARCANE_CYAN,
-                                            egui::RichText::new(format!(
-                                                "--- 穩態 {}",
-                                                format_dps_human(panel_dps)
-                                            ))
-                                            .size(scaled_size(ui, 10.5)),
+                                            egui::RichText::new(ref_txt).size(scaled_size(ui, 10.5)),
                                         );
                                     });
                                 });
@@ -10366,111 +10903,235 @@ impl TliDesktopApp {
                                     egui::Color32::from_rgba_unmultiplied(10, 14, 22, 160),
                                 );
 
-                                let max_hist = self
-                                    .dummy_sim
-                                    .dps_history
-                                    .iter()
-                                    .map(|(_, v)| *v)
-                                    .fold(0.0_f64, f64::max);
-                                let y_max = (max_hist.max(panel_dps) * 1.28).max(100.0);
+                                if is_dragon {
+                                    let max_hist_l = self
+                                        .dummy_sim
+                                        .layer_history
+                                        .iter()
+                                        .map(|(_, l)| *l)
+                                        .fold(0.0_f64, f64::max);
+                                    let y_max = (max_hist_l.max(dragon_est.layers_180s as f64) * 1.12)
+                                        .max(100.0);
 
-                                for step in 0..=4 {
-                                    let frac = step as f32 / 4.0;
-                                    let y = plot.bottom() - frac * plot.height();
-                                    cp.line_segment(
-                                        [egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)],
-                                        egui::Stroke::new(
-                                            1.0_f32,
-                                            egui::Color32::from_rgba_unmultiplied(120, 140, 170, 38),
-                                        ),
-                                    );
+                                    for step in 0..=4 {
+                                        let frac = step as f32 / 4.0;
+                                        let y = plot.bottom() - frac * plot.height();
+                                        cp.line_segment(
+                                            [egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)],
+                                            egui::Stroke::new(
+                                                1.0_f32,
+                                                egui::Color32::from_rgba_unmultiplied(120, 140, 170, 38),
+                                            ),
+                                        );
+                                        cp.text(
+                                            egui::pos2(plot.left() - 5.0, y),
+                                            egui::Align2::RIGHT_CENTER,
+                                            format_layer_count((y_max * (frac as f64)).round() as u32),
+                                            scaled_font(ui, 9.6),
+                                            TEXT_MUTED,
+                                        );
+                                    }
+
+                                    // 30s 急衝點垂直虛線與 X 軸時間刻度
+                                    let x30 = plot.left()
+                                        + ((DRAGON_EARLY_BURST_SECS / DRAGON_DURATION_SECS) as f32) * plot.width();
+                                    let mut dy = plot.top();
+                                    while dy < plot.bottom() {
+                                        let seg_end = (dy + 5.0).min(plot.bottom());
+                                        cp.line_segment(
+                                            [egui::pos2(x30, dy), egui::pos2(x30, seg_end)],
+                                            egui::Stroke::new(1.2_f32, EMBER_GOLD.gamma_multiply(0.75)),
+                                        );
+                                        dy += 9.0;
+                                    }
                                     cp.text(
-                                        egui::pos2(plot.left() - 5.0, y),
-                                        egui::Align2::RIGHT_CENTER,
-                                        format_dps_human(y_max * (frac as f64)),
+                                        egui::pos2(x30 + 3.0, plot.top() + 2.0),
+                                        egui::Align2::LEFT_TOP,
+                                        "30s",
+                                        scaled_font(ui, 9.2),
+                                        EMBER_GOLD,
+                                    );
+                                    for &sec in &[0.0_f64, 30.0, 60.0, 120.0, 180.0] {
+                                        let tx = plot.left() + ((sec / DRAGON_DURATION_SECS) as f32) * plot.width();
+                                        let align = if sec < 1.0 {
+                                            egui::Align2::LEFT_BOTTOM
+                                        } else if sec > 179.0 {
+                                            egui::Align2::RIGHT_BOTTOM
+                                        } else {
+                                            egui::Align2::CENTER_BOTTOM
+                                        };
+                                        cp.text(
+                                            egui::pos2(tx, chart_rect.bottom() - 2.0),
+                                            align,
+                                            format!("{}s", sec as u32),
+                                            scaled_font(ui, 9.2),
+                                            if (sec - 30.0).abs() < 0.5 { EMBER_GOLD } else { TEXT_MUTED },
+                                        );
+                                    }
+
+                                    // 最終預估層數水平虛線
+                                    if dragon_est.layers_180s > 0 {
+                                        let ref_y = plot.bottom()
+                                            - (((dragon_est.layers_180s as f64) / y_max).clamp(0.0, 1.0) as f32)
+                                                * plot.height();
+                                        let mut dx = plot.left();
+                                        while dx < plot.right() {
+                                            let seg_end = (dx + 6.0).min(plot.right());
+                                            cp.line_segment(
+                                                [egui::pos2(dx, ref_y), egui::pos2(seg_end, ref_y)],
+                                                egui::Stroke::new(1.3_f32, ARCANE_CYAN.gamma_multiply(0.88)),
+                                            );
+                                            dx += 11.0;
+                                        }
+                                    }
+
+                                    if self.dummy_sim.layer_history.len() >= 2 {
+                                        let pts: Vec<egui::Pos2> = self
+                                            .dummy_sim
+                                            .layer_history
+                                            .iter()
+                                            .map(|(t, l)| {
+                                                let x = plot.left()
+                                                    + ((t / DRAGON_DURATION_SECS).clamp(0.0, 1.0) as f32)
+                                                        * plot.width();
+                                                let y = plot.bottom()
+                                                    - ((l / y_max).clamp(0.0, 1.0) as f32) * plot.height();
+                                                egui::pos2(x, y)
+                                            })
+                                            .collect();
+                                        let fill_col = egui::Color32::from_rgba_unmultiplied(245, 130, 42, 36);
+                                        for seg in pts.windows(2) {
+                                            cp.add(egui::Shape::convex_polygon(
+                                                vec![
+                                                    seg[0],
+                                                    seg[1],
+                                                    egui::pos2(seg[1].x, plot.bottom()),
+                                                    egui::pos2(seg[0].x, plot.bottom()),
+                                                ],
+                                                fill_col,
+                                                egui::Stroke::NONE,
+                                            ));
+                                        }
+                                        if let Some(&last_pt) = pts.last() {
+                                            cp.add(egui::Shape::line(pts, egui::Stroke::new(2.2_f32, EMBER_ORANGE)));
+                                            cp.circle_filled(last_pt, 3.6, EMBER_GOLD);
+                                        }
+                                    } else {
+                                        cp.text(
+                                            plot.center(),
+                                            egui::Align2::CENTER_CENTER,
+                                            "開始征伐以繪製 3 分鐘衝層曲線",
+                                            scaled_font(ui, 11.0),
+                                            TEXT_MUTED,
+                                        );
+                                    }
+                                } else {
+                                    let max_hist = self
+                                        .dummy_sim
+                                        .dps_history
+                                        .iter()
+                                        .map(|(_, v)| *v)
+                                        .fold(0.0_f64, f64::max);
+                                    let y_max = (max_hist.max(panel_dps) * 1.28).max(100.0);
+
+                                    for step in 0..=4 {
+                                        let frac = step as f32 / 4.0;
+                                        let y = plot.bottom() - frac * plot.height();
+                                        cp.line_segment(
+                                            [egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)],
+                                            egui::Stroke::new(
+                                                1.0_f32,
+                                                egui::Color32::from_rgba_unmultiplied(120, 140, 170, 38),
+                                            ),
+                                        );
+                                        cp.text(
+                                            egui::pos2(plot.left() - 5.0, y),
+                                            egui::Align2::RIGHT_CENTER,
+                                            format_dps_human(y_max * (frac as f64)),
+                                            scaled_font(ui, 9.8),
+                                            TEXT_MUTED,
+                                        );
+                                    }
+
+                                    if panel_dps > 0.0 {
+                                        let ref_y = plot.bottom()
+                                            - ((panel_dps / y_max).clamp(0.0, 1.0) as f32) * plot.height();
+                                        let mut dx = plot.left();
+                                        while dx < plot.right() {
+                                            let seg_end = (dx + 6.0).min(plot.right());
+                                            cp.line_segment(
+                                                [egui::pos2(dx, ref_y), egui::pos2(seg_end, ref_y)],
+                                                egui::Stroke::new(1.4_f32, ARCANE_CYAN.gamma_multiply(0.9)),
+                                            );
+                                            dx += 11.0;
+                                        }
+                                    }
+
+                                    if self.dummy_sim.dps_history.len() >= 2 {
+                                        let t_min = self
+                                            .dummy_sim
+                                            .dps_history
+                                            .front()
+                                            .map(|(t, _)| *t)
+                                            .unwrap_or(0.0);
+                                        let t_max = self
+                                            .dummy_sim
+                                            .dps_history
+                                            .back()
+                                            .map(|(t, _)| *t)
+                                            .unwrap_or(1.0)
+                                            .max(t_min + 5.0);
+                                        let span = (t_max - t_min).max(1.0);
+                                        let pts: Vec<egui::Pos2> = self
+                                            .dummy_sim
+                                            .dps_history
+                                            .iter()
+                                            .map(|(t, v)| {
+                                                let x = plot.left()
+                                                    + (((t - t_min) / span) as f32) * plot.width();
+                                                let y = plot.bottom()
+                                                    - ((v / y_max).clamp(0.0, 1.0) as f32) * plot.height();
+                                                egui::pos2(x, y)
+                                            })
+                                            .collect();
+                                        let fill_col = egui::Color32::from_rgba_unmultiplied(245, 130, 42, 34);
+                                        for seg in pts.windows(2) {
+                                            cp.add(egui::Shape::convex_polygon(
+                                                vec![
+                                                    seg[0],
+                                                    seg[1],
+                                                    egui::pos2(seg[1].x, plot.bottom()),
+                                                    egui::pos2(seg[0].x, plot.bottom()),
+                                                ],
+                                                fill_col,
+                                                egui::Stroke::NONE,
+                                            ));
+                                        }
+                                        if let Some(&last_pt) = pts.last() {
+                                            cp.add(egui::Shape::line(pts, egui::Stroke::new(2.2_f32, EMBER_ORANGE)));
+                                            cp.circle_filled(last_pt, 3.6, EMBER_GOLD);
+                                        }
+                                    } else {
+                                        cp.text(
+                                            plot.center(),
+                                            egui::Align2::CENTER_CENTER,
+                                            "點擊「開始打樁」即時繪製 DPS 曲線",
+                                            scaled_font(ui, 11.2),
+                                            TEXT_MUTED,
+                                        );
+                                    }
+
+                                    cp.text(
+                                        egui::pos2(plot.right(), chart_rect.bottom() - 2.0),
+                                        egui::Align2::RIGHT_BOTTOM,
+                                        format!(
+                                            "累計 {:.1}s · 疊傷倍率 ×{:.2}",
+                                            self.dummy_sim.elapsed_sec, self.dummy_sim.last_ramp_mult
+                                        ),
                                         scaled_font(ui, 9.8),
                                         TEXT_MUTED,
                                     );
                                 }
-
-                                if panel_dps > 0.0 {
-                                    let ref_y = plot.bottom()
-                                        - ((panel_dps / y_max).clamp(0.0, 1.0) as f32) * plot.height();
-                                    let mut dx = plot.left();
-                                    while dx < plot.right() {
-                                        let seg_end = (dx + 6.0).min(plot.right());
-                                        cp.line_segment(
-                                            [egui::pos2(dx, ref_y), egui::pos2(seg_end, ref_y)],
-                                            egui::Stroke::new(1.4_f32, ARCANE_CYAN.gamma_multiply(0.9)),
-                                        );
-                                        dx += 11.0;
-                                    }
-                                }
-
-                                if self.dummy_sim.dps_history.len() >= 2 {
-                                    let t_min = self
-                                        .dummy_sim
-                                        .dps_history
-                                        .front()
-                                        .map(|(t, _)| *t)
-                                        .unwrap_or(0.0);
-                                    let t_max = self
-                                        .dummy_sim
-                                        .dps_history
-                                        .back()
-                                        .map(|(t, _)| *t)
-                                        .unwrap_or(1.0)
-                                        .max(t_min + 5.0);
-                                    let span = (t_max - t_min).max(1.0);
-                                    let pts: Vec<egui::Pos2> = self
-                                        .dummy_sim
-                                        .dps_history
-                                        .iter()
-                                        .map(|(t, v)| {
-                                            let x = plot.left()
-                                                + (((t - t_min) / span) as f32) * plot.width();
-                                            let y = plot.bottom()
-                                                - ((v / y_max).clamp(0.0, 1.0) as f32) * plot.height();
-                                            egui::pos2(x, y)
-                                        })
-                                        .collect();
-                                    let fill_col = egui::Color32::from_rgba_unmultiplied(245, 130, 42, 34);
-                                    for seg in pts.windows(2) {
-                                        cp.add(egui::Shape::convex_polygon(
-                                            vec![
-                                                seg[0],
-                                                seg[1],
-                                                egui::pos2(seg[1].x, plot.bottom()),
-                                                egui::pos2(seg[0].x, plot.bottom()),
-                                            ],
-                                            fill_col,
-                                            egui::Stroke::NONE,
-                                        ));
-                                    }
-                                    if let Some(&last_pt) = pts.last() {
-                                        cp.add(egui::Shape::line(pts, egui::Stroke::new(2.2_f32, EMBER_ORANGE)));
-                                        cp.circle_filled(last_pt, 3.6, EMBER_GOLD);
-                                    }
-                                } else {
-                                    cp.text(
-                                        plot.center(),
-                                        egui::Align2::CENTER_CENTER,
-                                        "點擊「開始打樁」即時繪製 DPS 曲線",
-                                        scaled_font(ui, 11.2),
-                                        TEXT_MUTED,
-                                    );
-                                }
-
-                                cp.text(
-                                    egui::pos2(plot.right(), chart_rect.bottom() - 2.0),
-                                    egui::Align2::RIGHT_BOTTOM,
-                                    format!(
-                                        "累計 {:.1}s · 疊傷倍率 ×{:.2}",
-                                        self.dummy_sim.elapsed_sec, self.dummy_sim.last_ramp_mult
-                                    ),
-                                    scaled_font(ui, 9.8),
-                                    TEXT_MUTED,
-                                );
                             });
                     },
                 );
@@ -10524,7 +11185,15 @@ impl TliDesktopApp {
             // 5. Bottom Control Bar（wrapped 防最小視窗/大字體溢位）
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
-                let toggle_txt = if self.dummy_sim.running { "⏸ 暫停" } else { "▶ 開始打樁" };
+                let toggle_txt = if is_dragon && self.dummy_sim.dragon_finished {
+                    "↺ 重新征伐"
+                } else if self.dummy_sim.running {
+                    "⏸ 暫停"
+                } else if is_dragon {
+                    "▶ 開始征伐"
+                } else {
+                    "▶ 開始打樁"
+                };
                 let toggle_btn = egui::Button::new(
                     egui::RichText::new(toggle_txt)
                         .size(scaled_size(ui, 12.0))
@@ -10542,20 +11211,34 @@ impl TliDesktopApp {
                 ))
                 .rounding(egui::Rounding::same(5.0));
                 if ui.add(toggle_btn).clicked() {
-                    self.dummy_sim.running = !self.dummy_sim.running;
-                    self.dummy_sim.last_frame_time = if self.dummy_sim.running {
-                        Some(Instant::now())
+                    if is_dragon && self.dummy_sim.dragon_finished {
+                        self.dummy_sim.running = true;
+                        self.dummy_sim.reset();
+                        self.dummy_sim.last_frame_time = Some(Instant::now());
                     } else {
-                        None
-                    };
+                        self.dummy_sim.running = !self.dummy_sim.running;
+                        self.dummy_sim.last_frame_time = if self.dummy_sim.running {
+                            Some(Instant::now())
+                        } else {
+                            None
+                        };
+                    }
                 }
                 ui.checkbox(&mut self.dummy_sim.enable_resource_sim, "耗血/耗藍實戰模擬");
-                if ui.button("↺ 重置木樁").clicked() {
+                if ui
+                    .button(if is_dragon { "↺ 重置邪龍" } else { "↺ 重置木樁" })
+                    .clicked()
+                {
                     self.dummy_sim.reset();
                 }
                 ui.separator();
                 ui.colored_label(TEXT_MUTED, "倍速:");
-                for &(mult, lbl) in &[(1.0_f32, "1x"), (5.0_f32, "5x")] {
+                let speed_choices: &[(f32, &str)] = if is_dragon {
+                    &[(1.0, "1x"), (5.0, "5x"), (10.0, "10x"), (30.0, "30x")]
+                } else {
+                    &[(1.0, "1x"), (5.0, "5x")]
+                };
+                for &(mult, lbl) in speed_choices {
                     let selected = (self.dummy_sim.speed_mult - mult).abs() < 0.01;
                     if ui.selectable_label(selected, lbl).clicked() {
                         self.dummy_sim.speed_mult = mult;
@@ -10564,6 +11247,9 @@ impl TliDesktopApp {
             });
         });
 
+        if let Some(target_mode) = switch_to_mode {
+            self.switch_dummy_mode(ctx, target_mode);
+        }
         if close {
             self.close_dummy_dock();
         }

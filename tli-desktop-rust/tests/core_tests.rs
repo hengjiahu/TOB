@@ -5724,3 +5724,37 @@ fn test_pact_dual_kismet_paired_second_not_reported_as_overridden() {
         build_full_analysis_summary(&over_slot_ctx, &over_slot_ctx, &over_slot_diff, &[]);
     assert!(over_slot_summary.contains("小/中天命槽位超限"));
 }
+
+#[test]
+fn test_dragon_layer_estimation_calibration_and_progress() {
+    use tli_assistant::dragon::{
+        dragon_cumulative_hp, dragon_layer_hp, dragon_progress_from_total_damage,
+        estimate_dragon_layers, estimate_dragon_summary, format_layer_count,
+        DRAGON_DURATION_SECS, DRAGON_EARLY_BURST_SECS,
+    };
+
+    // 實測校準點：25T → 3750 層、50T → 3850 層、60T → 3876 層（每 100 層翻倍）
+    assert_eq!(estimate_dragon_layers(25e12, DRAGON_DURATION_SECS), 3750);
+    assert_eq!(estimate_dragon_layers(50e12, DRAGON_DURATION_SECS), 3850);
+    assert_eq!(estimate_dragon_layers(60e12, DRAGON_DURATION_SECS), 3876);
+
+    // 前 30 秒急衝（1/6 總傷 ≈ -258.5 層）與 +100 層門檻（2× DPS）
+    let s25 = estimate_dragon_summary(25e12);
+    assert_eq!(s25.layers_180s, 3750);
+    assert_eq!(s25.layers_30s, 3491);
+    assert!((s25.next_100_dps - 50e12).abs() < 1.0);
+    assert_eq!(format_layer_count(s25.layers_180s), "3,750");
+
+    // 單層血量嚴格可加總、進度落在 [0.0, 1.0] 且邊界零漂移
+    let hp_3751 = dragon_layer_hp(3751);
+    assert!(hp_3751 > 0.0);
+    let quarter_dmg = dragon_cumulative_hp(3750.0) + hp_3751 * 0.25;
+    let prog = dragon_progress_from_total_damage(quarter_dmg);
+    assert_eq!(prog.cleared_layers, 3750);
+    assert_eq!(prog.current_layer, 3751);
+    assert!((prog.current_layer_progress - 0.25).abs() < 1e-6);
+
+    // 邊界輸入安全防護
+    assert_eq!(estimate_dragon_layers(0.0, DRAGON_EARLY_BURST_SECS), 0);
+    assert_eq!(estimate_dragon_layers(f64::NAN, DRAGON_DURATION_SECS), 0);
+}
