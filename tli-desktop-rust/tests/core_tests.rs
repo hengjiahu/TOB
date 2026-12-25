@@ -4760,3 +4760,54 @@ fn test_phase4_zero_regex_calibration_and_subengine_fixes() {
     assert!((min_ok.speed_inc_pct - 20.0).abs() < 1e-4);
     assert_eq!(min_ok.count_bonus, 1);
 }
+
+#[test]
+fn test_dummy_dynamic_stack_snapshot_mana_spend() {
+    let mut ctx = BuildContext::blank();
+    ctx.main_skill.name = "裂變火球".to_string();
+    ctx.main_skill.is_spell = true;
+    ctx.main_skill.base_flat_min = 100.0;
+    ctx.main_skill.base_flat_max = 100.0;
+    ctx.defense.max_mana = 12000.0;
+    let mut slot = tli_assistant::models::SkillLinkSlot::empty(false);
+    slot.name = "裂變火球".to_string();
+    slot.enabled = true;
+    slot.level = 20;
+    ctx.active_skills.push(slot);
+    ctx.custom_mods_text = [
+        "+120 技能消耗",
+        "+300% 魔力自然恢復速度",
+        "最近每消耗 100 魔力，附加 2 - 4 點物理傷害",
+        "最近每消耗 200 魔力，+5% 暴擊值和暴擊傷害，最多疊加 8 層",
+    ]
+    .join("\n");
+
+    let res = calculate_build_dps(&ctx, false);
+    assert!(
+        res.sheet.recent_4s_mana_spent > 0.0,
+        "應記錄穩態近 4 秒耗藍，實際 {}",
+        res.sheet.recent_4s_mana_spent
+    );
+    assert!(
+        res.sheet.dynamic_stacks.len() >= 2,
+        "應產出至少 2 筆動態消耗疊加快照，實際 {}",
+        res.sheet.dynamic_stacks.len()
+    );
+    let uncapped = res
+        .sheet
+        .dynamic_stacks
+        .iter()
+        .find(|d| d.rule_text.contains("100"))
+        .expect("應含每消耗 100 魔力之無上限疊加條目");
+    assert_eq!(uncapped.resource, "mana");
+    assert!(uncapped.stack_cap.is_none(), "無上限詞條 stack_cap 應為 None");
+    assert!(uncapped.delta_flat_avg > 0.0, "穩態應有正值附加點傷");
+
+    let capped = res
+        .sheet
+        .dynamic_stacks
+        .iter()
+        .find(|d| d.rule_text.contains("200"))
+        .expect("應含最多疊加 8 層之有上限疊加條目");
+    assert_eq!(capped.stack_cap, Some(8.0));
+}

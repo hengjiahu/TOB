@@ -1108,6 +1108,67 @@ pub struct CharacterSheet {
     // 12. 輔助技能等級加成快照（供五連星盤 UI 顯示一般/精密輔助技能的實際生效等級與明細）
     #[serde(default)]
     pub support_lv_bonuses: SupportLevelBonuses,
+    // 13. 實戰打樁狀態可視化快照（近 4 秒穩態消耗、激發／防護觸發清單、動態疊加詞條明細）
+    #[serde(default)]
+    pub recent_4s_mana_spent: f64,
+    #[serde(default)]
+    pub recent_4s_life_spent: f64,
+    #[serde(default)]
+    pub active_empower_skill_count: usize,
+    #[serde(default)]
+    pub active_defensive_skill_count: usize,
+    #[serde(default)]
+    pub active_curse_skill_count: usize,
+    #[serde(default)]
+    pub empower_triggers: Vec<TriggerEffectSnapshot>,
+    #[serde(default)]
+    pub dynamic_stacks: Vec<DynamicStackSnapshot>,
+}
+
+/// 激發／防護技能觸發與覆蓋率快照（供無敵二號停靠面板可視化）
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct TriggerEffectSnapshot {
+    pub source: String,
+    pub name: String,
+    pub level: u32,
+    pub uptime_pct: f64,
+    pub effect_summary: String,
+    pub active: bool,
+    pub inactive_reason: Option<String>,
+}
+
+/// 資源消耗類動態疊加詞條快照（供無敵二號近 4 秒滑動視窗即時縮放與進度條顯示）
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DynamicStackSnapshot {
+    pub source: String,
+    pub rule_text: String,
+    pub effect_text: String,
+    /// `"mana"` 或 `"life"`
+    pub resource: String,
+    pub window_secs: f64,
+    pub unit_is_pct: bool,
+    pub step: f64,
+    /// 穩態估算窗口消耗量（未達門檻時亦保留理論消耗，若 `unit_is_pct` 則代表百分比數值）
+    pub steady_metric: f64,
+    /// 穩態窗口消耗資源絕對值（用於進度條分母）
+    pub steady_spent_abs: f64,
+    /// 計算資源池（最大魔力或最大生命，用於百分比換算）
+    pub pool_max: f64,
+    pub steady_stacks: f64,
+    pub raw_steady_stacks: f64,
+    /// `None` 代表無層數上限（無限疊加）
+    pub stack_cap: Option<f64>,
+    pub value_cap: Option<f64>,
+    /// 本詞條於穩態時對各桶的實際增量（供打樁零卡頓動態縮放）
+    pub delta_flat_avg: f64,
+    pub delta_inc_pct: f64,
+    pub delta_more_pct: f64,
+    pub delta_crit_rating_pct: f64,
+    pub delta_crit_dmg_pct: f64,
+    pub delta_speed_pct: f64,
+    pub delta_pen_pct: f64,
+    pub steady_value_summary: String,
+    pub has_value_cap_hit: bool,
 }
 
 /// 耗血／萬藍等資源消耗流派之血量與魔力收支摘要（供面板診斷與無敵二號打樁即時模擬）
@@ -1565,6 +1626,13 @@ struct AggregatedStats {
     unverified_notes: Vec<String>,
     sources: BucketSources,
     stat_sources: std::collections::BTreeMap<String, Vec<BucketSourceItem>>,
+    empower_triggers: Vec<TriggerEffectSnapshot>,
+    dynamic_stacks: Vec<DynamicStackSnapshot>,
+    recent_4s_mana_spent: f64,
+    recent_4s_life_spent: f64,
+    active_empower_skill_count: usize,
+    active_defensive_skill_count: usize,
+    active_curse_skill_count: usize,
 }
 
 /// 檢查詞條的技能型態作用域是否符合當前主技能（攻擊/法術/近戰/投射物/範圍/持續/召喚）
@@ -3344,10 +3412,30 @@ fn apply_post_stat_scaling_lines(
                     }
                 };
                 let stacks = (metric / step).floor();
+                let (stack_cap, eff_stripped) =
+                    crate::effects::parse_helpers::strip_stack_cap(&rule.effect_text);
+                let value_cap = crate::effects::parse_helpers::parse_value_cap(&eff_stripped);
+                let eff_stacks = if let Some(max_s) = stack_cap {
+                    stacks.min(max_s)
+                } else {
+                    stacks
+                };
+                let pre_flat_sum: f64 = agg
+                    .added_flat
+                    .iter()
+                    .map(|&(mn, mx)| (mn + mx) * 0.5)
+                    .sum();
+                let pre_inc_len = agg.inc_mods.len();
+                let pre_more_len = agg.more_mods.len();
+                let pre_crit_dmg = agg.crit_damage_pct;
+                let pre_crit_rate = agg.crit_rating_pct;
+                let pre_speed = agg.speed_pct;
+                let pre_pen_sum: f64 = agg.pen_armor_pct + agg.pen_elem.iter().sum::<f64>();
+
                 if stacks > 0.0 {
                     apply_scaled_effect(
                         agg,
-                        src,
+                        src.clone(),
                         &rule.raw_text,
                         &rule.effect_text,
                         stacks,
@@ -3384,6 +3472,96 @@ fn apply_post_stat_scaling_lines(
                         agg.sources.inc.push(item);
                     }
                 }
+
+                let post_flat_sum: f64 = agg
+                    .added_flat
+                    .iter()
+                    .map(|&(mn, mx)| (mn + mx) * 0.5)
+                    .sum();
+                let delta_flat_avg = (post_flat_sum - pre_flat_sum).max(0.0);
+                let delta_inc_pct: f64 = agg.inc_mods[pre_inc_len..]
+                    .iter()
+                    .map(|m| m.value_pct)
+                    .sum();
+                let more_prod: f64 = agg.more_mods[pre_more_len..]
+                    .iter()
+                    .fold(1.0_f64, |acc, m| acc * (1.0 + m.value_pct / 100.0).max(0.0));
+                let delta_more_pct = (more_prod - 1.0) * 100.0;
+                let delta_crit_dmg_pct = agg.crit_damage_pct - pre_crit_dmg;
+                let delta_crit_rating_pct = agg.crit_rating_pct - pre_crit_rate;
+                let delta_speed_pct = agg.speed_pct - pre_speed;
+                let post_pen_sum: f64 = agg.pen_armor_pct + agg.pen_elem.iter().sum::<f64>();
+                let delta_pen_pct = post_pen_sum - pre_pen_sum;
+
+                let mut summary_parts: Vec<String> = Vec::new();
+                if delta_flat_avg.abs() > 0.05 {
+                    summary_parts.push(format!("附加均傷 +{:.1}", delta_flat_avg));
+                }
+                if delta_more_pct.abs() > 0.05 {
+                    summary_parts.push(format!("額外 {:+.1}%", delta_more_pct));
+                }
+                if delta_inc_pct.abs() > 0.05 {
+                    summary_parts.push(format!("傷害 {:+.1}%", delta_inc_pct));
+                }
+                if delta_crit_rating_pct.abs() > 0.05 {
+                    summary_parts.push(format!("暴擊值 {:+.1}%", delta_crit_rating_pct));
+                }
+                if delta_crit_dmg_pct.abs() > 0.05 {
+                    summary_parts.push(format!("暴傷 {:+.1}%", delta_crit_dmg_pct));
+                }
+                if delta_speed_pct.abs() > 0.05 {
+                    summary_parts.push(format!("速度 {:+.1}%", delta_speed_pct));
+                }
+                if delta_pen_pct.abs() > 0.05 {
+                    summary_parts.push(format!("穿透 {:+.1}%", delta_pen_pct));
+                }
+                let steady_value_summary = if summary_parts.is_empty() {
+                    if stacks <= 0.0 {
+                        "0 層（未達門檻）".to_string()
+                    } else {
+                        format!("{:.0} 層（非當前技能型態或已截斷）", eff_stacks)
+                    }
+                } else {
+                    summary_parts.join(" · ")
+                };
+                let has_value_cap_hit = if let Some(vcap) = value_cap {
+                    let cap_scaled = vcap.abs() * scale_factor;
+                    delta_inc_pct.abs() >= cap_scaled - 0.05
+                        || delta_more_pct.abs() >= cap_scaled - 0.05
+                        || delta_crit_dmg_pct.abs() >= cap_scaled - 0.05
+                        || delta_crit_rating_pct.abs() >= cap_scaled - 0.05
+                        || delta_speed_pct.abs() >= cap_scaled - 0.05
+                } else {
+                    false
+                };
+                agg.dynamic_stacks.push(DynamicStackSnapshot {
+                    source: src,
+                    rule_text: rule.raw_text,
+                    effect_text: rule.effect_text,
+                    resource: match resource {
+                        crate::effects::SealResource::Mana => "mana".to_string(),
+                        crate::effects::SealResource::Life => "life".to_string(),
+                    },
+                    window_secs,
+                    unit_is_pct: unit == crate::effects::SealUnit::Percent,
+                    step,
+                    steady_metric: metric,
+                    steady_spent_abs: spent_in_window,
+                    pool_max: pool,
+                    steady_stacks: eff_stacks,
+                    raw_steady_stacks: stacks,
+                    stack_cap,
+                    value_cap,
+                    delta_flat_avg,
+                    delta_inc_pct,
+                    delta_more_pct,
+                    delta_crit_rating_pct,
+                    delta_crit_dmg_pct,
+                    delta_speed_pct,
+                    delta_pen_pct,
+                    steady_value_summary,
+                    has_value_cap_hit,
+                });
             }
             crate::effects::ScalingKind::PerStat { resource, step } => {
                 let stat_val = match resource {
@@ -4660,6 +4838,15 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
                     &skill,
                     include_unverified,
                 );
+                agg.empower_triggers.push(TriggerEffectSnapshot {
+                    source: "武仙座星耀".to_string(),
+                    name: "公牛之怒".to_string(),
+                    level: eff_emp_lv,
+                    uptime_pct: uptime * 100.0,
+                    effect_summary: format!("額外 +{:.1}% 近戰傷害", bull),
+                    active: true,
+                    inactive_reason: None,
+                });
             }
             // 2. 怒火狂飆（攻擊技能額外傷害：Lv.1–21 = 7.0 + 0.1*lv，Lv.22+ = 9.1 + 0.05*(lv-21)）
             if !skill.is_spell {
@@ -4671,6 +4858,15 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
                     &skill,
                     include_unverified,
                 );
+                agg.empower_triggers.push(TriggerEffectSnapshot {
+                    source: "武仙座星耀".to_string(),
+                    name: "怒火狂飆".to_string(),
+                    level: eff_emp_lv,
+                    uptime_pct: uptime * 100.0,
+                    effect_summary: format!("額外 +{:.1}% 攻擊傷害", anger),
+                    active: true,
+                    inactive_reason: None,
+                });
             }
             // 3. 秘源釋放（法術傷害：Lv.1–21 = 5.0 + 0.5*lv，Lv.22+ = 15.5 + 0.3*(lv-21)；無垢之刃/月華斬亦作用於攻擊）
             {
@@ -4690,6 +4886,19 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
                     &skill,
                     include_unverified,
                 );
+                agg.empower_triggers.push(TriggerEffectSnapshot {
+                    source: "武仙座星耀".to_string(),
+                    name: "秘源釋放".to_string(),
+                    level: eff_emp_lv,
+                    uptime_pct: uptime * 100.0,
+                    effect_summary: if cast_spd > 0.05 {
+                        format!("額外 +{:.1}% 法傷 · +{:.1}% 施法速", unleash, cast_spd)
+                    } else {
+                        format!("額外 +{:.1}% 法術傷害", unleash)
+                    },
+                    active: true,
+                    inactive_reason: None,
+                });
             }
             // 4. 瞄準（投射物/射線額外傷害：Lv.1–21 = 15.0 + 1.0*lv，Lv.22+ = 36.0 + 0.25*(lv-21)；同時 -16% 攻擊與施法速度）
             {
@@ -4707,6 +4916,19 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
                     &skill,
                     include_unverified,
                 );
+                agg.empower_triggers.push(TriggerEffectSnapshot {
+                    source: "武仙座星耀".to_string(),
+                    name: "瞄準".to_string(),
+                    level: eff_emp_lv,
+                    uptime_pct: uptime * 100.0,
+                    effect_summary: if skill.has_proj {
+                        format!("額外 +{:.1}% 投射物 · {:.1}% 速", aim_dmg, aim_spd_pen)
+                    } else {
+                        format!("{:.1}% 攻擊與施法速度", aim_spd_pen)
+                    },
+                    active: true,
+                    inactive_reason: None,
+                });
             }
             // 5. 魔力沸騰（永久持續，額外法術傷害：10.0 + 0.35*(lv-1)）
             {
@@ -4718,6 +4940,15 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
                     &skill,
                     include_unverified,
                 );
+                agg.empower_triggers.push(TriggerEffectSnapshot {
+                    source: "武仙座星耀".to_string(),
+                    name: "魔力沸騰".to_string(),
+                    level: eff_emp_lv,
+                    uptime_pct: 100.0,
+                    effect_summary: format!("額外 +{:.1}% 法術傷害", boil),
+                    active: true,
+                    inactive_reason: None,
+                });
             }
             // 6. 聚焦（單體 Boss 預設 1 層：Lv.1–21 = 1.0 + 0.1*lv，Lv.22+ = 3.1 + 0.05*(lv-21)）
             {
@@ -4729,6 +4960,15 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
                     &skill,
                     include_unverified,
                 );
+                agg.empower_triggers.push(TriggerEffectSnapshot {
+                    source: "武仙座星耀".to_string(),
+                    name: "聚焦".to_string(),
+                    level: eff_emp_lv,
+                    uptime_pct: uptime * 100.0,
+                    effect_summary: format!("1層 · 額外 +{:.1}% 傷害", fixate),
+                    active: true,
+                    inactive_reason: None,
+                });
             }
             // 7. 秘法陣（單體 Boss 預設 1 層：1.4 + 0.05*(lv-1) 法術額外傷害）
             {
@@ -4740,6 +4980,15 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
                     &skill,
                     include_unverified,
                 );
+                agg.empower_triggers.push(TriggerEffectSnapshot {
+                    source: "武仙座星耀".to_string(),
+                    name: "秘法陣".to_string(),
+                    level: eff_emp_lv,
+                    uptime_pct: uptime * 100.0,
+                    effect_summary: format!("1層 · 額外 +{:.1}% 法傷", circle),
+                    active: true,
+                    inactive_reason: None,
+                });
             }
         }
     }
@@ -4766,6 +5015,15 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
                 &skill,
                 include_unverified,
             );
+            agg.empower_triggers.push(TriggerEffectSnapshot {
+                source: "盾牌座星耀".to_string(),
+                name: "寒冰盾".to_string(),
+                level: eff_def_lv,
+                uptime_pct: uptime * 100.0,
+                effect_summary: format!("額外 -{:.1}% 物理受傷", frost_dr),
+                active: true,
+                inactive_reason: None,
+            });
             // 2. 緩衝防禦（物理與元素減傷：Lv.20 = 12%）
             let buf_dr = ((12.0 + 0.2 * (lv - 20.0)).max(6.0)) * uptime;
             collect_text_block(
@@ -4775,6 +5033,15 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
                 &skill,
                 include_unverified,
             );
+            agg.empower_triggers.push(TriggerEffectSnapshot {
+                source: "盾牌座星耀".to_string(),
+                name: "緩衝防禦".to_string(),
+                level: eff_def_lv,
+                uptime_pct: uptime * 100.0,
+                effect_summary: format!("物/元受傷 -{:.1}%", buf_dr),
+                active: true,
+                inactive_reason: None,
+            });
             // 3. 痛覺延遲（受傷緩衝：Lv.20 = +21%）
             let pain_buf = ((21.0 + 0.5 * (lv - 20.0)).max(10.0)) * uptime;
             collect_text_block(
@@ -4784,6 +5051,15 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
                 &skill,
                 include_unverified,
             );
+            agg.empower_triggers.push(TriggerEffectSnapshot {
+                source: "盾牌座星耀".to_string(),
+                name: "痛覺延遲".to_string(),
+                level: eff_def_lv,
+                uptime_pct: uptime * 100.0,
+                effect_summary: format!("+{:.1}% 受傷緩衝", pain_buf),
+                active: true,
+                inactive_reason: None,
+            });
             // 4. 烈火神盾（攻擊與法術格擋率：Lv.20 = +27.5%）
             let fire_blk = ((27.5 + 0.5 * (lv - 20.0)).max(15.0)) * uptime;
             collect_text_block(
@@ -4793,6 +5069,15 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
                 &skill,
                 include_unverified,
             );
+            agg.empower_triggers.push(TriggerEffectSnapshot {
+                source: "盾牌座星耀".to_string(),
+                name: "烈火神盾".to_string(),
+                level: eff_def_lv,
+                uptime_pct: uptime * 100.0,
+                effect_summary: format!("攻/法格擋 +{:.1}%", fire_blk),
+                active: true,
+                inactive_reason: None,
+            });
         }
     }
 
@@ -6596,6 +6881,42 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         }
     }
 
+    // 統計目前裝備的主動激發／防護／詛咒技能，供打樁可視化面板顯示
+    for act in &ctx.active_skills {
+        if !act.enabled || act.name.trim().is_empty() {
+            continue;
+        }
+        if let Some(entry) = FULL_ACTIVE_SKILLS.iter().find(|e| e.name == act.name.trim()) {
+            if entry.tags.contains("激發") {
+                agg.active_empower_skill_count += 1;
+                agg.empower_triggers.push(TriggerEffectSnapshot {
+                    source: "主動激發".to_string(),
+                    name: act.name.clone(),
+                    level: act.level,
+                    uptime_pct: 100.0,
+                    effect_summary: "主動激發技能（已啟用）".to_string(),
+                    active: true,
+                    inactive_reason: None,
+                });
+            }
+            if entry.tags.contains("防護") {
+                agg.active_defensive_skill_count += 1;
+                agg.empower_triggers.push(TriggerEffectSnapshot {
+                    source: "主動防護".to_string(),
+                    name: act.name.clone(),
+                    level: act.level,
+                    uptime_pct: 100.0,
+                    effect_summary: "主動防護技能（已啟用）".to_string(),
+                    active: true,
+                    inactive_reason: None,
+                });
+            }
+            if entry.tags.contains("詛咒") {
+                agg.active_curse_skill_count += 1;
+            }
+        }
+    }
+
     // 核心天賦【神機妙算】（異度稜鏡／神格石板）：
     // - 每裝備一個主動激發技能，額外 +13% 法術傷害（疊乘；無垢之刃/月華斬亦作用於攻擊）
     // - 每裝備一個主動詛咒技能，+6% 元素和腐蝕抗性穿透、+6% 護甲減傷穿透
@@ -7600,6 +7921,9 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
             (eff_mana_sec * 4.0, eff_life_sec * 4.0)
         };
 
+        agg.recent_4s_mana_spent = recent_4s_mana_spent;
+        agg.recent_4s_life_spent = recent_4s_life_spent;
+
         // 套用次階段動態縮放（護甲/閃避/生命/護盾/魔力/封印生命/最近 4 秒消耗/技能等級/角色等級）
         let pre_post_flat = agg.added_flat;
         apply_post_stat_scaling_lines(
@@ -7616,6 +7940,20 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
             recent_4s_life_spent,
             main_skill_effective_level as i32,
         );
+        // 同步動態疊加快照的附加點傷至實際有效傷害效用（effective_added_dmg_eff）
+        for ds in &mut agg.dynamic_stacks {
+            if ds.delta_flat_avg.abs() > 1e-6 {
+                ds.delta_flat_avg *= effective_added_dmg_eff;
+                if let Some(pos) = ds.steady_value_summary.find("附加均傷 +") {
+                    let rest = &ds.steady_value_summary[pos..];
+                    let end = rest.find(" · ").map(|i| pos + i).unwrap_or(ds.steady_value_summary.len());
+                    ds.steady_value_summary.replace_range(
+                        pos..end,
+                        &format!("附加均傷 +{:.1}", ds.delta_flat_avg),
+                    );
+                }
+            }
+        }
         // 同步後置動態縮放新增的附加點傷（如冰川魔盾「最近每消耗魔力附加物理點傷」、每擁有生命/魔力附加點傷等）進傷害切片與面板
         let mut post_flat_changed = false;
         for e in ElemIdx::ALL {
@@ -8850,6 +9188,13 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         freeze_active,
         sustain,
         support_lv_bonuses: SupportLevelBonuses::from_agg(&agg),
+        recent_4s_mana_spent: agg.recent_4s_mana_spent,
+        recent_4s_life_spent: agg.recent_4s_life_spent,
+        active_empower_skill_count: agg.active_empower_skill_count,
+        active_defensive_skill_count: agg.active_defensive_skill_count,
+        active_curse_skill_count: agg.active_curse_skill_count,
+        empower_triggers: agg.empower_triggers,
+        dynamic_stacks: agg.dynamic_stacks,
     };
 
     let survival = SurvivalBreakdown {

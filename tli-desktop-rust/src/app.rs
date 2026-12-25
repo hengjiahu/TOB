@@ -108,7 +108,6 @@ enum ActiveModal {
     Equipment(GearSlot),
     #[allow(dead_code)]
     SlateEditor,
-    DummySim,
     ConfirmReset,
     FeedbackReport,
     UpdateDialog,
@@ -238,6 +237,8 @@ struct FloatingDmgText {
 
 #[derive(Debug, Clone)]
 struct DummySimState {
+    /// 是否停靠顯示於左側＋中間欄（保留右側「數值與計算面板」全程可見且可操作）
+    dock_open: bool,
     running: bool,
     speed_mult: f32,
     dummy_level: u8,
@@ -255,6 +256,10 @@ struct DummySimState {
     rng_state: u64,
     recent_hits: VecDeque<(f64, f64)>,
     recent_1s_samples: VecDeque<(f64, f64)>,
+    /// 近 4 秒（或更大視窗）真實消耗紀錄：`(sim_time, mana_spent, life_spent)`
+    recent_spends: VecDeque<(f64, f64, f64)>,
+    /// 目前動態疊加相對於計算引擎穩態 DPS 的即時倍率（無消耗類疊加時固定 1.0）
+    last_ramp_mult: f64,
     dps_history: VecDeque<(f64, f64)>,
     floating_nums: Vec<FloatingDmgText>,
     last_frame_time: Option<Instant>,
@@ -272,6 +277,7 @@ struct DummySimState {
 impl Default for DummySimState {
     fn default() -> Self {
         Self {
+            dock_open: false,
             running: false,
             speed_mult: 1.0,
             dummy_level: 85,
@@ -288,6 +294,8 @@ impl Default for DummySimState {
             rng_state: 0x9E37_79B9_7F4A_7C15,
             recent_hits: VecDeque::new(),
             recent_1s_samples: VecDeque::new(),
+            recent_spends: VecDeque::new(),
+            last_ramp_mult: 1.0,
             dps_history: VecDeque::new(),
             floating_nums: Vec::new(),
             last_frame_time: None,
@@ -317,12 +325,107 @@ impl DummySimState {
         self.hit_flash = 0.0;
         self.recent_hits.clear();
         self.recent_1s_samples.clear();
+        self.recent_spends.clear();
+        self.last_ramp_mult = 1.0;
         self.dps_history.clear();
         self.floating_nums.clear();
         self.last_frame_time = if self.running { Some(Instant::now()) } else { None };
         self.resource_initialized = false;
         self.stalled_sec = 0.0;
         self.stall_reason = None;
+    }
+
+    fn recent_spend_in_window(&self, window_secs: f64) -> (f64, f64) {
+        let cutoff = self.elapsed_sec - window_secs.max(0.5);
+        let mut mana = 0.0_f64;
+        let mut life = 0.0_f64;
+        for &(t, m, l) in self.recent_spends.iter().rev() {
+            if t < cutoff {
+                break;
+            }
+            mana += m;
+            life += l;
+        }
+        (mana, life)
+    }
+
+    /// 計算單條「最近消耗類動態疊加」的 `(目前層數, 相對穩態比例)`
+    fn eval_dynamic_stack(
+        &self,
+        ds: &crate::calculator::DynamicStackSnapshot,
+    ) -> (f64, f64, f64) {
+        let (mana_w, life_w) = self.recent_spend_in_window(ds.window_secs);
+        let actual_spent = if ds.resource == "life" { life_w } else { mana_w };
+        let metric = if ds.unit_is_pct {
+            if ds.pool_max > 0.0 {
+                (actual_spent / ds.pool_max) * 100.0
+            } else {
+                0.0
+            }
+        } else {
+            actual_spent
+        };
+        let raw_cur = (metric / ds.step.max(1e-6)).floor().max(0.0);
+        let cur_stacks = if let Some(cap) = ds.stack_cap {
+            raw_cur.min(cap)
+        } else {
+            raw_cur
+        };
+        let ratio = if !self.enable_resource_sim {
+            1.0
+        } else if ds.steady_stacks > 0.0 {
+            let r = (cur_stacks / ds.steady_stacks).max(0.0);
+            if ds.stack_cap.is_none() {
+                r.min(2.5)
+            } else {
+                r.min(1.0)
+            }
+        } else if ds.steady_spent_abs > 1e-6 {
+            (actual_spent / ds.steady_spent_abs).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (actual_spent, cur_stacks, ratio)
+    }
+
+    /// 依近 4 秒真實消耗計算動態疊加相對於穩態面板 DPS 的即時倍率（零卡頓，無消耗類詞條固定 1.0）
+    fn compute_ramp_multiplier(
+        &self,
+        stacks: &[crate::calculator::DynamicStackSnapshot],
+        base_flat_avg: f64,
+        total_inc_pct: f64,
+    ) -> f64 {
+        if !self.enable_resource_sim || stacks.is_empty() {
+            return 1.0;
+        }
+        let mut flat_delta = 0.0_f64;
+        let mut inc_delta = 0.0_f64;
+        let mut more_mult = 1.0_f64;
+        for ds in stacks {
+            let (_, _, ratio) = self.eval_dynamic_stack(ds);
+            if (ratio - 1.0).abs() < 1e-4 {
+                continue;
+            }
+            if ds.delta_flat_avg.abs() > 1e-6 {
+                flat_delta += ds.delta_flat_avg * (ratio - 1.0);
+            }
+            if ds.delta_inc_pct.abs() > 1e-6 {
+                inc_delta += ds.delta_inc_pct * (ratio - 1.0);
+            }
+            if ds.delta_more_pct.abs() > 1e-6 {
+                let steady_m = (1.0 + ds.delta_more_pct / 100.0).max(0.05);
+                let cur_m = (1.0 + ds.delta_more_pct * ratio / 100.0).max(0.05);
+                more_mult *= cur_m / steady_m;
+            }
+        }
+        let flat_mult = if base_flat_avg > 1e-6 {
+            ((base_flat_avg + flat_delta) / base_flat_avg).clamp(0.05, 4.0)
+        } else {
+            1.0
+        };
+        let inc_denom = (100.0 + total_inc_pct).max(1.0);
+        let inc_mult = ((inc_denom + inc_delta) / inc_denom).clamp(0.05, 4.0);
+        (flat_mult * inc_mult * more_mult).clamp(0.10, 4.0)
     }
 
     fn next_rand_f64(&mut self) -> f64 {
@@ -378,6 +481,7 @@ impl DummySimState {
         if v > 1e-6 { v } else { 0.0 }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn step(
         &mut self,
         avg_hit: f64,
@@ -392,6 +496,9 @@ impl DummySimState {
         hit_min_ratio: f64,
         hit_max_ratio: f64,
         sustain: &crate::calculator::ResourceSustainSummary,
+        dynamic_stacks: &[crate::calculator::DynamicStackSnapshot],
+        base_flat_avg: f64,
+        total_inc_pct: f64,
     ) {
         let now = Instant::now();
         let real_dt = match self.last_frame_time {
@@ -450,10 +557,27 @@ impl DummySimState {
             1.0
         };
         if sim_iters == 0 {
+            let prev_m = self.current_mana;
+            let prev_l = self.current_life;
             self.current_mana = (self.current_mana + net_continuous_mana_sec * sim_dt)
                 .clamp(0.0, self.max_unsealed_mana);
             self.current_life = (self.current_life + net_continuous_life_sec * sim_dt)
                 .clamp(1.0, self.max_unsealed_life);
+            if sustained_mana_drain_only > 0.0 || sustained_life_drain_only > 0.0 {
+                let m_burn = if self.enable_resource_sim {
+                    (sustained_mana_drain_only * sim_dt).min(prev_m)
+                } else {
+                    sustained_mana_drain_only * sim_dt
+                };
+                let l_burn = if self.enable_resource_sim {
+                    (sustained_life_drain_only * sim_dt).min((prev_l - 1.0).max(0.0))
+                } else {
+                    sustained_life_drain_only * sim_dt
+                };
+                if m_burn > 1e-4 || l_burn > 1e-4 {
+                    self.recent_spends.push_back((start_t + sim_dt, m_burn, l_burn));
+                }
+            }
         }
 
         // 均攤至單次模擬命中的消耗與擊中回復（迸發技能依觸發頻率均攤，不重複扣費）
@@ -467,8 +591,11 @@ impl DummySimState {
             0.0
         };
 
+        let ramp_mult = self.compute_ramp_multiplier(dynamic_stacks, base_flat_avg, total_inc_pct);
+        self.last_ramp_mult = ramp_mult;
         let non_crit_base = avg_hit
-            / (crit_factor.max(1e-6) * double_factor.max(1e-6) * lucky_damage_mult.max(1e-6));
+            / (crit_factor.max(1e-6) * double_factor.max(1e-6) * lucky_damage_mult.max(1e-6))
+            * ramp_mult;
         let crit_p = (crit_chance_pct / 100.0).clamp(0.0, 1.0);
         let crit_mult = (crit_dmg_pct / 100.0).max(1.0);
         let dd_p = (double_chance_pct / 100.0).clamp(0.0, 1.0);
@@ -478,12 +605,33 @@ impl DummySimState {
         let mut frame_stall_reason: Option<&'static str> = None;
 
         for i in 0..sim_iters {
+            let frac = if sim_iters > 1 {
+                (i as f64 + 1.0) / (sim_iters as f64)
+            } else {
+                1.0
+            };
+            let hit_t = start_t + sim_dt * frac;
+            let pre_m = self.current_mana;
+            let pre_l = self.current_life;
             // 將自然回復與持續扣費細分到每次時間片，避免魔力封印剩餘很少但回藍大於消耗時在 5x 倍速被誤判卡藍
             self.current_mana = (self.current_mana + net_continuous_mana_sec * dt_per_iter)
                 .clamp(0.0, self.max_unsealed_mana);
             self.current_life = (self.current_life + net_continuous_life_sec * dt_per_iter)
                 .clamp(1.0, self.max_unsealed_life);
 
+            let cont_m_burn = if self.enable_resource_sim {
+                (sustained_mana_drain_only * dt_per_iter).min(pre_m)
+            } else {
+                sustained_mana_drain_only * dt_per_iter
+            };
+            let cont_l_burn = if self.enable_resource_sim {
+                (sustained_life_drain_only * dt_per_iter).min((pre_l - 1.0).max(0.0))
+            } else {
+                sustained_life_drain_only * dt_per_iter
+            };
+
+            let mut spent_mana_iter = cont_m_burn;
+            let mut spent_life_iter = cont_l_burn;
             if self.enable_resource_sim {
                 let need_mana = mana_cost_per_hit * hit_weight;
                 let need_life = life_cost_per_hit * hit_weight;
@@ -505,22 +653,28 @@ impl DummySimState {
                     need_life <= 1e-6 || self.current_life > need_life + 1.0
                 };
                 if !mana_ok || !life_ok {
+                    if spent_mana_iter > 1e-4 || spent_life_iter > 1e-4 {
+                        self.recent_spends.push_back((hit_t, spent_mana_iter, spent_life_iter));
+                    }
                     stalled_iters += 1;
                     frame_stall_reason = Some(if !life_ok { "缺血停火" } else { "卡藍停火" });
                     continue;
                 }
+                let actual_need_m = need_mana.min(self.current_mana);
+                let actual_need_l = need_life.min((self.current_life - 1.0).max(0.0));
+                spent_mana_iter += actual_need_m;
+                spent_life_iter += actual_need_l;
                 self.current_mana = (self.current_mana - need_mana + mana_gain_per_hit * hit_weight)
                     .clamp(0.0, self.max_unsealed_mana);
                 self.current_life = (self.current_life - need_life + life_gain_per_hit * hit_weight)
                     .clamp(1.0, self.max_unsealed_life);
-            }
-
-            let frac = if sim_iters > 1 {
-                (i as f64 + 1.0) / (sim_iters as f64)
             } else {
-                1.0
-            };
-            let hit_t = start_t + sim_dt * frac;
+                spent_mana_iter += mana_cost_per_hit * hit_weight;
+                spent_life_iter += life_cost_per_hit * hit_weight;
+            }
+            if spent_mana_iter > 1e-4 || spent_life_iter > 1e-4 {
+                self.recent_spends.push_back((hit_t, spent_mana_iter, spent_life_iter));
+            }
 
             let r1 = hit_min_ratio + self.next_rand_f64() * span;
             let roll = if lucky_rolls >= 3 {
@@ -612,11 +766,24 @@ impl DummySimState {
             }
         }
 
-        // Trim rolling 5s hit window
+        // Trim rolling 5s hit window & dynamic spend window
         let cutoff_5s = self.elapsed_sec - 5.0;
         while let Some(&(t, _)) = self.recent_hits.front() {
             if t < cutoff_5s {
                 self.recent_hits.pop_front();
+            } else {
+                break;
+            }
+        }
+        let max_spend_win = dynamic_stacks
+            .iter()
+            .map(|d| d.window_secs)
+            .fold(4.0_f64, f64::max)
+            .max(4.0);
+        let cutoff_spend = self.elapsed_sec - max_spend_win;
+        while let Some(&(t, _, _)) = self.recent_spends.front() {
+            if t < cutoff_spend {
+                self.recent_spends.pop_front();
             } else {
                 break;
             }
@@ -1303,8 +1470,36 @@ impl TliDesktopApp {
                     self.analysis_prompt_focus = AnalysisPromptFocus::Comprehensive;
                     self.analysis_copy_preview_open = false;
                 }
+                18 => {
+                    vv.current_filename = "19_dummy_docked.png".to_string();
+                    self.set_font_scale(ctx, 1.0);
+                    self.active_modal = ActiveModal::None;
+                    self.nav_page = NavPage::Armory;
+                    self.right_tab = RightTab::Stats;
+                    if let Some(&(lv, _, _, _)) = DUMMY_LEVEL_PRESETS.iter().find(|&&(_, _, r, a)| {
+                        (self.sandbox_bd.baseline.enemy_resistance_pct - r).abs() < 0.5
+                            && (self.sandbox_bd.baseline.enemy_armor_mit_pct - a).abs() < 0.5
+                    }) {
+                        self.dummy_sim.dummy_level = lv;
+                    }
+                    self.dummy_sim.dock_open = true;
+                    self.dummy_sim.reset();
+                    self.dummy_sim.running = true;
+                    self.dummy_sim.speed_mult = 5.0;
+                    self.dummy_sim.last_frame_time = Some(Instant::now());
+                }
+                19 => {
+                    vv.current_filename = "20_dummy_docked_140.png".to_string();
+                    self.set_font_scale(ctx, 1.40);
+                    self.active_modal = ActiveModal::None;
+                    self.nav_page = NavPage::Armory;
+                    self.right_tab = RightTab::Stats;
+                    self.dummy_sim.dock_open = true;
+                }
                 _ => {
                     self.set_font_scale(ctx, 1.0);
+                    self.dummy_sim.dock_open = false;
+                    self.dummy_sim.running = false;
                     self.pact_ui.pact_modal_open = false;
                     self.talent_ui.prism_modal_open = false;
                     self.talent_ui.core_picker = None;
@@ -1490,6 +1685,15 @@ impl TliDesktopApp {
     #[allow(dead_code)]
     pub fn set_nav_page(&mut self, page: NavPage) {
         self.nav_page = page;
+    }
+
+    /// 供自動化測試切換停靠式打樁面板
+    pub fn set_dummy_dock_open(&mut self, open: bool) {
+        self.dummy_sim.dock_open = open;
+        if !open {
+            self.dummy_sim.running = false;
+            self.dummy_sim.last_frame_time = None;
+        }
     }
 
     #[allow(dead_code)]
@@ -2572,10 +2776,17 @@ impl TliDesktopApp {
                             }
 
                             ui.add_space(8.0);
-                            let dummy_text = if self.calc_pending {
+                            let dummy_text = if self.dummy_sim.dock_open {
+                                if self.calc_pending { "打樁中 ●" } else { "打樁中" }
+                            } else if self.calc_pending {
                                 "打樁 ●"
                             } else {
                                 "打樁"
+                            };
+                            let (dummy_fill, dummy_stroke) = if self.dummy_sim.dock_open {
+                                (egui::Color32::from_rgb(198, 86, 22), egui::Color32::from_rgb(255, 214, 120))
+                            } else {
+                                (egui::Color32::from_rgb(164, 62, 20), EMBER_GOLD)
                             };
                             if crate::ui_icons::button(
                                 ui,
@@ -2584,28 +2795,35 @@ impl TliDesktopApp {
                                 14.5,
                                 scaled_size(ui, 13.0),
                                 egui::Color32::from_rgb(255, 248, 236),
-                                egui::Color32::from_rgb(164, 62, 20),
-                                egui::Stroke::new(1.5_f32, EMBER_GOLD),
+                                dummy_fill,
+                                egui::Stroke::new(1.5_f32, dummy_stroke),
                                 egui::Rounding::same(6.0),
                                 egui::vec2(10.0, 5.0),
                                 true,
                             )
-                            .on_hover_text("同步最新構築數值並開啟「無敵二號 · 模擬打樁」實測傷害（F5 亦可快速重算）")
+                            .on_hover_text("於左側＋中間欄開啟／收合「無敵二號 · 模擬打樁」，右側全程保留數值與計算面板（F5 亦可快速重算）")
                             .clicked()
                             {
-                                self.trigger_recalculate_now();
-                                // Sync dummy level to current enemy resistance & armor if it matches a preset
-                                if let Some(&(lv, _, _, _)) = DUMMY_LEVEL_PRESETS.iter().find(|&&(_, _, r, a)| {
-                                    (self.sandbox_bd.baseline.enemy_resistance_pct - r).abs() < 0.5
-                                        && (self.sandbox_bd.baseline.enemy_armor_mit_pct - a).abs() < 0.5
-                                }) {
-                                    self.dummy_sim.dummy_level = lv;
+                                if self.dummy_sim.dock_open {
+                                    self.dummy_sim.dock_open = false;
+                                    self.dummy_sim.running = false;
+                                    self.dummy_sim.last_frame_time = None;
+                                } else {
+                                    self.trigger_recalculate_now();
+                                    // Sync dummy level to current enemy resistance & armor if it matches a preset
+                                    if let Some(&(lv, _, _, _)) = DUMMY_LEVEL_PRESETS.iter().find(|&&(_, _, r, a)| {
+                                        (self.sandbox_bd.baseline.enemy_resistance_pct - r).abs() < 0.5
+                                            && (self.sandbox_bd.baseline.enemy_armor_mit_pct - a).abs() < 0.5
+                                    }) {
+                                        self.dummy_sim.dummy_level = lv;
+                                    }
+                                    if self.dummy_sim.elapsed_sec == 0.0 {
+                                        self.dummy_sim.running = true;
+                                        self.dummy_sim.last_frame_time = Some(Instant::now());
+                                    }
+                                    self.active_modal = ActiveModal::None;
+                                    self.dummy_sim.dock_open = true;
                                 }
-                                if self.dummy_sim.elapsed_sec == 0.0 {
-                                    self.dummy_sim.running = true;
-                                    self.dummy_sim.last_frame_time = Some(Instant::now());
-                                }
-                                self.active_modal = ActiveModal::DummySim;
                             }
 
                             // Right side: OCR + Import/Export
@@ -2944,6 +3162,11 @@ impl TliDesktopApp {
                             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
                         if resp.clicked() {
+                            if self.dummy_sim.dock_open {
+                                self.dummy_sim.dock_open = false;
+                                self.dummy_sim.running = false;
+                                self.dummy_sim.last_frame_time = None;
+                            }
                             self.nav_page = *page;
                         }
                         ui.add_space(6.0);
@@ -3022,20 +3245,26 @@ impl TliDesktopApp {
                 });
             });
 
-        // 4. Center Content Area (2×2 Quadrant Layout on Armory page!)
+        // 4. Center Content Area (2×2 Quadrant Layout on Armory page; Docked Dummy overrides left+mid while keeping right panel!)
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(BG_CANVAS).inner_margin(egui::Margin::same(12.0)))
-            .show(ctx, |ui| match self.nav_page {
-                NavPage::Armory => self.ui_armory_quadrant_layout(ui, &diff),
-                NavPage::Talents => self.ui_talents_page(ui),
-                NavPage::Slates => self.ui_slates_page(ui),
-                NavPage::PactAndFate => self.ui_pact_fate_page(ui),
-                NavPage::Follower => crate::follower_ui::render_follower_page(
-                    ui,
-                    &mut self.sandbox_bd.follower,
-                    &mut self.follower_ui_state,
-                ),
-                NavPage::Settings => self.ui_settings_page(ui),
+            .show(ctx, |ui| {
+                if self.dummy_sim.dock_open {
+                    self.ui_docked_dummy_split_layout(ctx, ui, &diff);
+                } else {
+                    match self.nav_page {
+                        NavPage::Armory => self.ui_armory_quadrant_layout(ui, &diff),
+                        NavPage::Talents => self.ui_talents_page(ui),
+                        NavPage::Slates => self.ui_slates_page(ui),
+                        NavPage::PactAndFate => self.ui_pact_fate_page(ui),
+                        NavPage::Follower => crate::follower_ui::render_follower_page(
+                            ui,
+                            &mut self.sandbox_bd.follower,
+                            &mut self.follower_ui_state,
+                        ),
+                        NavPage::Settings => self.ui_settings_page(ui),
+                    }
+                }
             });
 
         // 5. Enlarged (+50%) Floating Modals with Click-Outside-to-Close Backdrop!
@@ -8886,11 +9115,6 @@ impl TliDesktopApp {
                         }
                     });
             }
-            ActiveModal::DummySim => {
-                if self.ui_dummy_sim_modal(ctx, max_modal_w, max_modal_h) {
-                    close = true;
-                }
-            }
             ActiveModal::ConfirmReset => {
                 egui::Window::new("⚠ 確認重置構築")
                     .title_bar(false)
@@ -9277,10 +9501,6 @@ impl TliDesktopApp {
             close = false;
         }
         if close {
-            if self.active_modal == ActiveModal::DummySim {
-                self.dummy_sim.running = false;
-                self.dummy_sim.last_frame_time = None;
-            }
             self.active_modal = ActiveModal::None;
         }
     }
@@ -9593,11 +9813,78 @@ impl TliDesktopApp {
         close && !self.update_state.blocks_dismiss()
     }
 
-    /// 互動式「無敵二號 · 模擬打樁」視窗（支援木樁等級切換、即時三行官方 DPS、即時曲線與浮動傷害字）
-    fn ui_dummy_sim_modal(&mut self, ctx: &egui::Context, max_modal_w: f32, max_modal_h: f32) -> bool {
+    /// 停靠式「打樁＋數值面板」雙欄布局：左側＋中間欄（~61%）為無敵二號模擬打樁，右側（~39%）全程保留數值與計算面板
+    fn ui_docked_dummy_split_layout(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        diff: &BuildDiff,
+    ) {
+        if self.active_modal == ActiveModal::None && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.dummy_sim.dock_open = false;
+            self.dummy_sim.running = false;
+            self.dummy_sim.last_frame_time = None;
+            return;
+        }
+
+        let total_w = ui.available_width();
+        let total_h = ui.available_height();
+        let gap = 8.0_f32;
+        let usable_w = (total_w - gap * 2.0 - 16.0).max(660.0);
+        let armory_left_w = (usable_w * 0.39).floor();
+        let armory_mid_w = (usable_w * 0.22).floor().clamp(190.0, 290.0);
+        let dummy_w = (armory_left_w + gap + armory_mid_w)
+            .floor()
+            .min((total_w * 0.62).floor())
+            .max(360.0);
+        let right_w = (total_w - dummy_w - gap - 8.0).floor().max(260.0);
+
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+
+            // LEFT (~61%): 停靠式「無敵二號 · 模擬打樁」（完全對齊原軍械庫左＋中欄紅框位置）
+            ui.allocate_ui_with_layout(
+                egui::vec2(dummy_w, total_h),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_min_width(dummy_w);
+                    ui.set_max_width(dummy_w);
+                    self.ui_dummy_sim_panel(ctx, ui, dummy_w, total_h);
+                },
+            );
+
+            ui.add_space(gap);
+
+            // RIGHT (~39%): 全程可見且可互動的「數值與計算面板」（屬性 / 計算 / 條件 / 分析）
+            ui.allocate_ui_with_layout(
+                egui::vec2(right_w, total_h),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_min_width(right_w);
+                    ui.set_max_width(right_w);
+                    egui::ScrollArea::both()
+                        .id_salt("dummy_right_col_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.set_max_width((right_w - 16.0).max(220.0));
+                            titled_bronze_panel(ui, "數值與計算面板", |ui| {
+                                self.ui_right_analytics_tabs(ui, diff);
+                            });
+                        });
+                },
+            );
+        });
+    }
+
+    /// 停靠式「無敵二號 · 模擬打樁」主面板（含三張官方 DPS 卡、血／魔收支、木樁舞台與即時曲線、三區實戰狀態與疊加監控）
+    fn ui_dummy_sim_panel(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        panel_w: f32,
+        panel_h: f32,
+    ) {
         let mut close = false;
-        let win_w = 836.0_f32.min(max_modal_w);
-        let win_h = 626.0_f32.min(max_modal_h);
 
         // Pull current calculated DPS stats & advance simulation
         let res = self.cached_diff.sandbox_result.clone();
@@ -9614,7 +9901,6 @@ impl TliDesktopApp {
             1
         };
         // 與主計算機 estimated_dps = avg_hit * dps_effective_speed * hit_count_per_cast 完全對齊
-        // （包含自動法術迸發等效頻率 sb_casts_per_sec 與單次施放多段命中 hit_count_per_cast）
         let effective_hits_per_sec = if res.avg_hit > 1e-9 && panel_dps > 0.0 {
             panel_dps / res.avg_hit
         } else {
@@ -9633,6 +9919,9 @@ impl TliDesktopApp {
             res.sheet.hit_min_ratio,
             res.sheet.hit_max_ratio,
             &res.sheet.sustain,
+            &res.sheet.dynamic_stacks,
+            b.base_flat_avg,
+            b.total_inc_pct,
         );
 
         if self.dummy_sim.running || !self.dummy_sim.floating_nums.is_empty() {
@@ -9643,43 +9932,74 @@ impl TliDesktopApp {
         let peak_5s = self.dummy_sim.peak_5s_dps();
         let avg_5s = self.dummy_sim.avg_5s_dps();
 
-        egui::Window::new("🔥 無敵二號 · 模擬打樁")
-            .title_bar(false)
-            .order(egui::Order::Foreground)
-            .collapsible(false)
-            .resizable(false)
-            .fixed_size([win_w, win_h])
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .frame(
-                egui::Frame::none()
-                    .fill(egui::Color32::from_rgb(13, 17, 25))
-                    .stroke(egui::Stroke::new(1.8_f32, BRONZE_BORDER))
-                    .rounding(egui::Rounding::same(10.0))
-                    .inner_margin(egui::Margin::same(14.0)),
-            )
-            .show(ctx, |ui| {
-                // 1. Modal Title Header（標題 + 木樁等級選單 + 關閉鈕，避免底部工具列過擠跑版）
-                ui.horizontal(|ui| {
-                    ui.colored_label(
-                        EMBER_GOLD,
-                        egui::RichText::new("🔥 無敵二號 · 模擬打樁")
-                            .size(scaled_size(ui, 16.5))
-                            .strong(),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("✖ 關閉").clicked() {
+        let outer_frame = egui::Frame::none()
+            .fill(egui::Color32::from_rgb(13, 17, 25))
+            .stroke(egui::Stroke::new(1.6_f32, BRONZE_BORDER))
+            .rounding(egui::Rounding::same(8.0))
+            .inner_margin(egui::Margin::same(10.0));
+
+        outer_frame.show(ui, |ui| {
+            let inner_w = (panel_w - 28.0).max(320.0);
+            let inner_h = (panel_h - 28.0).max(360.0);
+            ui.set_min_width(inner_w);
+            ui.set_max_width(inner_w);
+            ui.set_min_height(inner_h);
+            ui.set_max_height(inner_h);
+
+            // 1. Header（拆為乾淨單排：左側標題＋狀態膠囊，右側等級選單＋關閉鈕，避免 horizontal_wrapped + right_to_left 撐爆寬度）
+            let right_ctrl_w = (inner_w * 0.44).clamp(190.0, 285.0);
+            let title_w = (inner_w - right_ctrl_w - 8.0).max(120.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.allocate_ui_with_layout(
+                    egui::vec2(title_w, 26.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_max_width(title_w);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new("🔥 無敵二號 · 模擬打樁")
+                                    .size(scaled_size(ui, 14.5))
+                                    .color(EMBER_GOLD)
+                                    .strong(),
+                            )
+                            .truncate(),
+                        );
+                        egui::Frame::none()
+                            .fill(egui::Color32::from_rgb(24, 32, 46))
+                            .stroke(egui::Stroke::new(1.0_f32, STEEL_BORDER))
+                            .rounding(egui::Rounding::same(4.0))
+                            .inner_margin(egui::Margin::symmetric(5.0, 1.5))
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(format!(
+                                            "Lv.{}·抗{:.0}%·甲{:.0}%",
+                                            self.dummy_sim.dummy_level,
+                                            self.sandbox_bd.baseline.enemy_resistance_pct,
+                                            self.sandbox_bd.baseline.enemy_armor_mit_pct,
+                                        ))
+                                        .size(scaled_size(ui, 10.0))
+                                        .color(TEXT_MUTED),
+                                    )
+                                    .truncate(),
+                                );
+                            });
+                    },
+                );
+                ui.allocate_ui_with_layout(
+                    egui::vec2(right_ctrl_w, 26.0),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        ui.set_max_width(right_ctrl_w);
+                        if ui.button("✖").on_hover_text("關閉打樁面板 (Esc)").clicked() {
                             close = true;
                         }
-                        ui.add_space(10.0);
-                        let cur_label = DUMMY_LEVEL_PRESETS
-                            .iter()
-                            .find(|&&(lv, _, _, _)| lv == self.dummy_sim.dummy_level)
-                            .map(|&(_, lbl, _, _)| lbl)
-                            .unwrap_or("Lv.85 木樁（抗性 60% · 護甲 80%）");
-
+                        let cur_label = format!("Lv.{} 木樁", self.dummy_sim.dummy_level);
+                        let combo_w = (right_ctrl_w - 42.0).clamp(110.0, 210.0);
                         let mut selected_preset: Option<(u8, f64, f64)> = None;
                         egui::ComboBox::from_id_salt("dummy_level_selector")
-                            .width(245.0)
+                            .width(combo_w)
                             .selected_text(cur_label)
                             .show_ui(ui, |ui| {
                                 for &(lv, lbl, res_pct, armor_pct) in DUMMY_LEVEL_PRESETS {
@@ -9689,8 +10009,6 @@ impl TliDesktopApp {
                                     }
                                 }
                             });
-                        ui.colored_label(TEXT_MUTED, "木樁等級:");
-
                         if let Some((lv, res_pct, armor_pct)) = selected_preset {
                             self.dummy_sim.dummy_level = lv;
                             self.sandbox_bd.baseline.enemy_resistance_pct = res_pct;
@@ -9706,130 +10024,138 @@ impl TliDesktopApp {
                                 armor_pct * 0.6
                             );
                         }
-                    });
-                });
+                    },
+                );
+            });
 
-                // 1b. 木樁狀態列（獨立換行顯示，完整不擠壓）
+            // 1b. 若右側條件或構築有變更，顯示提示條與一鍵同步按鈕（維持手動 F5 規範）
+            if self.calc_pending {
                 ui.add_space(4.0);
                 egui::Frame::none()
-                    .fill(egui::Color32::from_rgb(24, 32, 46))
-                    .stroke(egui::Stroke::new(1.0_f32, STEEL_BORDER))
-                    .rounding(egui::Rounding::same(4.0))
-                    .inner_margin(egui::Margin::symmetric(8.0, 3.0))
+                    .fill(egui::Color32::from_rgba_unmultiplied(185, 118, 24, 38))
+                    .stroke(egui::Stroke::new(1.1_f32, EMBER_GOLD))
+                    .rounding(egui::Rounding::same(5.0))
+                    .inner_margin(egui::Margin::symmetric(8.0, 4.0))
                     .show(ui, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             ui.colored_label(
-                                ARCANE_CYAN,
-                                egui::RichText::new(format!(
-                                    "木樁 Lv.{} · 抗性 {:.0}% · 護甲 {:.0}%（非物 {:.0}%） · 理論面板 DPS {}（每秒命中 {:.2} 次）",
-                                    self.dummy_sim.dummy_level,
-                                    self.sandbox_bd.baseline.enemy_resistance_pct,
-                                    self.sandbox_bd.baseline.enemy_armor_mit_pct,
-                                    self.sandbox_bd.baseline.enemy_armor_mit_pct
-                                        * self.sandbox_bd.baseline.enemy_non_phys_armor_eff,
-                                    format_dps_human(panel_dps),
-                                    effective_hits_per_sec,
-                                ))
-                                .size(scaled_size(ui, 11.5)),
+                                EMBER_GOLD,
+                                egui::RichText::new("● 構築或「條件」已變更，目前打樁仍使用舊快照")
+                                    .size(scaled_size(ui, 11.0))
+                                    .strong(),
                             );
+                            ui.add_space(6.0);
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("立即同步並重置 (F5)")
+                                            .size(scaled_size(ui, 10.8))
+                                            .color(egui::Color32::from_rgb(20, 14, 6))
+                                            .strong(),
+                                    )
+                                    .fill(EMBER_GOLD)
+                                    .rounding(egui::Rounding::same(4.0)),
+                                )
+                                .clicked()
+                            {
+                                self.trigger_recalculate_now();
+                                self.dummy_sim.reset();
+                            }
                         });
                     });
+            }
 
-                ui.add_space(8.0);
+            ui.add_space(6.0);
 
-                // 2. Top 3 Official In-Game Dummy DPS Cards (explicit vertical layout inside each card!)
-                let card_gap = 10.0_f32;
-                let card_w = ((ui.available_width() - card_gap * 2.0) / 3.0).max(160.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = card_gap;
-                    let draw_metric_card = |ui: &mut egui::Ui,
-                                            title: &str,
-                                            val: f64,
-                                            border_col: egui::Color32,
-                                            val_col: egui::Color32,
-                                            sub: &str| {
-                        egui::Frame::none()
-                            .fill(egui::Color32::from_rgb(19, 25, 36))
-                            .stroke(egui::Stroke::new(1.5_f32, border_col))
-                            .rounding(egui::Rounding::same(8.0))
-                            .inner_margin(egui::Margin::symmetric(12.0, 9.0))
-                            .show(ui, |ui| {
-                                ui.vertical(|ui| {
-                                    ui.set_min_width(card_w - 26.0);
-                                    ui.set_max_width(card_w - 26.0);
-                                    ui.colored_label(
-                                        TEXT_MUTED,
-                                        egui::RichText::new(title).size(scaled_size(ui, 12.0)),
-                                    );
-                                    ui.add_space(2.0);
-                                    ui.colored_label(
-                                        val_col,
-                                        egui::RichText::new(format_dps_human(val))
-                                            .size(scaled_size(ui, 24.0))
-                                            .strong(),
-                                    );
-                                    ui.add_space(2.0);
-                                    ui.colored_label(
-                                        TEXT_MUTED,
-                                        egui::RichText::new(sub).size(scaled_size(ui, 10.5)),
-                                    );
-                                });
-                            });
-                    };
+            // 2. Top 3 Official In-Game Dummy DPS Cards（顯式計算等高 Rect，保證三張卡片頂／底邊像素級對齊）
+            let card_gap = 8.0_f32;
+            let card_w = ((inner_w - card_gap * 2.0) / 3.0).floor().max(110.0);
+            let card_h = (68.0 * self.font_scale.max(1.0)).clamp(68.0, 92.0);
+            let (cards_row_rect, _) = ui.allocate_exact_size(
+                egui::vec2(inner_w, card_h),
+                egui::Sense::hover(),
+            );
+            let cards_spec = [
+                ("週期內平均 DPS", cycle_avg, STEEL_BORDER, TEXT_LIGHT, "總傷害 ÷ 累計時間"),
+                ("5 秒內最高 DPS", peak_5s, EMBER_GOLD, EMBER_GOLD, "近 5 秒單秒峰值"),
+                ("5 秒內平均 DPS", avg_5s, ARCANE_CYAN, ARCANE_CYAN, "近 5 秒滾動平均"),
+            ];
+            for (idx, &(title, val, border_col, val_col, sub)) in cards_spec.iter().enumerate() {
+                let x = cards_row_rect.left() + (idx as f32) * (card_w + card_gap);
+                let rect = egui::Rect::from_min_size(
+                    egui::pos2(x, cards_row_rect.top()),
+                    egui::vec2(card_w, card_h),
+                );
+                let p = ui.painter();
+                p.rect_filled(rect, egui::Rounding::same(6.0), egui::Color32::from_rgb(19, 25, 36));
+                p.rect_stroke(
+                    rect,
+                    egui::Rounding::same(6.0),
+                    egui::Stroke::new(1.3_f32, border_col),
+                );
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(rect.shrink2(egui::vec2(9.0, 6.0)))
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                );
+                child.spacing_mut().item_spacing.y = 1.0;
+                child.add(
+                    egui::Label::new(
+                        egui::RichText::new(title)
+                            .size(scaled_size(&child, 11.0))
+                            .color(TEXT_MUTED),
+                    )
+                    .truncate(),
+                );
+                child.colored_label(
+                    val_col,
+                    egui::RichText::new(format_dps_human(val))
+                        .size(scaled_size(&child, 20.0))
+                        .strong(),
+                );
+                child.add(
+                    egui::Label::new(
+                        egui::RichText::new(sub)
+                            .size(scaled_size(&child, 10.0))
+                            .color(TEXT_MUTED),
+                    )
+                    .truncate(),
+                );
+            }
 
-                    draw_metric_card(
-                        ui,
-                        "週期內平均 DPS",
-                        cycle_avg,
-                        STEEL_BORDER,
-                        TEXT_LIGHT,
-                        "總傷害 ÷ 累計打樁時間",
-                    );
-                    draw_metric_card(
-                        ui,
-                        "5 秒內最高 DPS",
-                        peak_5s,
-                        EMBER_GOLD,
-                        EMBER_GOLD,
-                        "近 5 秒內單秒峰值傷害",
-                    );
-                    draw_metric_card(
-                        ui,
-                        "5 秒內平均 DPS",
-                        avg_5s,
-                        ARCANE_CYAN,
-                        ARCANE_CYAN,
-                        "近 5 秒滾動平均傷害",
-                    );
-                });
+            ui.add_space(6.0);
 
-                ui.add_space(8.0);
-
-                // 2b. 耗血 / 萬藍 即時血條與魔條收支監控列
-                let sus = &res.sheet.sustain;
-                egui::Frame::none()
-                    .fill(egui::Color32::from_rgb(17, 22, 33))
-                    .stroke(egui::Stroke::new(
-                        1.0_f32,
-                        if self.dummy_sim.stall_reason.is_some() && self.dummy_sim.enable_resource_sim {
-                            egui::Color32::from_rgb(220, 76, 76)
-                        } else {
-                            STEEL_DARK
-                        },
-                    ))
-                    .rounding(egui::Rounding::same(6.0))
-                    .inner_margin(egui::Margin::symmetric(10.0, 6.0))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let bar_w = ((ui.available_width() - 255.0) * 0.5).max(160.0);
-                            let draw_res_bar = |ui: &mut egui::Ui,
-                                                label: &str,
-                                                cur: f64,
-                                                max_v: f64,
-                                                cost_s: f64,
-                                                rec_s: f64,
-                                                fill_col: egui::Color32| {
-                                ui.vertical(|ui| {
+            // 2b. 耗血 / 萬藍 即時血條與魔條收支監控列
+            let sus = &res.sheet.sustain;
+            egui::Frame::none()
+                .fill(egui::Color32::from_rgb(17, 22, 33))
+                .stroke(egui::Stroke::new(
+                    1.0_f32,
+                    if self.dummy_sim.stall_reason.is_some() && self.dummy_sim.enable_resource_sim {
+                        egui::Color32::from_rgb(220, 76, 76)
+                    } else {
+                        STEEL_DARK
+                    },
+                ))
+                .rounding(egui::Rounding::same(6.0))
+                .inner_margin(egui::Margin::symmetric(8.0, 5.0))
+                .show(ui, |ui| {
+                    let res_inner_w = (inner_w - 18.0).max(320.0);
+                    let status_col_w = (res_inner_w * 0.31).clamp(135.0, 210.0);
+                    let bar_w = ((res_inner_w - status_col_w - 14.0) * 0.5).floor().max(90.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 7.0;
+                        let draw_res_bar = |ui: &mut egui::Ui,
+                                            label: &str,
+                                            cur: f64,
+                                            max_v: f64,
+                                            cost_s: f64,
+                                            rec_s: f64,
+                                            fill_col: egui::Color32| {
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(bar_w, 30.0),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
                                     ui.set_min_width(bar_w);
                                     ui.set_max_width(bar_w);
                                     let frac = if max_v > 1e-6 {
@@ -9851,8 +10177,8 @@ impl TliDesktopApp {
                                     p.text(
                                         rect.center(),
                                         egui::Align2::CENTER_CENTER,
-                                        format!("{} {:.0} / {:.0}", label, cur, max_v),
-                                        scaled_font(ui, 10.5),
+                                        format!("{} {:.0}/{:.0}", label, cur, max_v),
+                                        scaled_font(ui, 10.0),
                                         egui::Color32::WHITE,
                                     );
                                     let net = rec_s - cost_s;
@@ -9861,40 +10187,47 @@ impl TliDesktopApp {
                                     } else {
                                         TEXT_MUTED
                                     };
-                                    ui.colored_label(
-                                        net_col,
-                                        egui::RichText::new(format!(
-                                            "消耗 {:.1}/s · 回復 {:.1}/s · 淨 {:+.1}/s",
-                                            cost_s, rec_s, net
-                                        ))
-                                        .size(scaled_size(ui, 10.0)),
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(format!(
+                                                "耗{:.0} 回{:.0} 淨{:+.0}/s",
+                                                cost_s, rec_s, net
+                                            ))
+                                            .size(scaled_size(ui, 9.6))
+                                            .color(net_col),
+                                        )
+                                        .truncate(),
                                     );
-                                });
-                            };
+                                },
+                            );
+                        };
 
-                            draw_res_bar(
-                                ui,
-                                "生命",
-                                self.dummy_sim.current_life,
-                                self.dummy_sim.max_unsealed_life,
-                                sus.life_cost_per_sec,
-                                sus.life_recovery_per_sec,
-                                egui::Color32::from_rgb(185, 45, 55),
-                            );
-                            ui.add_space(6.0);
-                            draw_res_bar(
-                                ui,
-                                "魔力",
-                                self.dummy_sim.current_mana,
-                                self.dummy_sim.max_unsealed_mana,
-                                sus.mana_cost_per_sec,
-                                sus.mana_recovery_per_sec,
-                                egui::Color32::from_rgb(42, 110, 205),
-                            );
-                            ui.add_space(6.0);
-                            ui.vertical(|ui| {
+                        draw_res_bar(
+                            ui,
+                            "生命",
+                            self.dummy_sim.current_life,
+                            self.dummy_sim.max_unsealed_life,
+                            sus.life_cost_per_sec,
+                            sus.life_recovery_per_sec,
+                            egui::Color32::from_rgb(185, 45, 55),
+                        );
+                        draw_res_bar(
+                            ui,
+                            "魔力",
+                            self.dummy_sim.current_mana,
+                            self.dummy_sim.max_unsealed_mana,
+                            sus.mana_cost_per_sec,
+                            sus.mana_recovery_per_sec,
+                            egui::Color32::from_rgb(42, 110, 205),
+                        );
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(status_col_w, 30.0),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.set_min_width(status_col_w);
+                                ui.set_max_width(status_col_w);
                                 let (st_txt, st_col) = if !self.dummy_sim.enable_resource_sim {
-                                    ("純理論模式（忽略資源限制）".to_string(), TEXT_MUTED)
+                                    ("純理論模式".to_string(), TEXT_MUTED)
                                 } else if let Some(ref reason) = self.dummy_sim.stall_reason {
                                     (
                                         format!("⛔ {}中！", reason),
@@ -9908,11 +10241,14 @@ impl TliDesktopApp {
                                 } else {
                                     (sus.status_label.clone(), GREEN_UP)
                                 };
-                                ui.colored_label(
-                                    st_col,
-                                    egui::RichText::new(st_txt)
-                                        .size(scaled_size(ui, 11.0))
-                                        .strong(),
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(st_txt)
+                                            .size(scaled_size(ui, 10.5))
+                                            .color(st_col)
+                                            .strong(),
+                                    )
+                                    .truncate(),
                                 );
                                 let uptime_actual = if self.dummy_sim.elapsed_sec > 0.1 {
                                     (1.0 - self.dummy_sim.stalled_sec / self.dummy_sim.elapsed_sec)
@@ -9921,85 +10257,87 @@ impl TliDesktopApp {
                                 } else {
                                     100.0
                                 };
-                                ui.colored_label(
-                                    TEXT_MUTED,
-                                    egui::RichText::new(format!(
-                                        "單次耗 {:.1}藍/{:.1}血 · 實測輸出率 {:.0}%（停火 {:.1}s）",
-                                        sus.mana_cost_per_cast,
-                                        sus.life_cost_per_cast,
-                                        uptime_actual,
-                                        self.dummy_sim.stalled_sec,
-                                    ))
-                                    .size(scaled_size(ui, 10.0)),
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(format!(
+                                            "輸出率 {:.0}% · 停火 {:.1}s",
+                                            uptime_actual, self.dummy_sim.stalled_sec,
+                                        ))
+                                        .size(scaled_size(ui, 9.6))
+                                        .color(TEXT_MUTED),
+                                    )
+                                    .truncate(),
                                 );
-                            });
-                        });
+                            },
+                        );
                     });
+                });
 
-                ui.add_space(8.0);
+            ui.add_space(6.0);
 
-                // 3. Middle Split: Left Live Training Dummy Arena | Right Live DPS Curve
-                let mid_h = (ui.available_height() - 46.0).max(245.0);
-                let total_w = ui.available_width();
-                let left_w = (total_w * 0.42).max(270.0);
-                let right_w = (total_w - left_w - 10.0).max(320.0);
+            // 3. Middle Split: Left Live Training Dummy Arena | Right Live DPS Curve
+            let mid_h = (inner_h * 0.27).clamp(158.0, 224.0);
+            let arena_w = (inner_w * 0.41).floor().max(165.0);
+            let chart_w = (inner_w - arena_w - 8.0).floor().max(185.0);
 
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
 
-                    // Left: Live Dummy Arena (explicit ui.vertical inside Frame!)
-                    egui::Frame::none()
-                        .fill(egui::Color32::from_rgb(15, 20, 30))
-                        .stroke(egui::Stroke::new(1.2_f32, STEEL_DARK))
-                        .rounding(egui::Rounding::same(8.0))
-                        .inner_margin(egui::Margin::same(10.0))
-                        .show(ui, |ui| {
-                            let inner_w = left_w - 22.0;
-                            let inner_h = mid_h - 22.0;
-                            ui.vertical(|ui| {
-                                ui.set_min_size(egui::vec2(inner_w, inner_h));
-                                ui.set_max_size(egui::vec2(inner_w, inner_h));
+                // Left: Live Dummy Arena
+                ui.allocate_ui_with_layout(
+                    egui::vec2(arena_w, mid_h),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_min_size(egui::vec2(arena_w, mid_h));
+                        ui.set_max_size(egui::vec2(arena_w, mid_h));
+                        egui::Frame::none()
+                            .fill(egui::Color32::from_rgb(15, 20, 30))
+                            .stroke(egui::Stroke::new(1.1_f32, STEEL_DARK))
+                            .rounding(egui::Rounding::same(6.0))
+                            .inner_margin(egui::Margin::same(8.0))
+                            .show(ui, |ui| {
+                                let aw = (arena_w - 18.0).max(140.0);
+                                let ah = (mid_h - 18.0).max(140.0);
+                                ui.set_min_size(egui::vec2(aw, ah));
+                                ui.set_max_size(egui::vec2(aw, ah));
 
-                                // Timer + Status row
                                 let mins = (self.dummy_sim.elapsed_sec / 60.0).floor() as u32;
                                 let secs = self.dummy_sim.elapsed_sec % 60.0;
                                 ui.horizontal(|ui| {
                                     ui.colored_label(
                                         if self.dummy_sim.running { GREEN_UP } else { TEXT_MUTED },
                                         egui::RichText::new(if self.dummy_sim.running {
-                                            "● 打樁進行中"
+                                            "● 打樁中"
                                         } else {
                                             "⏸ 已暫停"
                                         })
-                                        .size(scaled_size(ui, 11.5))
+                                        .size(scaled_size(ui, 10.8))
                                         .strong(),
                                     );
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                         ui.colored_label(
                                             TEXT_LIGHT,
                                             egui::RichText::new(format!("⏱ {:02}:{:04.1}", mins, secs))
-                                                .size(scaled_size(ui, 12.5))
+                                                .size(scaled_size(ui, 11.2))
                                                 .monospace()
                                                 .strong(),
                                         );
                                     });
                                 });
 
-                                // Live Training Dummy Canvas with real transparent sprite asset!
-                                let canvas_h = (inner_h - 62.0).max(150.0);
+                                let canvas_h = (ah - 42.0).max(90.0);
                                 let (arena_rect, _) = ui.allocate_exact_size(
-                                    egui::vec2(inner_w, canvas_h),
+                                    egui::vec2(aw, canvas_h),
                                     egui::Sense::hover(),
                                 );
                                 let p = ui.painter_at(arena_rect);
                                 let cx = arena_rect.center().x;
-                                let cy = arena_rect.center().y + 4.0;
+                                let cy = arena_rect.center().y + 2.0;
                                 let flash = self.dummy_sim.hit_flash;
 
-                                // Arena ambient backdrop & glowing ember hit halo
                                 p.circle_filled(
-                                    egui::pos2(cx, cy + 4.0),
-                                    (canvas_h * 0.42).min(96.0),
+                                    egui::pos2(cx, cy + 2.0),
+                                    (canvas_h * 0.44).min(68.0),
                                     egui::Color32::from_rgba_unmultiplied(
                                         235,
                                         125,
@@ -10008,8 +10346,8 @@ impl TliDesktopApp {
                                     ),
                                 );
                                 p.circle_filled(
-                                    egui::pos2(cx, cy + 4.0),
-                                    (canvas_h * 0.25).min(56.0),
+                                    egui::pos2(cx, cy + 2.0),
+                                    (canvas_h * 0.25).min(40.0),
                                     egui::Color32::from_rgba_unmultiplied(
                                         255,
                                         178,
@@ -10018,21 +10356,20 @@ impl TliDesktopApp {
                                     ),
                                 );
                                 p.circle_stroke(
-                                    egui::pos2(cx, arena_rect.bottom() - 22.0),
-                                    (canvas_h * 0.34).min(74.0),
-                                    egui::Stroke::new(1.2_f32, BRONZE_BORDER.gamma_multiply(0.32)),
+                                    egui::pos2(cx, arena_rect.bottom() - 12.0),
+                                    (canvas_h * 0.34).min(52.0),
+                                    egui::Stroke::new(1.1_f32, BRONZE_BORDER.gamma_multiply(0.32)),
                                 );
 
-                                // Render real generated Training Dummy PNG sprite with subtle hit shake & flash tint
-                                let sprite_side = (canvas_h * 0.90).min(inner_w * 0.78).max(120.0);
+                                let sprite_side = (canvas_h * 0.90).min(aw * 0.72).max(72.0);
                                 let shake_x = if flash > 0.25 {
                                     let dir = if self.dummy_sim.hit_count % 2 == 0 { 1.0 } else { -1.0 };
-                                    dir * 3.2 * flash
+                                    dir * 2.8 * flash
                                 } else {
                                     0.0
                                 };
                                 let sprite_rect = egui::Rect::from_center_size(
-                                    egui::pos2(cx + shake_x, cy + 4.0),
+                                    egui::pos2(cx + shake_x, cy + 2.0),
                                     egui::vec2(sprite_side, sprite_side),
                                 );
                                 if let Some(tex) = self.icon_cache.get_or_request(ctx, DUMMY_SPRITE_ICON) {
@@ -10049,12 +10386,11 @@ impl TliDesktopApp {
                                     );
                                 }
 
-                                // Floating combat damage numbers with crisp dark outline shadow
                                 for f in &self.dummy_sim.floating_nums {
                                     let alpha = (1.0 - (f.age / f.max_age)).clamp(0.0, 1.0);
                                     let fx = (arena_rect.left() + arena_rect.width() * f.x_norm)
-                                        .clamp(arena_rect.left() + 42.0, arena_rect.right() - 42.0);
-                                    let fy = (cy - 4.0) - f.y_offset;
+                                        .clamp(arena_rect.left() + 34.0, arena_rect.right() - 34.0);
+                                    let fy = (cy - 2.0) - f.y_offset * 0.72;
                                     let shadow_col = egui::Color32::from_rgba_unmultiplied(
                                         0,
                                         0,
@@ -10062,9 +10398,9 @@ impl TliDesktopApp {
                                         (210.0 * alpha) as u8,
                                     );
                                     let col = f.color.gamma_multiply(alpha);
-                                    let fid = egui::FontId::proportional(f.font_size);
+                                    let fid = egui::FontId::proportional((f.font_size * 0.88).max(11.0));
                                     p.text(
-                                        egui::pos2(fx + 1.2, fy + 1.2),
+                                        egui::pos2(fx + 1.0, fy + 1.0),
                                         egui::Align2::CENTER_CENTER,
                                         &f.text,
                                         fid.clone(),
@@ -10079,10 +10415,6 @@ impl TliDesktopApp {
                                     );
                                 }
 
-                                ui.add_space(4.0);
-                                ui.separator();
-
-                                // Live hit statistics row
                                 let actual_crit = if self.dummy_sim.hit_count > 0 {
                                     (self.dummy_sim.crit_count as f64 / self.dummy_sim.hit_count as f64) * 100.0
                                 } else {
@@ -10093,79 +10425,78 @@ impl TliDesktopApp {
                                 } else {
                                     0.0
                                 };
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 5.0;
-                                    ui.colored_label(
-                                        TEXT_MUTED,
-                                        egui::RichText::new(format!("實測暴擊 {:.1}%", actual_crit))
-                                            .size(scaled_size(ui, 10.8)),
-                                    );
-                                    ui.weak("·");
-                                    ui.colored_label(
-                                        TEXT_MUTED,
-                                        egui::RichText::new(format!("雙倍 {:.1}%", actual_dd))
-                                            .size(scaled_size(ui, 10.8)),
-                                    );
-                                    ui.weak("·");
-                                    ui.colored_label(
-                                        TEXT_MUTED,
-                                        egui::RichText::new(format!("擊中 {} 次", self.dummy_sim.hit_count))
-                                            .size(scaled_size(ui, 10.8)),
-                                    );
-                                });
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(format!(
+                                            "暴擊 {:.1}% · 雙倍 {:.1}% · {} 擊",
+                                            actual_crit, actual_dd, self.dummy_sim.hit_count
+                                        ))
+                                        .size(scaled_size(ui, 10.0))
+                                        .color(TEXT_MUTED),
+                                    )
+                                    .truncate(),
+                                );
                             });
-                        });
+                    },
+                );
 
-                    // Right: Live DPS Line Chart (explicit ui.vertical inside Frame!)
-                    egui::Frame::none()
-                        .fill(egui::Color32::from_rgb(15, 20, 30))
-                        .stroke(egui::Stroke::new(1.2_f32, STEEL_DARK))
-                        .rounding(egui::Rounding::same(8.0))
-                        .inner_margin(egui::Margin::same(10.0))
-                        .show(ui, |ui| {
-                            let inner_w = right_w - 22.0;
-                            let inner_h = mid_h - 22.0;
-                            ui.vertical(|ui| {
-                                ui.set_min_size(egui::vec2(inner_w, inner_h));
-                                ui.set_max_size(egui::vec2(inner_w, inner_h));
+                // Right: Live DPS Line Chart
+                ui.allocate_ui_with_layout(
+                    egui::vec2(chart_w, mid_h),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_min_size(egui::vec2(chart_w, mid_h));
+                        ui.set_max_size(egui::vec2(chart_w, mid_h));
+                        egui::Frame::none()
+                            .fill(egui::Color32::from_rgb(15, 20, 30))
+                            .stroke(egui::Stroke::new(1.1_f32, STEEL_DARK))
+                            .rounding(egui::Rounding::same(6.0))
+                            .inner_margin(egui::Margin::same(8.0))
+                            .show(ui, |ui| {
+                                let cw = (chart_w - 18.0).max(160.0);
+                                let ch = (mid_h - 18.0).max(140.0);
+                                ui.set_min_size(egui::vec2(cw, ch));
+                                ui.set_max_size(egui::vec2(cw, ch));
 
                                 ui.horizontal(|ui| {
                                     ui.colored_label(
                                         TEXT_LIGHT,
-                                        egui::RichText::new("📈 即時 DPS 曲線").size(scaled_size(ui, 12.5)).strong(),
+                                        egui::RichText::new("📈 即時 DPS 曲線")
+                                            .size(scaled_size(ui, 11.2))
+                                            .strong(),
                                     );
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                         ui.colored_label(
                                             ARCANE_CYAN,
-                                            egui::RichText::new(format!("--- 面板預估: {}", format_dps_human(panel_dps)))
-                                                .size(scaled_size(ui, 11.5)),
+                                            egui::RichText::new(format!(
+                                                "--- 穩態 {}",
+                                                format_dps_human(panel_dps)
+                                            ))
+                                            .size(scaled_size(ui, 10.5)),
                                         );
                                     });
                                 });
 
-                                let chart_h = (inner_h - 26.0).max(160.0);
+                                let chart_h = (ch - 22.0).max(100.0);
                                 let (chart_rect, _) = ui.allocate_exact_size(
-                                    egui::vec2(inner_w, chart_h),
+                                    egui::vec2(cw, chart_h),
                                     egui::Sense::hover(),
                                 );
                                 let cp = ui.painter_at(chart_rect);
-                                let pad_l = 56.0_f32;
-                                let pad_r = 14.0_f32;
-                                let pad_t = 14.0_f32;
-                                let pad_b = 22.0_f32;
+                                let pad_l = 52.0_f32;
+                                let pad_r = 10.0_f32;
+                                let pad_t = 10.0_f32;
+                                let pad_b = 18.0_f32;
                                 let plot = egui::Rect::from_min_max(
                                     egui::pos2(chart_rect.left() + pad_l, chart_rect.top() + pad_t),
                                     egui::pos2(chart_rect.right() - pad_r, chart_rect.bottom() - pad_b),
                                 );
-
-                                // Subtle chart inner backdrop
                                 cp.rect_filled(
                                     plot,
                                     4.0,
                                     egui::Color32::from_rgba_unmultiplied(10, 14, 22, 160),
                                 );
 
-                                // Compute dynamic Y scale
                                 let max_hist = self
                                     .dummy_sim
                                     .dps_history
@@ -10174,144 +10505,704 @@ impl TliDesktopApp {
                                     .fold(0.0_f64, f64::max);
                                 let y_max = (max_hist.max(panel_dps) * 1.28).max(100.0);
 
-                                // Horizontal grid lines + Y labels
                                 for step in 0..=4 {
                                     let frac = step as f32 / 4.0;
                                     let y = plot.bottom() - frac * plot.height();
                                     cp.line_segment(
                                         [egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)],
-                                        egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(120, 140, 170, 38)),
+                                        egui::Stroke::new(
+                                            1.0_f32,
+                                            egui::Color32::from_rgba_unmultiplied(120, 140, 170, 38),
+                                        ),
                                     );
-                                    let val = y_max * (frac as f64);
                                     cp.text(
-                                        egui::pos2(plot.left() - 6.0, y),
+                                        egui::pos2(plot.left() - 5.0, y),
                                         egui::Align2::RIGHT_CENTER,
-                                        format_dps_human(val),
-                                        scaled_font(ui, 10.5),
+                                        format_dps_human(y_max * (frac as f64)),
+                                        scaled_font(ui, 9.8),
                                         TEXT_MUTED,
                                     );
                                 }
 
-                                // Dashed cyan reference line for Panel Estimated DPS
                                 if panel_dps > 0.0 {
-                                    let ref_y = plot.bottom() - ((panel_dps / y_max).clamp(0.0, 1.0) as f32) * plot.height();
+                                    let ref_y = plot.bottom()
+                                        - ((panel_dps / y_max).clamp(0.0, 1.0) as f32) * plot.height();
                                     let mut dx = plot.left();
                                     while dx < plot.right() {
-                                        let seg_end = (dx + 7.0).min(plot.right());
+                                        let seg_end = (dx + 6.0).min(plot.right());
                                         cp.line_segment(
                                             [egui::pos2(dx, ref_y), egui::pos2(seg_end, ref_y)],
-                                            egui::Stroke::new(1.5_f32, ARCANE_CYAN.gamma_multiply(0.9)),
+                                            egui::Stroke::new(1.4_f32, ARCANE_CYAN.gamma_multiply(0.9)),
                                         );
-                                        dx += 12.0;
+                                        dx += 11.0;
                                     }
                                 }
 
-                                // Plot DPS curve with soft translucent ember area fill
                                 if self.dummy_sim.dps_history.len() >= 2 {
-                                    let t_min = self.dummy_sim.dps_history.front().map(|(t, _)| *t).unwrap_or(0.0);
-                                    let t_max = self.dummy_sim.dps_history.back().map(|(t, _)| *t).unwrap_or(1.0).max(t_min + 5.0);
+                                    let t_min = self
+                                        .dummy_sim
+                                        .dps_history
+                                        .front()
+                                        .map(|(t, _)| *t)
+                                        .unwrap_or(0.0);
+                                    let t_max = self
+                                        .dummy_sim
+                                        .dps_history
+                                        .back()
+                                        .map(|(t, _)| *t)
+                                        .unwrap_or(1.0)
+                                        .max(t_min + 5.0);
                                     let span = (t_max - t_min).max(1.0);
                                     let pts: Vec<egui::Pos2> = self
                                         .dummy_sim
                                         .dps_history
                                         .iter()
                                         .map(|(t, v)| {
-                                            let x = plot.left() + (((t - t_min) / span) as f32) * plot.width();
-                                            let y = plot.bottom() - ((v / y_max).clamp(0.0, 1.0) as f32) * plot.height();
+                                            let x = plot.left()
+                                                + (((t - t_min) / span) as f32) * plot.width();
+                                            let y = plot.bottom()
+                                                - ((v / y_max).clamp(0.0, 1.0) as f32) * plot.height();
                                             egui::pos2(x, y)
                                         })
                                         .collect();
-
-                                    // Area fill quads beneath each curve segment
                                     let fill_col = egui::Color32::from_rgba_unmultiplied(245, 130, 42, 34);
                                     for seg in pts.windows(2) {
-                                        let p0 = seg[0];
-                                        let p1 = seg[1];
-                                        let b1 = egui::pos2(p1.x, plot.bottom());
-                                        let b0 = egui::pos2(p0.x, plot.bottom());
                                         cp.add(egui::Shape::convex_polygon(
-                                            vec![p0, p1, b1, b0],
+                                            vec![
+                                                seg[0],
+                                                seg[1],
+                                                egui::pos2(seg[1].x, plot.bottom()),
+                                                egui::pos2(seg[0].x, plot.bottom()),
+                                            ],
                                             fill_col,
                                             egui::Stroke::NONE,
                                         ));
                                     }
-
-                                    // Main glowing orange DPS polyline + live tip dot
                                     if let Some(&last_pt) = pts.last() {
-                                        cp.add(egui::Shape::line(pts, egui::Stroke::new(2.4_f32, EMBER_ORANGE)));
-                                        cp.circle_filled(last_pt, 4.0, EMBER_GOLD);
+                                        cp.add(egui::Shape::line(pts, egui::Stroke::new(2.2_f32, EMBER_ORANGE)));
+                                        cp.circle_filled(last_pt, 3.6, EMBER_GOLD);
                                     }
                                 } else {
                                     cp.text(
                                         plot.center(),
                                         egui::Align2::CENTER_CENTER,
                                         "點擊「開始打樁」即時繪製 DPS 曲線",
-                                        scaled_font(ui, 12.5),
+                                        scaled_font(ui, 11.2),
                                         TEXT_MUTED,
                                     );
                                 }
 
-                                // Bottom X axis hint
                                 cp.text(
-                                    egui::pos2(plot.right(), chart_rect.bottom() - 4.0),
+                                    egui::pos2(plot.right(), chart_rect.bottom() - 2.0),
                                     egui::Align2::RIGHT_BOTTOM,
-                                    format!("累計 {:.1} 秒", self.dummy_sim.elapsed_sec),
-                                    scaled_font(ui, 10.5),
+                                    format!(
+                                        "累計 {:.1}s · 疊傷倍率 ×{:.2}",
+                                        self.dummy_sim.elapsed_sec, self.dummy_sim.last_ramp_mult
+                                    ),
+                                    scaled_font(ui, 9.8),
                                     TEXT_MUTED,
                                 );
                             });
+                    },
+                );
+            });
+
+            ui.add_space(6.0);
+
+            // 4. ⭐ 新增核心區塊：實戰狀態與疊加監控（可捲動防 1180×720 溢位）
+            let monitor_h = (ui.available_height() - 40.0).max(96.0);
+            egui::Frame::none()
+                .fill(egui::Color32::from_rgb(15, 20, 30))
+                .stroke(egui::Stroke::new(1.1_f32, STEEL_BORDER.gamma_multiply(0.85)))
+                .rounding(egui::Rounding::same(6.0))
+                .inner_margin(egui::Margin::symmetric(9.0, 6.0))
+                .show(ui, |ui| {
+                    let mw = (inner_w - 20.0).max(320.0);
+                    ui.set_min_size(egui::vec2(mw, (monitor_h - 14.0).max(76.0)));
+                    ui.set_max_size(egui::vec2(mw, (monitor_h - 14.0).max(76.0)));
+
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.colored_label(
+                            EMBER_GOLD,
+                            egui::RichText::new("◆ 實戰狀態與疊加監控")
+                                .size(scaled_size(ui, 11.5))
+                                .strong(),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new("亮色＝生效中 · 虛線＝未生效／達上限")
+                                    .size(scaled_size(ui, 9.8))
+                                    .color(TEXT_MUTED),
+                            )
+                            .truncate(),
+                        );
+                    });
+                    ui.add_space(3.0);
+
+                    egui::ScrollArea::vertical()
+                        .id_salt("dummy_status_monitor_scroll")
+                        .auto_shrink([false, false])
+                        .max_height((monitor_h - 36.0).max(56.0))
+                        .show(ui, |ui| {
+                            ui.set_max_width((mw - 10.0).max(280.0));
+                            self.ui_dummy_status_monitor_body(ui, &res, (mw - 14.0).max(260.0));
                         });
                 });
 
-                ui.add_space(10.0);
+            ui.add_space(6.0);
 
-                // 4. Bottom Control Bar (Play/Pause, Reset, 1x/5x Speed, Dummy Level Selector)
-                ui.horizontal(|ui| {
-                    let toggle_txt = if self.dummy_sim.running { "⏸ 暫停" } else { "▶ 開始打樁" };
-                    let toggle_btn = egui::Button::new(
-                        egui::RichText::new(toggle_txt)
-                            .size(scaled_size(ui, 13.0))
-                            .color(TEXT_LIGHT)
-                            .strong(),
-                    )
-                    .fill(if self.dummy_sim.running {
-                        egui::Color32::from_rgb(76, 52, 24)
+            // 5. Bottom Control Bar（wrapped 防最小視窗/大字體溢位）
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                let toggle_txt = if self.dummy_sim.running { "⏸ 暫停" } else { "▶ 開始打樁" };
+                let toggle_btn = egui::Button::new(
+                    egui::RichText::new(toggle_txt)
+                        .size(scaled_size(ui, 12.0))
+                        .color(TEXT_LIGHT)
+                        .strong(),
+                )
+                .fill(if self.dummy_sim.running {
+                    egui::Color32::from_rgb(76, 52, 24)
+                } else {
+                    egui::Color32::from_rgb(24, 96, 62)
+                })
+                .stroke(egui::Stroke::new(
+                    1.3_f32,
+                    if self.dummy_sim.running { EMBER_GOLD } else { GREEN_UP },
+                ))
+                .rounding(egui::Rounding::same(5.0));
+                if ui.add(toggle_btn).clicked() {
+                    self.dummy_sim.running = !self.dummy_sim.running;
+                    self.dummy_sim.last_frame_time = if self.dummy_sim.running {
+                        Some(Instant::now())
                     } else {
-                        egui::Color32::from_rgb(24, 96, 62)
-                    })
-                    .stroke(egui::Stroke::new(
-                        1.4_f32,
-                        if self.dummy_sim.running { EMBER_GOLD } else { GREEN_UP },
-                    ))
-                    .rounding(egui::Rounding::same(6.0));
-                    if ui.add(toggle_btn).clicked() {
-                        self.dummy_sim.running = !self.dummy_sim.running;
-                        self.dummy_sim.last_frame_time = if self.dummy_sim.running {
-                            Some(Instant::now())
-                        } else {
-                            None
-                        };
+                        None
+                    };
+                }
+                ui.checkbox(&mut self.dummy_sim.enable_resource_sim, "耗血/耗藍實戰模擬");
+                if ui.button("↺ 重置木樁").clicked() {
+                    self.dummy_sim.reset();
+                }
+                ui.separator();
+                ui.colored_label(TEXT_MUTED, "倍速:");
+                for &(mult, lbl) in &[(1.0_f32, "1x"), (5.0_f32, "5x")] {
+                    let selected = (self.dummy_sim.speed_mult - mult).abs() < 0.01;
+                    if ui.selectable_label(selected, lbl).clicked() {
+                        self.dummy_sim.speed_mult = mult;
                     }
-                    ui.add_space(4.0);
-                    ui.checkbox(&mut self.dummy_sim.enable_resource_sim, "耗血/耗藍實戰模擬");
-
-                    if ui.button("↺ 重置木樁").clicked() {
-                        self.dummy_sim.reset();
-                    }
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        for &(mult, lbl) in &[(5.0_f32, "5x"), (1.0_f32, "1x")] {
-                            let selected = (self.dummy_sim.speed_mult - mult).abs() < 0.01;
-                            if ui.selectable_label(selected, lbl).clicked() {
-                                self.dummy_sim.speed_mult = mult;
-                            }
-                        }
-                        ui.colored_label(TEXT_MUTED, "倍速:");
-                    });
-                });
+                }
             });
+        });
 
-        close
+        if close {
+            self.dummy_sim.dock_open = false;
+            self.dummy_sim.running = false;
+            self.dummy_sim.last_frame_time = None;
+        }
+    }
+
+    /// 繪製實戰狀態徽章（亮色 vs 低飽和灰底虛線；直接以 galley + painter 配置，避免 horizontal_wrapped 內 Frame 繼承橫向排版破版）
+    fn draw_dummy_status_badge(
+        ui: &mut egui::Ui,
+        text: &str,
+        active: bool,
+        accent: egui::Color32,
+        tooltip: &str,
+    ) {
+        let fill = if active {
+            accent.gamma_multiply(0.18)
+        } else {
+            egui::Color32::from_rgb(21, 25, 34)
+        };
+        let text_col = if active { TEXT_LIGHT } else { TEXT_MUTED };
+        let stroke_col = if active {
+            accent
+        } else {
+            STEEL_BORDER.gamma_multiply(0.65)
+        };
+        let font_id = scaled_font(ui, 10.3);
+        let galley = ui.painter().layout_no_wrap(text.to_string(), font_id, text_col);
+        let pad = egui::vec2(6.0, 2.5);
+        let desired = galley.size() + pad * 2.0;
+        let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::hover());
+        let p = ui.painter();
+        p.rect_filled(rect, egui::Rounding::same(4.0), fill);
+        if active {
+            p.rect_stroke(
+                rect,
+                egui::Rounding::same(4.0),
+                egui::Stroke::new(1.0_f32, stroke_col),
+            );
+        } else {
+            let stroke = egui::Stroke::new(1.0_f32, stroke_col);
+            let mut x = rect.left() + 2.0;
+            while x < rect.right() - 2.0 {
+                let x2 = (x + 4.0).min(rect.right() - 2.0);
+                p.line_segment([egui::pos2(x, rect.top()), egui::pos2(x2, rect.top())], stroke);
+                p.line_segment([egui::pos2(x, rect.bottom()), egui::pos2(x2, rect.bottom())], stroke);
+                x += 7.0;
+            }
+            let mut y = rect.top() + 2.0;
+            while y < rect.bottom() - 2.0 {
+                let y2 = (y + 4.0).min(rect.bottom() - 2.0);
+                p.line_segment([egui::pos2(rect.left(), y), egui::pos2(rect.left(), y2)], stroke);
+                p.line_segment([egui::pos2(rect.right(), y), egui::pos2(rect.right(), y2)], stroke);
+                y += 7.0;
+            }
+        }
+        p.galley(rect.min + pad, galley, text_col);
+        if !tooltip.is_empty() {
+            resp.on_hover_text(tooltip);
+        }
+    }
+
+    /// 實戰狀態與疊加監控三區內容：① 狀態與詛咒徽章 / ② 激發與防護觸發覆蓋率 / ③ 近 4 秒動態疊加進度條
+    fn ui_dummy_status_monitor_body(
+        &self,
+        ui: &mut egui::Ui,
+        res: &crate::calculator::DpsResult,
+        content_w: f32,
+    ) {
+        let sh = &res.sheet;
+
+        // ① 生效狀態與詛咒
+        ui.colored_label(
+            TEXT_MUTED,
+            egui::RichText::new("① 生效狀態與詛咒").size(scaled_size(ui, 10.5)).strong(),
+        );
+        ui.add_space(2.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(5.0, 4.0);
+
+            // 詛咒清單 + 上限／被擠掉提示
+            let curse_sys = &sh.curse_system;
+            let curse_active_cnt = curse_sys.active_curses.len();
+            if curse_active_cnt == 0 {
+                Self::draw_dummy_status_badge(
+                    ui,
+                    &format!("未生效詛咒 0/{}", curse_sys.max_curses.max(1)),
+                    false,
+                    egui::Color32::from_rgb(176, 118, 255),
+                    "目前構築未檢測到自動／光環／主動詛咒來源。",
+                );
+            } else {
+                for c in &curse_sys.active_curses {
+                    let tip = format!(
+                        "{}（Lv.{} · {}）\n來源：{}\n敵人額外承受傷害：+{:.1}%",
+                        c.kind.label_zh(),
+                        c.effective_level,
+                        if c.is_aura { "光環" } else { "觸發/主動" },
+                        c.source_note,
+                        c.taken_pct
+                    );
+                    Self::draw_dummy_status_badge(
+                        ui,
+                        &format!("詛咒：{} +{:.0}%", c.kind.label_zh(), c.taken_pct),
+                        true,
+                        egui::Color32::from_rgb(176, 118, 255),
+                        &tip,
+                    );
+                }
+                if curse_active_cnt >= curse_sys.max_curses.max(1) {
+                    Self::draw_dummy_status_badge(
+                        ui,
+                        &format!("詛咒上限 {}/{}", curse_active_cnt, curse_sys.max_curses.max(1)),
+                        false,
+                        STEEL_BORDER,
+                        "已達目前構築的敵人詛咒數量上限，額外詛咒將無法同時生效。",
+                    );
+                }
+            }
+            for dc in &curse_sys.dropped_curses {
+                Self::draw_dummy_status_badge(
+                    ui,
+                    &format!("被截斷：{}", dc.kind.label_zh()),
+                    false,
+                    egui::Color32::from_rgb(220, 120, 80),
+                    &format!(
+                        "{}（Lv.{}）\n原因：{}\n來源：{}",
+                        dc.kind.label_zh(),
+                        dc.effective_level,
+                        dc.dropped_reason.as_deref().unwrap_or("超出詛咒上限"),
+                        dc.source_note
+                    ),
+                );
+            }
+
+            // 三大祝福
+            let bless = &sh.blessing_system;
+            for (name, st, col) in [
+                ("聚能祝福", &bless.focus, egui::Color32::from_rgb(90, 168, 255)),
+                ("靈動祝福", &bless.agility, egui::Color32::from_rgb(74, 210, 148)),
+                ("堅韌祝福", &bless.tenacity, egui::Color32::from_rgb(235, 168, 72)),
+            ] {
+                let active = st.has_source && st.active_stacks > 0;
+                let tip = if !st.has_source {
+                    format!("目前構築未檢測到「{}」來源。", name)
+                } else {
+                    format!("{}：目前 {}/{} 層", name, st.active_stacks, st.max_stacks)
+                };
+                Self::draw_dummy_status_badge(
+                    ui,
+                    &format!("{} {}/{}", name, st.active_stacks, st.max_stacks),
+                    active,
+                    col,
+                    &tip,
+                );
+            }
+
+            // 戰意
+            let fv = &sh.fervor_system;
+            let fv_active = fv.active();
+            let fv_tip = if !fv.has_source {
+                "目前構築未檢測到戰意值產出手段。".to_string()
+            } else {
+                format!("戰意值 {:.0} · 戰意效果 {:+.0}%", fv.rating, fv.effect_pct)
+            };
+            Self::draw_dummy_status_badge(
+                ui,
+                &format!("戰意 {:.0}", fv.rating),
+                fv_active,
+                egui::Color32::from_rgb(255, 128, 86),
+                &fv_tip,
+            );
+
+            // 攻擊激進 / 法術激進 / 迅捷
+            let bf = &sh.buffs_system;
+            for (name, st, col) in [
+                ("攻擊激進", &bf.attack_aggression, EMBER_ORANGE),
+                ("法術激進", &bf.spell_aggression, egui::Color32::from_rgb(138, 178, 255)),
+                ("迅捷", &bf.quickness, ARCANE_CYAN),
+            ] {
+                let tip = if st.active {
+                    format!("{} 已生效（效果 {:+.0}%）\n{}", name, st.effect_pct, st.source_notes.join(" / "))
+                } else if !st.pending_conditional_notes.is_empty() {
+                    format!("{} 有條件來源但未滿足：\n{}", name, st.pending_conditional_notes.join("\n"))
+                } else {
+                    format!("目前構築未檢測到「{}」來源。", name)
+                };
+                let label = if st.active && st.effect_pct.abs() > 0.1 {
+                    format!("{} {:+.0}%", name, st.effect_pct)
+                } else {
+                    name.to_string()
+                };
+                Self::draw_dummy_status_badge(ui, &label, st.active, col, &tip);
+            }
+
+            // 冰結 / 冰封
+            Self::draw_dummy_status_badge(
+                ui,
+                &format!("冰結 +{:.0}% 冰承", sh.frostbite_cold_taken_pct),
+                sh.frostbite_active,
+                egui::Color32::from_rgb(104, 210, 255),
+                &format!(
+                    "冰結值 {:.0} / 上限 {:.0}（效果 {:+.0}%）",
+                    sh.frostbite_rating, sh.frostbite_hard_cap, sh.frostbite_effect_pct
+                ),
+            );
+            if sh.freeze_active {
+                Self::draw_dummy_status_badge(
+                    ui,
+                    "冰封 · 生效",
+                    true,
+                    egui::Color32::from_rgb(160, 232, 255),
+                    "目標目前處於冰封狀態。",
+                );
+            }
+        });
+
+        ui.add_space(6.0);
+
+        // ② 激發／防護技能觸發與覆蓋率
+        ui.colored_label(
+            TEXT_MUTED,
+            egui::RichText::new(format!(
+                "② 激發／防護觸發與覆蓋率（主動激發 {} · 防護 {} · 詛咒 {}）",
+                sh.active_empower_skill_count,
+                sh.active_defensive_skill_count,
+                sh.active_curse_skill_count
+            ))
+            .size(scaled_size(ui, 10.5))
+            .strong(),
+        );
+        ui.add_space(2.0);
+        if sh.empower_triggers.is_empty() {
+            Self::draw_dummy_status_badge(
+                ui,
+                "未檢測到激發／防護觸發來源（主動激發 ×0）",
+                false,
+                STEEL_BORDER,
+                "裝備「前人未抵之境」（武仙座星耀／盾牌座星耀）或啟用主動激發／防護技能後，將於此顯示觸發等級與覆蓋率。",
+            );
+        } else {
+            let gap = 6.0_f32;
+            let card_w = ((content_w - gap - 6.0) * 0.5).floor().max(120.0);
+            for chunk in sh.empower_triggers.chunks(2) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for trig in chunk {
+                        let up_col = if !trig.active {
+                            TEXT_MUTED
+                        } else if trig.uptime_pct >= 99.5 {
+                            GREEN_UP
+                        } else {
+                            EMBER_GOLD
+                        };
+                        let border_col = if trig.active {
+                            up_col.gamma_multiply(0.65)
+                        } else {
+                            STEEL_DARK
+                        };
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(card_w, 36.0),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.set_min_width(card_w);
+                                ui.set_max_width(card_w);
+                                let resp = egui::Frame::none()
+                                    .fill(up_col.gamma_multiply(0.08))
+                                    .stroke(egui::Stroke::new(1.0_f32, border_col))
+                                    .rounding(egui::Rounding::same(4.0))
+                                    .inner_margin(egui::Margin::symmetric(6.0, 3.0))
+                                    .show(ui, |ui| {
+                                        let ciw = (card_w - 16.0).max(96.0);
+                                        ui.set_min_width(ciw);
+                                        ui.set_max_width(ciw);
+                                        let badge_w = 56.0_f32.min(ciw * 0.36);
+                                        let name_w = (ciw - badge_w - 4.0).max(48.0);
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 4.0;
+                                            ui.allocate_ui_with_layout(
+                                                egui::vec2(name_w, 15.0),
+                                                egui::Layout::left_to_right(egui::Align::Center),
+                                                |ui| {
+                                                    ui.set_max_width(name_w);
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            egui::RichText::new(format!(
+                                                                "{}：{} Lv.{}",
+                                                                trig.source, trig.name, trig.level
+                                                            ))
+                                                            .size(scaled_size(ui, 10.0))
+                                                            .color(TEXT_LIGHT)
+                                                            .strong(),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                },
+                                            );
+                                            ui.allocate_ui_with_layout(
+                                                egui::vec2(badge_w, 15.0),
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.set_max_width(badge_w);
+                                                    let lbl = if trig.uptime_pct >= 99.5 {
+                                                        "100%".to_string()
+                                                    } else {
+                                                        format!("{:.0}%", trig.uptime_pct)
+                                                    };
+                                                    ui.colored_label(
+                                                        up_col,
+                                                        egui::RichText::new(lbl)
+                                                            .size(scaled_size(ui, 9.8))
+                                                            .monospace()
+                                                            .strong(),
+                                                    );
+                                                },
+                                            );
+                                        });
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(&trig.effect_summary)
+                                                    .size(scaled_size(ui, 9.5))
+                                                    .color(TEXT_MUTED),
+                                            )
+                                            .truncate(),
+                                        );
+                                    })
+                                    .response;
+                                let tip = if let Some(ref reason) = trig.inactive_reason {
+                                    format!("{}：{}（未生效：{reason}）", trig.source, trig.name)
+                                } else {
+                                    format!(
+                                        "{}：{} Lv.{}\n覆蓋率：{:.0}%\n效果：{}",
+                                        trig.source, trig.name, trig.level, trig.uptime_pct, trig.effect_summary
+                                    )
+                                };
+                                resp.on_hover_text(tip);
+                            },
+                        );
+                    }
+                });
+                ui.add_space(3.0);
+            }
+        }
+
+        ui.add_space(6.0);
+
+        // ③ 動態疊加進度條（近 4 秒真實消耗視窗）
+        let (actual_4s_m, actual_4s_l) = self.dummy_sim.recent_spend_in_window(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 2.0);
+            ui.colored_label(
+                TEXT_MUTED,
+                egui::RichText::new("③ 動態疊加進度（近 4 秒真實消耗視窗）")
+                    .size(scaled_size(ui, 10.5))
+                    .strong(),
+            );
+            ui.colored_label(
+                ARCANE_CYAN,
+                egui::RichText::new(format!(
+                    "耗藍 {:.0}/{:.0} · 耗血 {:.0}/{:.0}",
+                    actual_4s_m, sh.recent_4s_mana_spent, actual_4s_l, sh.recent_4s_life_spent
+                ))
+                .size(scaled_size(ui, 9.8))
+                .monospace(),
+            );
+        });
+        ui.add_space(2.0);
+
+        if sh.dynamic_stacks.is_empty() {
+            Self::draw_dummy_status_badge(
+                ui,
+                "目前未檢測到「最近 X 秒耗藍／耗血」疊傷詞條",
+                false,
+                STEEL_BORDER,
+                "裝備冰川魔盾、暴君的鐵腕、生息代償等消耗疊傷詞條後，將於此即時顯示近 4 秒實耗進度與是否達上限。",
+            );
+        } else {
+            let row_outer_w = (content_w - 6.0).max(200.0);
+            for ds in &sh.dynamic_stacks {
+                let (actual_spent, cur_stacks, ratio) = self.dummy_sim.eval_dynamic_stack(ds);
+                let is_uncapped = ds.stack_cap.is_none() && ds.value_cap.is_none();
+                let bar_col = if ds.resource == "life" {
+                    egui::Color32::from_rgb(218, 76, 84)
+                } else if cur_stacks <= 0.0 {
+                    STEEL_BORDER
+                } else if ratio >= 0.99 {
+                    if is_uncapped { ARCANE_CYAN } else { EMBER_GOLD }
+                } else {
+                    egui::Color32::from_rgb(76, 178, 255)
+                };
+
+                let tag = if let Some(cap) = ds.stack_cap {
+                    format!("上限 {:.0} 層", cap)
+                } else if let Some(vcap) = ds.value_cap {
+                    format!("數值上限 {:.0}%", vcap.abs())
+                } else {
+                    "無上限".to_string()
+                };
+                let status_rhs = if ds.steady_stacks <= 0.0 && cur_stacks <= 0.0 {
+                    "0 層".to_string()
+                } else if is_uncapped {
+                    format!("{:.0}/{:.0}層({:.0}%)", cur_stacks, ds.steady_stacks, ratio * 100.0)
+                } else {
+                    format!(
+                        "{:.0}/{:.0}層({:.0}%)",
+                        cur_stacks,
+                        ds.stack_cap.unwrap_or(ds.steady_stacks).max(1.0),
+                        (ratio * 100.0).min(100.0)
+                    )
+                };
+
+                let row_resp = egui::Frame::none()
+                    .fill(egui::Color32::from_rgb(20, 26, 38))
+                    .stroke(egui::Stroke::new(0.8_f32, STEEL_DARK))
+                    .rounding(egui::Rounding::same(4.0))
+                    .inner_margin(egui::Margin::symmetric(6.0, 4.0))
+                    .show(ui, |ui| {
+                        let riw = (row_outer_w - 14.0).max(180.0);
+                        ui.set_min_width(riw);
+                        ui.set_max_width(riw);
+                        let rhs_w = 112.0_f32.min(riw * 0.42);
+                        let lhs_w = (riw - rhs_w - 6.0).max(60.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(lhs_w, 15.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.set_max_width(lhs_w);
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(format!("{} [{}]", ds.source, tag))
+                                                .size(scaled_size(ui, 10.0))
+                                                .color(if is_uncapped { ARCANE_CYAN } else { EMBER_GOLD })
+                                                .strong(),
+                                        )
+                                        .truncate(),
+                                    );
+                                },
+                            );
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(rhs_w, 15.0),
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.set_max_width(rhs_w);
+                                    ui.colored_label(
+                                        TEXT_LIGHT,
+                                        egui::RichText::new(status_rhs)
+                                            .size(scaled_size(ui, 9.6))
+                                            .monospace(),
+                                    );
+                                },
+                            );
+                        });
+                        let (bar_rect, _) = ui.allocate_exact_size(
+                            egui::vec2(riw, 8.0),
+                            egui::Sense::hover(),
+                        );
+                        let p = ui.painter_at(bar_rect);
+                        p.rect_filled(bar_rect, 3.0, egui::Color32::from_rgb(28, 34, 46));
+                        let fill_frac = ratio.clamp(0.0, 1.0) as f32;
+                        p.rect_filled(
+                            egui::Rect::from_min_size(
+                                bar_rect.min,
+                                egui::vec2(bar_rect.width() * fill_frac, bar_rect.height()),
+                            ),
+                            3.0,
+                            bar_col,
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!(
+                                    "穩態：{} · 實耗 {:.0}/{:.0}（近 {:.0}s）",
+                                    ds.steady_value_summary,
+                                    actual_spent,
+                                    ds.steady_spent_abs,
+                                    ds.window_secs
+                                ))
+                                .size(scaled_size(ui, 9.4))
+                                .color(TEXT_MUTED),
+                            )
+                            .truncate(),
+                        );
+                    })
+                    .response;
+
+                let tip = format!(
+                    "來源：{}\n原詞條：{}\n近 {:.0}s 實耗：{:.0} / 回魔穩態估算：{:.0}\n目前層數：{:.0}（穩態 {:.0} 層）\n穩態總增益：{}\n上限說明：{}",
+                    ds.source,
+                    ds.rule_text,
+                    ds.window_secs,
+                    actual_spent,
+                    ds.steady_spent_abs,
+                    cur_stacks,
+                    ds.steady_stacks,
+                    ds.steady_value_summary,
+                    if is_uncapped {
+                        "無層數上限（分母取目前配裝回魔穩態上限，爆發期可短暫超過 100%）"
+                    } else if ds.has_value_cap_hit {
+                        "已達該詞條的數值／層數上限"
+                    } else {
+                        "有上限（受目前消耗速率或層數上限限制）"
+                    }
+                );
+                row_resp.on_hover_text(tip);
+                ui.add_space(3.0);
+            }
+        }
     }
 
     /// 獨立分頁 1：神格石板（滿版設計，精準填滿右側與下方空間且絕不超出版面）
