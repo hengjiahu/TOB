@@ -1,7 +1,7 @@
+pub mod analysis_prompt;
 pub mod app;
 pub mod assets;
 pub mod calculator;
-pub mod capture;
 pub mod effects;
 pub mod follower_ui;
 pub mod gear_ui;

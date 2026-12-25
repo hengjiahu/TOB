@@ -5,15 +5,16 @@ use crate::assets::{
     PASSIVE_SKILL_FILTER_TAGS, SKILL_FILTER_TAGS,
 };
 use crate::gear_ui::{show_gear_editor_modal, GearEditorState, GearModalAction};
+use crate::analysis_prompt::{
+    build_diff_section, build_full_analysis_summary as build_prompt_summary, estimate_tokens,
+};
 use crate::calculator::{
     calculate_marginal_gains, compare_builds, support_level_seal_and_aura_summary,
     BucketSourceItem, BuildDiff, MarginalGainEntry,
 };
-use crate::capture::{capture_clipboard_image_base64, capture_primary_screen_base64};
 use crate::llm::{
-    analyze_build_with_llm_focus, build_analysis_prompt_with_focus,
-    extract_tooltip_lines_from_image, fetch_available_models, test_llm_connection,
-    AnalysisPromptFocus, ConnectionTestResult, LlmConfig, LlmProviderKind,
+    analyze_build_with_llm_focus, build_analysis_prompt_with_focus, fetch_available_models,
+    test_llm_connection, AnalysisPromptFocus, ConnectionTestResult, LlmConfig, LlmProviderKind,
 };
 use crate::models::{
     default_conditions, BuildContext, DamageBucket, EquipmentItem, GearKind, GearSlot,
@@ -918,7 +919,7 @@ pub struct TliDesktopApp {
     analysis_copy_preview_open: bool,
     analysis_last_copied_feedback: String,
 
-    // Async AI Connection Test, Universal Live Model Discovery & Non-blocking OCR
+    // Async AI Connection Test & Universal Live Model Discovery
     show_api_key: bool,
     llm_test_running: bool,
     llm_test_status: Option<Result<String, String>>,
@@ -930,9 +931,6 @@ pub struct TliDesktopApp {
     live_models_search: String,
     live_models_tx: Sender<Result<Vec<String>, String>>,
     live_models_rx: Receiver<Result<Vec<String>, String>>,
-    ocr_running: bool,
-    ocr_tx: Sender<(GearSlot, Result<Vec<String>, String>)>,
-    ocr_rx: Receiver<(GearSlot, Result<Vec<String>, String>)>,
 
     // In-app Feedback Report (direct POST to Google Forms)
     feedback_state: FeedbackReportState,
@@ -1066,7 +1064,6 @@ impl TliDesktopApp {
         let (ai_analysis_tx, ai_analysis_rx) = mpsc::channel();
         let (llm_test_tx, llm_test_rx) = mpsc::channel();
         let (live_models_tx, live_models_rx) = mpsc::channel();
-        let (ocr_tx, ocr_rx) = mpsc::channel();
         let (feedback_tx, feedback_rx) = mpsc::channel();
         let (update_tx, update_rx) = mpsc::channel();
 
@@ -1107,9 +1104,6 @@ impl TliDesktopApp {
             live_models_search: String::new(),
             live_models_tx,
             live_models_rx,
-            ocr_running: false,
-            ocr_tx,
-            ocr_rx,
             feedback_state: FeedbackReportState::default(),
             feedback_tx,
             feedback_rx,
@@ -1618,25 +1612,7 @@ impl TliDesktopApp {
             }
         }
 
-        // 1d. Poll async non-blocking OCR result
-        while let Ok((target_slot, res)) = self.ocr_rx.try_recv() {
-            self.ocr_running = false;
-            match res {
-                Ok(lines) => {
-                    self.gear_editor.load_ocr_result(target_slot, &lines);
-                    self.active_modal = ActiveModal::Equipment(target_slot);
-                    self.status_message = format!(
-                        "OCR 解析完成：共 {} 條詞綴（請於彈窗確認後裝備）。",
-                        self.gear_editor.ocr_preview.len()
-                    );
-                }
-                Err(err) => {
-                    self.status_message = format!("影像解析失敗：{}", err);
-                }
-            }
-        }
-
-        // 1e. Poll async Google Form feedback submission
+        // 1d. Poll async Google Form feedback submission
         while let Ok(res) = self.feedback_rx.try_recv() {
             self.feedback_state.submitting = false;
             match res {
@@ -1802,727 +1778,27 @@ impl TliDesktopApp {
         self.active_modal = ActiveModal::Equipment(slot);
     }
 
-    fn run_image_ocr(
-        &mut self,
-        ctx: &egui::Context,
-        target_slot: GearSlot,
-        img_result: Result<(String, usize, usize), String>,
-    ) {
-        if self.ocr_running {
-            self.status_message = "⏳ 上一次截圖 OCR 仍在解析中，請稍候...".to_string();
-            return;
-        }
-        match img_result {
-            Ok((b64, w, h)) => {
-                if !self.llm_config.is_connected() {
-                    self.status_message =
-                        "尚未設定 AI 連線，請先至「⚙ 設定」填寫 API Key 或啟動本機 Ollama。".to_string();
-                    return;
-                }
-                if !self.llm_config.supports_vision() {
-                    self.status_message = format!(
-                        "目前模型「{}」不支援圖片 OCR，請至「⚙ 設定」切換支援截圖的模型（如 Gemini 3.8 Flash / GPT-5.6 Luna / Claude Sonnet 5.6）。",
-                        self.llm_config.model
-                    );
-                    return;
-                }
-                self.ocr_running = true;
-                self.status_message = format!(
-                    "已擷取影像 ({}x{})，背景透過 {} ({}) 解析中...",
-                    w,
-                    h,
-                    self.llm_config.provider.short_label(),
-                    self.llm_config.model
-                );
-                let cfg = self.llm_config.clone();
-                let tx = self.ocr_tx.clone();
-                let ctx_clone = ctx.clone();
-                std::thread::spawn(move || {
-                    let res = extract_tooltip_lines_from_image(&cfg, &b64);
-                    let _ = tx.send((target_slot, res));
-                    ctx_clone.request_repaint();
-                });
-            }
-            Err(err) => {
-                self.status_message = err;
-            }
-        }
+    fn build_full_analysis_summary(&self, diff: &BuildDiff) -> String {
+        build_prompt_summary(&self.baseline_bd, &self.sandbox_bd, diff, &self.cached_gains)
     }
 
-    fn build_full_analysis_summary(&self, diff: &BuildDiff) -> String {
-        use std::fmt::Write as _;
-
-        let res = &diff.sandbox_result;
-        let b = &res.buckets;
-        let s = &res.sheet;
-        let surv = &res.survival;
-        let src = &res.sources;
-        let mut out = String::with_capacity(4096);
-
-        // ── 一、構築總覽與核心配置 ──
-        let _ = writeln!(out, "【一、構築總覽與核心配置】");
-        let _ = writeln!(
-            out,
-            "- 構築名稱：{}｜英雄：{}（{}，角色 Lv.{}）",
-            self.sandbox_bd.build_name,
-            self.sandbox_bd.hero.hero_name,
-            self.sandbox_bd.hero.trait_name,
-            self.sandbox_bd.hero.effective_character_level(),
-        );
-        let _ = writeln!(
-            out,
-            "- 主技能：{}（基礎 Lv.{} / 有效 Lv.{}，技能等級加成 {:+}）｜標籤：{}",
-            self.sandbox_bd.main_skill.name,
-            s.main_skill_base_level,
-            s.main_skill_effective_level,
-            s.skill_level_bonus,
-            if s.skill_tags.is_empty() {
-                "無"
-            } else {
-                &s.skill_tags
-            },
-        );
-        if !s.main_attr_label.is_empty() {
-            let _ = writeln!(
-                out,
-                "- 主屬性換算：{}（額外增傷 +{:.1}%）",
-                s.main_attr_label, s.main_attr_more_pct
-            );
-        }
-        // 主技能輔助串
-        let main_supports: Vec<String> = self
-            .sandbox_bd
-            .active_skills
-            .first()
-            .map(|slot0| {
-                slot0
-                    .supports
-                    .iter()
-                    .flatten()
-                    .map(|g| format!("{} Lv.{}", g.name, g.level))
-                    .collect()
-            })
-            .unwrap_or_else(|| self.sandbox_bd.main_skill.support_names.clone());
-        let _ = writeln!(
-            out,
-            "- 主技能輔助：{}",
-            if main_supports.is_empty() {
-                "無".to_string()
-            } else {
-                main_supports.join("、")
-            }
-        );
-        if !self.cached_diff.sandbox_result.granted_supports.is_empty() {
-            let granted_strs: Vec<String> = self
-                .cached_diff
-                .sandbox_result
-                .granted_supports
-                .iter()
-                .map(|g| {
-                    if g.effective_level != g.base_level {
-                        format!("{} Lv.{}→Lv.{} [{}]", g.name, g.base_level, g.effective_level, g.source)
-                    } else {
-                        format!("{} Lv.{} [{}]", g.name, g.effective_level, g.source)
-                    }
-                })
-                .collect();
-            let _ = writeln!(out, "- 生效賦予輔助：{}", granted_strs.join("、"));
-        }
-        // 其餘啟用主動技能
-        let other_actives: Vec<String> = self
-            .sandbox_bd
-            .active_skills
-            .iter()
-            .skip(1)
-            .filter(|sk| sk.enabled && !sk.name.trim().is_empty())
-            .map(|sk| {
-                let sups: Vec<String> = sk
-                    .supports
-                    .iter()
-                    .flatten()
-                    .map(|g| g.name.clone())
-                    .collect();
-                if sups.is_empty() {
-                    format!("{} Lv.{}", sk.name, sk.level)
-                } else {
-                    format!("{} Lv.{} [{}]", sk.name, sk.level, sups.join("+"))
-                }
-            })
-            .collect();
-        if !other_actives.is_empty() {
-            let _ = writeln!(out, "- 其他啟用主動技能：{}", other_actives.join("｜"));
-        }
-        // 被動光環狀態
-        let auras: Vec<String> = s
-            .aura_statuses
-            .iter()
-            .filter(|a| a.enabled)
-            .map(|a| {
-                let seal_kind = if a.is_life_seal {
-                    "生命封印"
-                } else {
-                    "魔力封印"
-                };
-                let warn = if a.over_budget {
-                    " ⚠超載未生效"
-                } else if !a.active {
-                    " (未生效)"
-                } else {
-                    ""
-                };
-                format!(
-                    "{} Lv.{}({} {:.1}%, 效果×{:.2}{})",
-                    a.name,
-                    a.effective_level,
-                    seal_kind,
-                    a.actual_seal_pct,
-                    a.aura_effect_mult,
-                    warn
-                )
-            })
-            .collect();
-        if !auras.is_empty() {
-            let _ = writeln!(out, "- 啟用被動光環：{}", auras.join("｜"));
-        }
-        // 啟用戰鬥條件
-        let active_conds: Vec<String> = self
-            .sandbox_bd
-            .conditions
-            .iter()
-            .filter(|c| c.enabled)
-            .map(|c| c.name.clone())
-            .collect();
-        if !active_conds.is_empty() {
-            let _ = writeln!(out, "- 生效戰鬥條件：{}", active_conds.join("、"));
-        }
-
-        // ── 二、DPS 與 8 大傷害乘區完整計算 ──
-        let _ = writeln!(out, "\n【二、DPS 與 8 大傷害乘區完整計算】");
-        let _ = writeln!(
-            out,
-            "- 總估算直擊 DPS：{}（單次均傷 {:.1} × 有效速度 {:.2}/s × 單次命中 {} 次）",
-            format_dps_human(diff.sandbox_dps),
-            res.avg_hit,
-            b.effective_speed,
-            s.hit_count_per_cast.max(1),
-        );
-        if s.estimated_dot_dps > 1.0 {
-            let _ = writeln!(
-                out,
-                "- 持續傷害 (DoT) 估算 DPS：{}",
-                format_dps_human(s.estimated_dot_dps)
-            );
-        }
-        if s.estimated_minion_dps > 1.0 {
-            let _ = writeln!(
-                out,
-                "- 召喚物估算 DPS：{}",
-                format_dps_human(s.estimated_minion_dps)
-            );
-        }
-        if s.spell_burst_max > 0 {
-            let _ = writeln!(
-                out,
-                "- 法術迸發：上限 {} 層｜充能速度 {:.1}%（充能 {:.2}s，約 {:.2} 次/s）",
-                s.spell_burst_max,
-                s.spell_burst_charge_speed_pct,
-                s.spell_burst_charge_time_sec,
-                s.spell_burst_casts_per_sec,
-            );
-        }
-        let _ = writeln!(
-            out,
-            "1. 基礎點傷均值：{:.1}（技能基礎 {:.1} + 附加點傷 {:.1}；物 {:.0}-{:.0} / 火 {:.0}-{:.0} / 冰 {:.0}-{:.0} / 電 {:.0}-{:.0} / 蝕 {:.0}-{:.0}）",
-            b.base_flat_avg,
-            b.skill_flat_avg,
-            b.added_flat_avg,
-            s.added_phys.0,
-            s.added_phys.1,
-            s.added_fire.0,
-            s.added_fire.1,
-            s.added_cold.0,
-            s.added_cold.1,
-            s.added_lightning.0,
-            s.added_lightning.1,
-            s.added_erosion.0,
-            s.added_erosion.1,
-        );
-        let _ = writeln!(
-            out,
-            "2. 傷害加成 Inc（加算）：+{:.1}%（倍率 ×{:.3}）",
-            b.total_inc_pct, b.increased_factor
-        );
-        let _ = writeln!(
-            out,
-            "3. 額外傷害 More（疊乘）：總倍率 ×{:.3}（共 {} 項來源）",
-            b.more_factor,
-            src.more.len()
-        );
-        if !src.more.is_empty() {
-            let more_items: Vec<String> = src
-                .more
-                .iter()
-                .take(16)
-                .map(|it| format!("{}({})", it.source, it.value_text))
-                .collect();
-            let _ = writeln!(out, "   └ More 明細：{}", more_items.join(" × "));
-        }
-        let _ = writeln!(
-            out,
-            "4. 敵人承受傷害 Taken：+{:.1}%（倍率 ×{:.3}）",
-            b.total_taken_pct, b.taken_factor
-        );
-        let uncapped_crit_pct = (s.effective_crit_rating / 100.0).max(0.0);
-        let _ = writeln!(
-            out,
-            "5. 暴擊乘區：有效暴擊率 {:.2}%（未封頂理論 {:.2}%，基礎暴擊值 {:.0} / Inc +{:.0}% / More ×{:.2} / 總暴擊值 {:.0}{}）｜暴擊傷害 {:.1}% → 期望倍率 ×{:.3}",
-            b.effective_crit_chance_pct,
-            uncapped_crit_pct,
-            b.base_crit_rating_sum,
-            b.crit_rating_inc_pct,
-            b.crit_rating_more_factor,
-            s.effective_crit_rating,
-            if s.lucky_crit { "，幸運暴擊" } else { "" },
-            b.effective_crit_damage_pct,
-            b.crit_factor,
-        );
-        let _ = writeln!(
-            out,
-            "6. 雙倍傷害機率：{:.1}%（期望倍率 ×{:.3}）",
-            b.double_damage_chance_pct, b.double_damage_factor
-        );
-        let _ = writeln!(
-            out,
-            "7. 攻擊／施法速度：Inc +{:.1}% / More ×{:.2} → 有效速度 {:.2}/s",
-            b.total_speed_inc_pct, b.speed_more_factor, b.effective_speed
-        );
-        let _ = writeln!(
-            out,
-            "8. 抗性穿透與減抗：總穿透 {:.1}%（火 {:.0}% / 冰 {:.0}% / 電 {:.0}% / 蝕 {:.0}% / 護甲穿透 {:.0}%）｜敵人有效抗性 {:.1}% → 抗性倍率 ×{:.3}",
-            b.total_penetration_pct,
-            s.pen_fire_pct,
-            s.pen_cold_pct,
-            s.pen_lightning_pct,
-            s.pen_erosion_pct,
-            s.pen_armor_pct,
-            b.effective_enemy_res_pct,
-            b.resistance_factor,
-        );
-        if s.lucky_damage || s.very_lucky_damage {
-            let _ = writeln!(
-                out,
-                "- 幸運傷害：{}（期望倍率 ×{:.3}）",
-                if s.very_lucky_damage {
-                    "極度幸運"
-                } else {
-                    "幸運"
-                },
-                s.lucky_damage_mult
-            );
-        }
-        if !s.enemy_debuffs.is_empty() {
-            let _ = writeln!(out, "- 敵人 Debuff：{}", s.enemy_debuffs.join("、"));
-        }
-
-        // ── 三、系統實測：全部邊際收益排行（由高到低） ──
-        let _ = writeln!(
-            out,
-            "\n【三、系統實測：邊際收益排行（由高到低，可直接辨識最缺與最稀釋）】"
-        );
-        if self.cached_gains.is_empty() {
-            let _ = writeln!(out, "- （尚無邊際收益資料，請先點擊計算面板傷害）");
+    fn build_full_analysis_summary_for_focus(
+        &self,
+        diff: &BuildDiff,
+        focus: AnalysisPromptFocus,
+    ) -> String {
+        let base_summary = self.build_full_analysis_summary(diff);
+        if focus == AnalysisPromptFocus::CompareDiff {
+            format!(
+                "{}\n{}",
+                build_diff_section(&self.baseline_bd, &self.sandbox_bd, diff),
+                base_summary
+            )
         } else {
-            for (idx, g) in self.cached_gains.iter().enumerate() {
-                let _ = writeln!(
-                    out,
-                    "- #{} {}：+{:.2}% DPS（+{}）",
-                    idx + 1,
-                    g.label,
-                    g.delta_pct,
-                    format_dps_human(g.delta_dps)
-                );
-            }
+            base_summary
         }
-
-        // ── 四、自動溢出與上限警戒檢測 ──
-        let _ = writeln!(out, "\n【四、自動溢出與上限警戒檢測】");
-        let mut alerts: Vec<String> = Vec::new();
-        if uncapped_crit_pct > 100.5 {
-            alerts.push(format!(
-                "⚠ 暴擊率溢出：理論暴擊率 {:.1}%（超出 100% 上限 {:.1}%，約溢出 {:.0} 點暴擊值）",
-                uncapped_crit_pct,
-                uncapped_crit_pct - 100.0,
-                (s.effective_crit_rating - 10_000.0).max(0.0)
-            ));
-        } else {
-            alerts.push(format!(
-                "- 暴擊率：{:.1}% / 100%（距滿暴差 {:.1}%）",
-                b.effective_crit_chance_pct,
-                (100.0 - b.effective_crit_chance_pct).max(0.0)
-            ));
-        }
-        if b.double_damage_chance_uncapped_pct > 100.05 {
-            alerts.push(format!(
-                "⚠ 雙倍傷害溢出：{:.1}%（總 {:.1}%，超出 100% 上限 {:.1}%）",
-                b.double_damage_chance_pct,
-                b.double_damage_chance_uncapped_pct,
-                b.double_damage_chance_uncapped_pct - 100.0
-            ));
-        } else {
-            alerts.push(format!(
-                "- 雙倍傷害：{:.1}% / 100%（尚有 {:.1}% 空間）",
-                b.double_damage_chance_pct,
-                (100.0 - b.double_damage_chance_pct).max(0.0)
-            ));
-        }
-        for (label, eff, uncapped, cap) in [
-            ("火抗", s.fire_res_pct, s.fire_res_uncapped_pct, s.fire_res_cap),
-            ("冰抗", s.cold_res_pct, s.cold_res_uncapped_pct, s.cold_res_cap),
-            ("電抗", s.lightning_res_pct, s.lightning_res_uncapped_pct, s.lightning_res_cap),
-            ("蝕抗", s.erosion_res_pct, s.erosion_res_uncapped_pct, s.erosion_res_cap),
-        ] {
-            if eff < cap - 0.5 {
-                alerts.push(format!(
-                    "⚠ {}未滿：{:.0}% / 上限 {:.0}%（缺口 {:.0}%）",
-                    label,
-                    eff,
-                    cap,
-                    cap - eff
-                ));
-            } else if uncapped > eff + 0.5 {
-                let overflow = uncapped - eff;
-                if overflow > 15.0 {
-                    alerts.push(format!(
-                        "⚠ {}明顯溢出：{:.0}%({:.0}%) / 上限 {:.0}%（多出 {:.0}%，可挪用詞綴）",
-                        label, eff, uncapped, cap, overflow
-                    ));
-                } else {
-                    alerts.push(format!(
-                        "- {}達標：{:.0}%({:.0}%) / 上限 {:.0}%（超出 {:.0}%）",
-                        label, eff, uncapped, cap, overflow
-                    ));
-                }
-            } else {
-                alerts.push(format!("- {}達標：{:.0}% / 上限 {:.0}%", label, eff, cap));
-            }
-        }
-        if s.attack_block_uncapped_pct > s.block_cap_pct + 0.5
-            || s.spell_block_uncapped_pct > s.block_cap_pct + 0.5
-        {
-            alerts.push(format!(
-                "⚠ 格擋率溢出：攻格 {:.1}%（總 {:.1}%）/ 法格 {:.1}%（總 {:.1}%）（上限 {:.0}%）",
-                s.attack_block_pct,
-                s.attack_block_uncapped_pct,
-                s.spell_block_pct,
-                s.spell_block_uncapped_pct,
-                s.block_cap_pct
-            ));
-        }
-        if s.block_ratio_uncapped_pct > s.block_ratio_cap_pct + 0.5 {
-            alerts.push(format!(
-                "⚠ 格擋比例溢出：{:.1}%（總 {:.1}%，上限 {:.0}%）",
-                s.block_ratio_pct,
-                s.block_ratio_uncapped_pct,
-                s.block_ratio_cap_pct
-            ));
-        }
-        if s.ailment_avoid_uncapped_pct > 100.5 {
-            alerts.push(format!(
-                "⚠ 避免元素異常溢出：{:.1}%（總 {:.1}%，上限 100%）",
-                s.ailment_avoid_pct,
-                s.ailment_avoid_uncapped_pct
-            ));
-        }
-        if s.armor_phys_mit_raw_pct > 80.5 {
-            alerts.push(format!(
-                "⚠ 護甲物理減免溢出：{:.1}%（總 {:.1}%，上限 80%）",
-                s.armor_phys_mit_pct,
-                s.armor_phys_mit_raw_pct
-            ));
-        }
-        if s.dodge_raw_pct > s.dodge_cap_pct + 0.5 {
-            alerts.push(format!(
-                "⚠ 閃避率溢出：{:.1}%（總 {:.1}%，上限 {:.0}%）",
-                s.attack_dodge_pct,
-                s.dodge_raw_pct,
-                s.dodge_cap_pct
-            ));
-        }
-        for (label, eff, uncapped) in [
-            ("全域傷害減免", s.global_dr_pct, s.global_dr_uncapped_pct),
-            ("物理傷害減免", s.phys_dr_pct, s.phys_dr_uncapped_pct),
-            ("元素傷害減免", s.elem_dr_pct, s.elem_dr_uncapped_pct),
-            ("擊中傷害減免", s.hit_dr_pct, s.hit_dr_uncapped_pct),
-        ] {
-            if uncapped > 90.5 {
-                alerts.push(format!(
-                    "⚠ {}溢出：{:.1}%（總 {:.1}%，超出 90% 上限 {:.1}%）",
-                    label, eff, uncapped, uncapped - 90.0
-                ));
-            }
-        }
-        let over_auras: Vec<&str> = s
-            .aura_statuses
-            .iter()
-            .filter(|a| a.enabled && a.over_budget)
-            .map(|a| a.name.as_str())
-            .collect();
-        if !over_auras.is_empty() {
-            alerts.push(format!(
-                "⚠ 封印超載導致光環失效：{}（魔力封印 {:.1}% / 生命封印 {:.1}% / 封印補償 +{:.1}%）",
-                over_auras.join("、"),
-                s.sealed_mana_pct,
-                s.sealed_life_pct,
-                s.sealed_mana_comp_pct
-            ));
-        } else {
-            alerts.push(format!(
-                "- 魔力/生命封印：魔力 {:.1}% / 生命 {:.1}%（封印補償 +{:.1}%，光環效果 +{:.1}%）",
-                s.sealed_mana_pct, s.sealed_life_pct, s.sealed_mana_comp_pct, s.aura_effect_pct
-            ));
-        }
-        if s.energy_used > s.energy_max {
-            alerts.push(format!(
-                "⚠ 技能能量超載：已用 {} / 上限 {}",
-                s.energy_used, s.energy_max
-            ));
-        } else {
-            alerts.push(format!("- 技能能量：{} / {}", s.energy_used, s.energy_max));
-        }
-        for a in alerts {
-            let _ = writeln!(out, "{}", a);
-        }
-
-        // ── 五、詳細角色屬性與生存防禦（EHP & Max Hit） ──
-        let _ = writeln!(out, "\n【五、詳細角色屬性與生存防禦】");
-        let _ = writeln!(
-            out,
-            "- 三圍屬性：力量 {:.0} / 敏捷 {:.0} / 智慧 {:.0}",
-            s.strength, s.dexterity, s.intelligence
-        );
-        let _ = writeln!(
-            out,
-            "- 資源池：最大生命 {:.0}（Inc +{:.0}% / More +{:.0}%）｜最大護盾 {:.0}（Inc +{:.0}% / More +{:.0}%）｜最大魔力 {:.0}｜總血盾池 {:.0}",
-            s.max_life,
-            s.life_inc_pct,
-            s.life_more_pct,
-            s.max_energy_shield,
-            s.es_inc_pct,
-            s.es_more_pct,
-            s.max_mana,
-            surv.total_pool,
-        );
-        let _ = writeln!(
-            out,
-            "- 護甲與閃避：護甲 {:.0}（物理減傷 {:.1}% / 非物理減傷 {:.1}% / 非物理有效率 {:.0}%）｜閃避 {:.0}（攻閃 {:.1}% / 法閃 {:.1}%）",
-            s.armor,
-            s.armor_phys_mit_pct,
-            s.armor_non_phys_mit_pct,
-            s.non_phys_armor_eff_pct,
-            s.evasion,
-            s.attack_dodge_pct,
-            s.spell_dodge_pct,
-        );
-        let _ = writeln!(
-            out,
-            "- 減傷與格擋：攻格 {:.1}% / 法格 {:.1}%（上限 {:.0}%，格擋比例 {:.0}%{}）｜全局減傷 {:.1}% / 擊中減傷 {:.1}% / 物理減傷 {:.1}% / 元素減傷 {:.1}% / 持續減傷 {:.1}% / 受傷緩衝 {:.1}% / 避免異常 {:.0}%",
-            s.attack_block_pct,
-            s.spell_block_pct,
-            s.block_cap_pct,
-            s.block_ratio_pct,
-            if s.lucky_block { "，幸運格擋" } else { "" },
-            s.global_dr_pct,
-            s.hit_dr_pct,
-            s.phys_dr_pct,
-            s.elem_dr_pct,
-            s.dot_dr_pct,
-            s.damage_buffer_pct,
-            s.ailment_avoid_pct,
-        );
-        if !s.incoming_conv_summary.is_empty() {
-            let _ = writeln!(
-                out,
-                "- 承受傷害轉化：{}",
-                s.incoming_conv_summary.join("、")
-            );
-        }
-        let _ = writeln!(
-            out,
-            "- 有效血量 EHP：物理 {:.0} / 火 {:.0} / 冰 {:.0} / 電 {:.0} / 蝕 {:.0}",
-            surv.ehp_phys, surv.ehp_fire, surv.ehp_cold, surv.ehp_lightning, surv.ehp_erosion
-        );
-        let _ = writeln!(
-            out,
-            "- 單次最大承傷 Max Hit：物理 {:.0} / 火 {:.0} / 冰 {:.0} / 電 {:.0} / 蝕 {:.0}",
-            s.max_hit_phys, s.max_hit_fire, s.max_hit_cold, s.max_hit_lightning, s.max_hit_erosion
-        );
-        let _ = writeln!(
-            out,
-            "- 祝福與戰意：聚能 {}/{}｜靈動 {}/{}｜堅韌 {}/{}｜戰意值 {:.0}（效果 +{:.0}%）",
-            s.focus_blessing_stacks,
-            s.focus_blessing_max,
-            s.agility_blessing_stacks,
-            s.agility_blessing_max,
-            s.tenacity_blessing_stacks,
-            s.tenacity_blessing_max,
-            s.fervor_rating,
-            s.fervor_effect_pct,
-        );
-        let _ = writeln!(
-            out,
-            "- 機能屬性：移速 +{:.0}%（{:.1} m/s）｜技能範圍 +{:.0}%｜投射物數量 {:+}（投射物速度 {:+.0}%）｜冷卻回復 +{:.0}%｜持續時間 +{:.0}%｜收割冷卻 +{:.0}%｜藥劑倍率 ×{:.2}",
-            s.move_speed_total_pct,
-            s.move_speed_mps,
-            s.skill_area_pct,
-            s.projectile_count,
-            s.effective_proj_speed_pct,
-            s.skill_cooldown_pct,
-            s.skill_duration_pct,
-            s.reap_recovery_pct,
-            s.elixir_effect_mult,
-        );
-
-        // ── 六、配裝、追憶、天賦、神格石板、契靈與自訂詞條 ──
-        let _ = writeln!(out, "\n【六、當前配裝與系統配置明細】");
-        let mut gear_count = 0usize;
-        for &slot in GearSlot::all() {
-            if let Some(item) = self.sandbox_bd.equipped.get(&slot) {
-                gear_count += 1;
-                let corr_tag = if item.corroded { "·已侵蝕" } else { "" };
-                let affix_lines: Vec<String> = item
-                    .affixes
-                    .iter()
-                    .map(|a| a.raw_text.trim().to_string())
-                    .filter(|t| !t.is_empty())
-                    .collect();
-                let _ = writeln!(
-                    out,
-                    "- [{}] {}（{}{}）：{}",
-                    slot.label_zh(),
-                    item.name,
-                    item.kind.label_zh(),
-                    corr_tag,
-                    if affix_lines.is_empty() {
-                        "（無詞綴）".to_string()
-                    } else {
-                        affix_lines.join("；")
-                    }
-                );
-            }
-        }
-        if gear_count == 0 {
-            let _ = writeln!(out, "- 裝備：目前尚未裝備任何部位");
-        }
-
-        // 英雄追憶
-        let mems: Vec<String> = self
-            .sandbox_bd
-            .hero
-            .memories
-            .iter()
-            .enumerate()
-            .filter(|(idx, _)| self.sandbox_bd.hero.is_memory_equipped(*idx))
-            .map(|(idx, m)| {
-                let lv = match idx {
-                    0 => "Lv.45",
-                    1 => "Lv.60",
-                    _ => "Lv.75",
-                };
-                let body = m.raw_text.replace('\n', "；");
-                format!("{} {}（{}）", lv, m.name, body)
-            })
-            .collect();
-        if !mems.is_empty() {
-            let _ = writeln!(out, "- 英雄追憶：{}", mems.join("｜"));
-        }
-
-        // 天賦盤
-        let talent_eval = crate::talents::evaluate_talent_board(&self.sandbox_bd.talent_board);
-        if talent_eval.total_points > 0 || !talent_eval.entries.is_empty() {
-            let talent_preview: Vec<String> = talent_eval
-                .entries
-                .iter()
-                .take(12)
-                .map(|(k, v)| format!("{}:{}", k, v))
-                .collect();
-            let more_note = if talent_eval.entries.len() > 12 {
-                format!(" …等共 {} 條", talent_eval.entries.len())
-            } else {
-                String::new()
-            };
-            let _ = writeln!(
-                out,
-                "- 天賦盤（總投入 {} 點）：{}{}",
-                talent_eval.total_points,
-                talent_preview.join("；"),
-                more_note
-            );
-        }
-
-        // 神格石板
-        let slate_eval = crate::slates::evaluate_slate_board(&self.sandbox_bd.slate_board);
-        if !slate_eval.active_entries.is_empty() || !slate_eval.inactive_entries.is_empty() {
-            let active_s: Vec<String> = slate_eval
-                .active_entries
-                .iter()
-                .take(15)
-                .map(|e| e.display_text.clone())
-                .collect();
-            let _ = writeln!(
-                out,
-                "- 神格石板（生效 {} 條 / 失效 {} 條）：{}",
-                slate_eval.active_entries.len(),
-                slate_eval.inactive_entries.len(),
-                active_s.join("；")
-            );
-            if !slate_eval.inactive_entries.is_empty() {
-                let inactive_s: Vec<String> = slate_eval
-                    .inactive_entries
-                    .iter()
-                    .take(6)
-                    .map(|e| {
-                        format!(
-                            "{}({})",
-                            e.display_text,
-                            e.inactive_reason.as_deref().unwrap_or("未生效")
-                        )
-                    })
-                    .collect();
-                let _ = writeln!(out, "  └ ⚠ 失效石板詞條：{}", inactive_s.join("；"));
-            }
-        }
-
-        // 契靈與天命
-        let pact_eval = crate::pacts::evaluate_pact_board(&self.sandbox_bd.pact_board);
-        let active_pacts: Vec<String> = pact_eval
-            .effects
-            .iter()
-            .filter(|e| e.active)
-            .take(12)
-            .map(|e| format!("{}：{}", e.title, e.raw_text.replace('\n', " ")))
-            .collect();
-        if !active_pacts.is_empty() {
-            let _ = writeln!(
-                out,
-                "- 契靈與天命（生效 {} 項）：{}",
-                active_pacts.len(),
-                active_pacts.join("；")
-            );
-        }
-        if !pact_eval.warnings.is_empty() {
-            let _ = writeln!(out, "  └ ⚠ 契靈警告：{}", pact_eval.warnings.join("；"));
-        }
-
-        // 自訂模擬詞條
-        let custom_trimmed = self.sandbox_bd.custom_mods_text.trim();
-        if !custom_trimmed.is_empty() {
-            let _ = writeln!(out, "- 自訂模擬詞條：{}", custom_trimmed.replace('\n', "；"));
-        }
-
-        out
     }
 }
-
 fn item_rarity_color(item: Option<&EquipmentItem>) -> egui::Color32 {
     let Some(it) = item else {
         return STEEL_BORDER;
@@ -2826,64 +2102,8 @@ impl TliDesktopApp {
                                 }
                             }
 
-                            // Right side: OCR + Import/Export
+                            // Right side: Import/Export
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let ai_connected = self.llm_config.is_connected();
-                                let ocr_ready = ai_connected && self.llm_config.supports_vision();
-                                let ocr_enabled = ocr_ready && !self.ocr_running;
-                                let (ocr_icon, ocr_lbl) = if self.ocr_running {
-                                    (crate::ui_icons::IconKind::Hourglass, "OCR 解析中...")
-                                } else if ocr_ready {
-                                    (crate::ui_icons::IconKind::Clipboard, "剪貼簿截圖 OCR")
-                                } else {
-                                    (crate::ui_icons::IconKind::Lock, "剪貼簿截圖 OCR")
-                                };
-                                let ocr_tip = if !ai_connected {
-                                    "截圖 OCR 需先至「設定」連接 AI 模型（API Key 或本機 Ollama）才可使用"
-                                } else if !self.llm_config.supports_vision() {
-                                    "目前選用的 AI 模型僅支援文字，請至「設定」切換支援圖片的模型才可使用截圖 OCR"
-                                } else {
-                                    "正在背景解析截圖中..."
-                                };
-                                let ocr_resp = crate::ui_icons::button(
-                                    ui,
-                                    ocr_icon,
-                                    ocr_lbl,
-                                    14.0,
-                                    scaled_size(ui, 13.0),
-                                    if ocr_enabled {
-                                        TEXT_LIGHT
-                                    } else {
-                                        egui::Color32::from_rgb(154, 168, 188)
-                                    },
-                                    if ocr_enabled {
-                                        egui::Color32::from_rgb(22, 68, 92)
-                                    } else {
-                                        egui::Color32::from_rgb(32, 38, 48)
-                                    },
-                                    egui::Stroke::new(
-                                        1.2_f32,
-                                        if ocr_enabled {
-                                            ARCANE_CYAN
-                                        } else {
-                                            egui::Color32::from_rgb(76, 88, 108)
-                                        },
-                                    ),
-                                    egui::Rounding::same(6.0),
-                                    egui::vec2(10.0, 5.5),
-                                    ocr_enabled,
-                                );
-                                let ocr_resp = if ocr_enabled {
-                                    ocr_resp
-                                } else {
-                                    ocr_resp.on_hover_text(ocr_tip)
-                                };
-                                if ocr_resp.clicked()
-                                {
-                                    let res = capture_clipboard_image_base64();
-                                    self.run_image_ocr(ctx, GearSlot::WeaponMain, res);
-                                }
-
                                 if crate::ui_icons::button(
                                     ui,
                                     crate::ui_icons::IconKind::Save,
@@ -4781,14 +4001,14 @@ impl TliDesktopApp {
                         let lines: Vec<String> =
                             it.affixes.iter().map(|a| format!("• {}", a.raw_text)).collect();
                         format!(
-                            "【{} · {}】{}\n{}\n\n(點擊編輯或 OCR 替換)",
+                            "【{} · {}】{}\n{}\n\n(點擊編輯或替換)",
                             slot.label_zh(),
                             it.kind.label_zh(),
                             it.name,
                             lines.join("\n")
                         )
                     } else {
-                        format!("【{}】空槽位\n點擊開啟傳奇／自製／渴血／OCR 彈窗", slot.label_zh())
+                        format!("【{}】空槽位\n點擊開啟傳奇／自製／渴血／純文字詞條彈窗", slot.label_zh())
                     };
                     if r.on_hover_text(tooltip).clicked() {
                         if is_locked {
@@ -6866,7 +6086,7 @@ impl TliDesktopApp {
     /// 2. 軟體內直連 AI 深度診斷（未連接時僅鎖定此卡片，不阻擋上方複製提示詞）
     fn ui_right_analysis_full(&mut self, ui: &mut egui::Ui, diff: &BuildDiff) {
         let ai_connected = self.llm_config.is_connected();
-        let summary = self.build_full_analysis_summary(diff);
+        let summary = self.build_full_analysis_summary_for_focus(diff, self.analysis_prompt_focus);
 
         // ── 1. 免 Key 一鍵複製提示詞給外部 AI（Gemini / ChatGPT 等網頁版直接貼上） ──
         egui::Frame::none()
@@ -6877,9 +6097,11 @@ impl TliDesktopApp {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    crate::ui_icons::draw_duo(ui, crate::ui_icons::IconKind::Clipboard, 15.0);
                     ui.colored_label(
                         EMBER_GOLD,
-                        egui::RichText::new("📋 一鍵複製 BD 屬性與計算（貼給 AI 問）").strong(),
+                        egui::RichText::new("一鍵複製 BD 數據與診斷提示詞（貼給 AI 問）").strong(),
                     );
                     ui.colored_label(
                         GREEN_UP,
@@ -6890,7 +6112,7 @@ impl TliDesktopApp {
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(
-                            "自動打包完整屬性、8 大乘區、溢出檢查、邊際排行與裝備詞綴，直接貼給網頁版 AI 即可診斷。",
+                            "全量零截斷打包計算基準、10 桶乘區來源、未驗證詞條、續航與完整配裝，內嵌 SS14 防幻覺護欄，直接貼給網頁版 AI 即可診斷。",
                         )
                         .small()
                         .color(TEXT_MUTED),
@@ -6899,28 +6121,39 @@ impl TliDesktopApp {
                 );
                 ui.add_space(6.0);
 
-                // 提問主題選擇膠囊
+                // 提問主題選擇膠囊（雙色向量圖示，零缺字 fallback）
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
                     for &focus in AnalysisPromptFocus::all() {
                         let selected = self.analysis_prompt_focus == focus;
-                        let pill = egui::Button::new(
-                            egui::RichText::new(focus.short_label())
-                                .small()
-                                .color(if selected { EMBER_GOLD } else { TEXT_LIGHT })
-                                .strong(),
-                        )
-                        .fill(if selected {
-                            egui::Color32::from_rgb(56, 42, 22)
-                        } else {
-                            egui::Color32::from_rgb(24, 30, 42)
-                        })
-                        .stroke(egui::Stroke::new(
-                            if selected { 1.3_f32 } else { 0.9_f32 },
-                            if selected { EMBER_GOLD } else { STEEL_BORDER },
-                        ))
-                        .rounding(egui::Rounding::same(4.0));
-                        if ui.add(pill).clicked() {
+                        let icon = match focus {
+                            AnalysisPromptFocus::Comprehensive => crate::ui_icons::IconKind::Target,
+                            AnalysisPromptFocus::DamageMarginal => crate::ui_icons::IconKind::Chart,
+                            AnalysisPromptFocus::CompareDiff => crate::ui_icons::IconKind::Refresh,
+                            AnalysisPromptFocus::OverflowAudit => crate::ui_icons::IconKind::Warn,
+                            AnalysisPromptFocus::SurvivalEhp => crate::ui_icons::IconKind::Shield,
+                        };
+                        let pill = crate::ui_icons::button(
+                            ui,
+                            icon,
+                            focus.short_label(),
+                            12.5,
+                            scaled_size(ui, 11.5),
+                            if selected { EMBER_GOLD } else { TEXT_LIGHT },
+                            if selected {
+                                egui::Color32::from_rgb(56, 42, 22)
+                            } else {
+                                egui::Color32::from_rgb(24, 30, 42)
+                            },
+                            egui::Stroke::new(
+                                if selected { 1.3_f32 } else { 0.9_f32 },
+                                if selected { EMBER_GOLD } else { STEEL_BORDER },
+                            ),
+                            egui::Rounding::same(4.0),
+                            egui::vec2(6.5, 4.0),
+                            true,
+                        );
+                        if pill.clicked() {
                             self.analysis_prompt_focus = focus;
                         }
                     }
@@ -6940,31 +6173,38 @@ impl TliDesktopApp {
                 ui.add_space(6.0);
 
                 // 主按鈕：一鍵複製完整提示詞＋數據
-                let copy_main_btn = egui::Button::new(
-                    egui::RichText::new("📋 一鍵複製完整 BD 數據 ＋ AI 分析提示詞")
-                        .color(TEXT_LIGHT)
-                        .strong(),
-                )
-                .min_size(egui::vec2(ui.available_width(), 30.0))
-                .fill(egui::Color32::from_rgb(82, 52, 18))
-                .stroke(egui::Stroke::new(1.4_f32, EMBER_GOLD))
-                .rounding(egui::Rounding::same(5.0));
-                if ui.add(copy_main_btn).clicked() {
+                let copy_main_btn = crate::ui_icons::button_min_width(
+                    ui,
+                    crate::ui_icons::IconKind::Clipboard,
+                    "一鍵複製完整 BD 數據 ＋ AI 分析提示詞",
+                    14.5,
+                    scaled_size(ui, 12.5),
+                    TEXT_LIGHT,
+                    egui::Color32::from_rgb(82, 52, 18),
+                    egui::Stroke::new(1.4_f32, EMBER_GOLD),
+                    egui::Rounding::same(5.0),
+                    egui::vec2(10.0, 6.5),
+                    ui.available_width(),
+                    true,
+                );
+                if copy_main_btn.clicked() {
                     let prompt =
                         build_analysis_prompt_with_focus(&summary, self.analysis_prompt_focus);
                     let char_cnt = prompt.chars().count();
+                    let tok_cnt = estimate_tokens(&prompt);
                     match copy_text_to_clipboard(&prompt) {
                         Ok(()) => {
                             let msg = format!(
-                                "✅ 已複製「{}」提示詞與完整 BD 數據（約 {} 字），可直接 Ctrl+V 貼給 AI！",
+                                "已複製「{}」提示詞與全量數據（{} 字／預估 ~{} tokens），可直接 Ctrl+V 貼給 AI！",
                                 self.analysis_prompt_focus.short_label(),
-                                char_cnt
+                                char_cnt,
+                                tok_cnt
                             );
                             self.analysis_last_copied_feedback = msg.clone();
                             self.status_message = msg;
                         }
                         Err(err) => {
-                            let msg = format!("❌ 複製失敗：{}", err);
+                            let msg = format!("複製失敗：{}", err);
                             self.analysis_last_copied_feedback = msg.clone();
                             self.status_message = msg;
                         }
@@ -6973,25 +6213,33 @@ impl TliDesktopApp {
 
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
-                    let raw_btn = egui::Button::new(
-                        egui::RichText::new("📄 僅複製純 BD 數據").small().color(TEXT_LIGHT),
-                    )
-                    .fill(egui::Color32::from_rgb(26, 34, 48))
-                    .stroke(egui::Stroke::new(1.0_f32, STEEL_BORDER))
-                    .rounding(egui::Rounding::same(4.0));
-                    if ui.add(raw_btn).clicked() {
+                    let raw_btn = crate::ui_icons::button(
+                        ui,
+                        crate::ui_icons::IconKind::Doc,
+                        "僅複製純 BD 數據",
+                        12.5,
+                        scaled_size(ui, 11.5),
+                        TEXT_LIGHT,
+                        egui::Color32::from_rgb(26, 34, 48),
+                        egui::Stroke::new(1.0_f32, STEEL_BORDER),
+                        egui::Rounding::same(4.0),
+                        egui::vec2(8.0, 4.0),
+                        true,
+                    );
+                    if raw_btn.clicked() {
                         let char_cnt = summary.chars().count();
+                        let tok_cnt = estimate_tokens(&summary);
                         match copy_text_to_clipboard(&summary) {
                             Ok(()) => {
                                 let msg = format!(
-                                    "✅ 已複製純 BD 屬性與計算數據（約 {} 字）。",
-                                    char_cnt
+                                    "已複製純 BD 全量數據（{} 字／預估 ~{} tokens）。",
+                                    char_cnt, tok_cnt
                                 );
                                 self.analysis_last_copied_feedback = msg.clone();
                                 self.status_message = msg;
                             }
                             Err(err) => {
-                                let msg = format!("❌ 複製失敗：{}", err);
+                                let msg = format!("複製失敗：{}", err);
                                 self.analysis_last_copied_feedback = msg.clone();
                                 self.status_message = msg;
                             }
@@ -6999,43 +6247,60 @@ impl TliDesktopApp {
                     }
 
                     let preview_label = if self.analysis_copy_preview_open {
-                        "🔼 收起預覽"
+                        "收起預覽"
                     } else {
-                        "👁 預覽複製內容"
+                        "預覽複製內容"
                     };
-                    let prev_btn = egui::Button::new(
-                        egui::RichText::new(preview_label).small().color(TEXT_LIGHT),
-                    )
-                    .fill(egui::Color32::from_rgb(26, 34, 48))
-                    .stroke(egui::Stroke::new(1.0_f32, STEEL_BORDER))
-                    .rounding(egui::Rounding::same(4.0));
-                    if ui.add(prev_btn).clicked() {
+                    let prev_btn = crate::ui_icons::button(
+                        ui,
+                        crate::ui_icons::IconKind::Eye,
+                        preview_label,
+                        12.5,
+                        scaled_size(ui, 11.5),
+                        TEXT_LIGHT,
+                        egui::Color32::from_rgb(26, 34, 48),
+                        egui::Stroke::new(1.0_f32, STEEL_BORDER),
+                        egui::Rounding::same(4.0),
+                        egui::vec2(8.0, 4.0),
+                        true,
+                    );
+                    if prev_btn.clicked() {
                         self.analysis_copy_preview_open = !self.analysis_copy_preview_open;
                     }
                 });
 
                 if !self.analysis_last_copied_feedback.is_empty() {
                     ui.add_space(4.0);
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(&self.analysis_last_copied_feedback)
-                                .small()
-                                .color(
-                                    if self.analysis_last_copied_feedback.starts_with('✅') {
-                                        GREEN_UP
-                                    } else {
-                                        EMBER_ORANGE
-                                    },
-                                ),
-                        )
-                        .wrap(),
-                    );
+                    let ok = self.analysis_last_copied_feedback.starts_with("已複製");
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        crate::ui_icons::draw(
+                            ui,
+                            if ok {
+                                crate::ui_icons::IconKind::Check
+                            } else {
+                                crate::ui_icons::IconKind::Cross
+                            },
+                            12.5,
+                            if ok { GREEN_UP } else { EMBER_ORANGE },
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&self.analysis_last_copied_feedback)
+                                    .small()
+                                    .color(if ok { GREEN_UP } else { EMBER_ORANGE }),
+                            )
+                            .wrap(),
+                        );
+                    });
                 }
 
                 if self.analysis_copy_preview_open {
                     ui.add_space(6.0);
                     let preview_text =
                         build_analysis_prompt_with_focus(&summary, self.analysis_prompt_focus);
+                    let preview_chars = preview_text.chars().count();
+                    let preview_tokens = estimate_tokens(&preview_text);
                     egui::Frame::none()
                         .fill(BG_CANVAS)
                         .stroke(egui::Stroke::new(1.0_f32, STEEL_DARK))
@@ -7043,6 +6308,15 @@ impl TliDesktopApp {
                         .inner_margin(egui::Margin::same(6.0))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
+                            ui.colored_label(
+                                ARCANE_CYAN,
+                                egui::RichText::new(format!(
+                                    "約 {} 字 · 預估 ~{} tokens（零截斷全量）",
+                                    preview_chars, preview_tokens
+                                ))
+                                .small(),
+                            );
+                            ui.add_space(3.0);
                             egui::ScrollArea::vertical()
                                 .id_salt("analysis_prompt_preview_scroll")
                                 .max_height(210.0)
@@ -7078,9 +6352,11 @@ impl TliDesktopApp {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    crate::ui_icons::draw_duo(ui, crate::ui_icons::IconKind::AiCore, 15.0);
                     ui.colored_label(
                         if ai_connected { ARCANE_CYAN } else { EMBER_GOLD },
-                        egui::RichText::new("◈ 軟體內直連 AI 診斷").strong(),
+                        egui::RichText::new("軟體內直連 AI 診斷").strong(),
                     );
                     if ai_connected {
                         ui.colored_label(
@@ -7093,9 +6369,15 @@ impl TliDesktopApp {
                             .small(),
                         );
                     } else {
+                        crate::ui_icons::draw(
+                            ui,
+                            crate::ui_icons::IconKind::Lock,
+                            12.0,
+                            TEXT_MUTED,
+                        );
                         ui.colored_label(
                             TEXT_MUTED,
-                            egui::RichText::new("🔒 未連接 API").small(),
+                            egui::RichText::new("未連接 API").small(),
                         );
                     }
                 });
@@ -7105,7 +6387,7 @@ impl TliDesktopApp {
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(
-                                "尚未填入 API Key 或本機 Ollama，軟體內直連與截圖 OCR 暫時鎖定（不影響上方免 Key 一鍵複製提示詞）。",
+                                "尚未填入 API Key 或本機 Ollama，軟體內直連 AI 診斷暫時鎖定（不影響上方免 Key 一鍵複製提示詞）。",
                             )
                             .small()
                             .color(TEXT_MUTED),
@@ -7113,32 +6395,43 @@ impl TliDesktopApp {
                         .wrap(),
                     );
                     ui.add_space(6.0);
-                    let go_btn = egui::Button::new(
-                        egui::RichText::new("⚙ 前往設定連接 AI（推薦免費 Gemini）")
-                            .small()
-                            .color(TEXT_LIGHT)
-                            .strong(),
-                    )
-                    .fill(egui::Color32::from_rgb(24, 58, 82))
-                    .stroke(egui::Stroke::new(1.2_f32, ARCANE_CYAN))
-                    .rounding(egui::Rounding::same(5.0));
-                    if ui.add(go_btn).clicked() {
+                    let go_btn = crate::ui_icons::button(
+                        ui,
+                        crate::ui_icons::IconKind::Gear,
+                        "前往設定連接 AI（推薦免費 Gemini）",
+                        13.0,
+                        scaled_size(ui, 12.0),
+                        TEXT_LIGHT,
+                        egui::Color32::from_rgb(24, 58, 82),
+                        egui::Stroke::new(1.2_f32, ARCANE_CYAN),
+                        egui::Rounding::same(5.0),
+                        egui::vec2(9.0, 5.0),
+                        true,
+                    );
+                    if go_btn.clicked() {
                         self.nav_page = NavPage::Settings;
                     }
                 } else {
                     ui.horizontal_wrapped(|ui| {
-                        let btn_label = if self.ai_analysis_running {
-                            "⏳ AI 分析中，請稍候..."
+                        let (btn_icon, btn_label) = if self.ai_analysis_running {
+                            (crate::ui_icons::IconKind::Hourglass, "AI 分析中，請稍候...")
                         } else {
-                            "✨ 開始 AI 分析當前構築"
+                            (crate::ui_icons::IconKind::Sparkle, "開始 AI 分析當前構築")
                         };
-                        let run_btn = egui::Button::new(
-                            egui::RichText::new(btn_label).color(TEXT_LIGHT).strong(),
-                        )
-                        .fill(egui::Color32::from_rgb(20, 62, 86))
-                        .stroke(egui::Stroke::new(1.2_f32, ARCANE_CYAN))
-                        .rounding(egui::Rounding::same(5.0));
-                        if ui.add_enabled(!self.ai_analysis_running, run_btn).clicked() {
+                        let run_btn = crate::ui_icons::button(
+                            ui,
+                            btn_icon,
+                            btn_label,
+                            13.5,
+                            scaled_size(ui, 12.5),
+                            TEXT_LIGHT,
+                            egui::Color32::from_rgb(20, 62, 86),
+                            egui::Stroke::new(1.2_f32, ARCANE_CYAN),
+                            egui::Rounding::same(5.0),
+                            egui::vec2(9.0, 5.0),
+                            !self.ai_analysis_running,
+                        );
+                        if run_btn.clicked() {
                             self.ai_analysis_running = true;
                             self.ai_analysis_result =
                                 "正在向 AI 傳送當前構築數據並等待分析結果...".to_string();
@@ -7154,12 +6447,40 @@ impl TliDesktopApp {
                             });
                         }
 
-                        if ui.small_button("⚙ 切換模型").clicked() {
+                        if crate::ui_icons::button(
+                            ui,
+                            crate::ui_icons::IconKind::Gear,
+                            "切換模型",
+                            12.0,
+                            scaled_size(ui, 11.0),
+                            TEXT_LIGHT,
+                            egui::Color32::from_rgb(26, 34, 48),
+                            egui::Stroke::new(1.0_f32, STEEL_BORDER),
+                            egui::Rounding::same(4.0),
+                            egui::vec2(7.0, 4.0),
+                            true,
+                        )
+                        .clicked()
+                        {
                             self.nav_page = NavPage::Settings;
                         }
 
                         if !self.ai_analysis_result.is_empty() && !self.ai_analysis_running {
-                            if ui.small_button("📋 複製結果").clicked() {
+                            if crate::ui_icons::button(
+                                ui,
+                                crate::ui_icons::IconKind::Clipboard,
+                                "複製結果",
+                                12.0,
+                                scaled_size(ui, 11.0),
+                                TEXT_LIGHT,
+                                egui::Color32::from_rgb(26, 34, 48),
+                                egui::Stroke::new(1.0_f32, STEEL_BORDER),
+                                egui::Rounding::same(4.0),
+                                egui::vec2(7.0, 4.0),
+                                true,
+                            )
+                            .clicked()
+                            {
                                 match copy_text_to_clipboard(&self.ai_analysis_result) {
                                     Ok(()) => {
                                         self.status_message =
@@ -7194,7 +6515,6 @@ impl TliDesktopApp {
                 }
             });
     }
-
     /// 放大 50% 的浮動彈窗系統 ＋ 點擊彈窗外部或按 Esc 立即關閉！
     fn render_active_modal(&mut self, ctx: &egui::Context) {
         if self.active_modal == ActiveModal::None {
@@ -8873,8 +8193,6 @@ impl TliDesktopApp {
                         &mut self.icon_cache,
                         is_equipped,
                         vorax_conflict_slot,
-                        self.llm_config.is_connected(),
-                        self.llm_config.supports_vision(),
                         (win_w - 20.0).max(520.0),
                         (win_h - 42.0).max(320.0),
                     );
@@ -8909,19 +8227,6 @@ impl TliDesktopApp {
                                 slot.label_zh(), kind_lbl, corr_lbl, item_name
                             );
                         }
-                        close = true;
-                    }
-                    GearModalAction::RequestClipboardOcr => {
-                        let res = capture_clipboard_image_base64();
-                        self.run_image_ocr(ctx, slot, res);
-                    }
-                    GearModalAction::RequestScreenOcr => {
-                        let res = capture_primary_screen_base64()
-                            .map(|(b, w, h)| (b, w as usize, h as usize));
-                        self.run_image_ocr(ctx, slot, res);
-                    }
-                    GearModalAction::OpenAiSettings => {
-                        self.nav_page = NavPage::Settings;
                         close = true;
                     }
                 }
@@ -11367,7 +10672,7 @@ impl TliDesktopApp {
                             egui::Label::new(
                                 egui::RichText::new(
                                     "• 網頁月費訂閱（ChatGPT Plus / Claude Pro / Gemini 進階版）與開發者 API Key 是分開計費的，無法直接把月費帳號當 API Key 使用。\n\
-                                     • 【解鎖範圍】「截圖 OCR」與右側「分析」頁皆須先完成 AI 連線才能使用（其中截圖 OCR 需選用標記 🖼 的多模態模型）。\n\
+                                     • 【解鎖範圍】此連線設定僅影響右側「分析」頁的軟體內直連 AI 診斷（上方「免 API Key 一鍵複製提示詞」隨時可用）。\n\
                                      • 【免費直連推薦】選下方「Gemini」，用一般 Google 帳號到 AI Studio 即可免費領取 API Key（免綁卡），或安裝本機「Ollama」完全免費離線跑。\n\
                                      • 【隱私安全】你的 API Key 僅儲存在本機電腦，不會上傳到任何第三方伺服器；匯出 BD 檔案時也不會包含金鑰。",
                                 )
@@ -11415,33 +10720,17 @@ impl TliDesktopApp {
 
                 // Step 2: Model Selection (Preset Dropdown + Custom Model ID + Ollama Auto-Detect)
                 let cur_provider = self.llm_config.provider;
-                ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(
-                        TEXT_LIGHT,
-                        egui::RichText::new("2. 選擇 AI 模型").strong(),
-                    );
-                    if self.llm_config.supports_vision() {
-                        ui.colored_label(
-                            GREEN_UP,
-                            egui::RichText::new("🖼 支援 BD 分析 ＋ 裝備截圖 OCR").small(),
-                        );
-                    } else {
-                        ui.colored_label(
-                            EMBER_ORANGE,
-                            egui::RichText::new("📝 僅支援 BD 文字分析（不支援截圖 OCR）").small(),
-                        );
-                    }
-                });
+                ui.colored_label(
+                    TEXT_LIGHT,
+                    egui::RichText::new("2. 選擇 AI 模型").strong(),
+                );
                 ui.add_space(4.0);
 
                 let presets = cur_provider.model_presets();
                 let current_preset_label = presets
                     .iter()
                     .find(|p| p.id.eq_ignore_ascii_case(self.llm_config.model.trim()))
-                    .map(|p| {
-                        let tag = if p.supports_vision { "🖼" } else { "📝" };
-                        format!("{} {} ({})", tag, p.display_name, p.id)
-                    })
+                    .map(|p| format!("{} ({})", p.display_name, p.id))
                     .unwrap_or_else(|| format!("✏ 自訂模型: {}", self.llm_config.model));
 
                 let combo_w = (ui.available_width() - 16.0).clamp(180.0, 520.0);
@@ -11450,11 +10739,7 @@ impl TliDesktopApp {
                     .selected_text(current_preset_label)
                     .show_ui(ui, |ui| {
                         for preset in presets {
-                            let tag = if preset.supports_vision { "🖼" } else { "📝" };
-                            let label = format!(
-                                "{} {}  —  {}",
-                                tag, preset.display_name, preset.note
-                            );
+                            let label = format!("{}  —  {}", preset.display_name, preset.note);
                             let is_cur = self.llm_config.model.eq_ignore_ascii_case(preset.id);
                             if ui.selectable_label(is_cur, label).clicked() {
                                 self.llm_config.model = preset.id.to_string();

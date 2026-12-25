@@ -9307,7 +9307,23 @@ pub fn calculate_marginal_gains(
     ctx: &BuildContext,
     include_unverified: bool,
 ) -> Vec<MarginalGainEntry> {
-    let base_dps = calculate_build_dps(ctx, include_unverified).estimated_dps;
+    let base_res = calculate_build_dps(ctx, include_unverified);
+    let base_dps = base_res.estimated_dps;
+    let eval_probe = |label: String, mod_text: &str| -> MarginalGainEntry {
+        let mut probe = ctx.clone();
+        if !probe.custom_mods_text.is_empty() {
+            probe.custom_mods_text.push('\n');
+        }
+        probe.custom_mods_text.push_str(mod_text);
+        let next_dps = calculate_build_dps(&probe, include_unverified).estimated_dps;
+        MarginalGainEntry {
+            label,
+            mod_text: mod_text.to_string(),
+            delta_dps: ((next_dps - base_dps) * 100.0).round() / 100.0,
+            delta_pct: pct_diff(next_dps, base_dps),
+        }
+    };
+
     let candidates = [
         ("額外 +10% 傷害 (More)", "額外 +10% 傷害"),
         ("敵人承受 +10% 傷害 (Taken)", "敵人承受 +10% 傷害"),
@@ -9318,26 +9334,50 @@ pub fn calculate_marginal_gains(
         ("+10% 抗性穿透", "+10% 抗性穿透"),
         ("+10% 雙倍傷害機率", "+10% 雙倍傷害機率"),
         ("+40 全屬性 (主屬性額外增傷)", "+40 全屬性"),
-        ("附加 30 - 60 點傷", "附加 30 - 60 點火焰傷害"),
     ];
 
     let mut results: Vec<MarginalGainEntry> = candidates
         .iter()
-        .map(|(label, mod_text)| {
-            let mut probe = ctx.clone();
-            if !probe.custom_mods_text.is_empty() {
-                probe.custom_mods_text.push('\n');
-            }
-            probe.custom_mods_text.push_str(mod_text);
-            let next_dps = calculate_build_dps(&probe, include_unverified).estimated_dps;
-            MarginalGainEntry {
-                label: (*label).to_string(),
-                mod_text: (*mod_text).to_string(),
-                delta_dps: ((next_dps - base_dps) * 100.0).round() / 100.0,
-                delta_pct: pct_diff(next_dps, base_dps),
-            }
-        })
+        .map(|(label, mod_text)| eval_probe((*label).to_string(), mod_text))
         .collect();
+
+    // 動態實測五系點傷探針，自動選出對當前構築（含轉化與抗性穿透後）收益最高的屬性
+    let flat_candidates = [
+        ("物理", "附加 30 - 60 點物理傷害"),
+        ("火焰", "附加 30 - 60 點火焰傷害"),
+        ("冰冷", "附加 30 - 60 點冰冷傷害"),
+        ("閃電", "附加 30 - 60 點閃電傷害"),
+        ("腐蝕", "附加 30 - 60 點腐蝕傷害"),
+    ];
+    let tags = &base_res.sheet.skill_tags;
+    let fallback_idx = if tags.contains("火焰") {
+        1
+    } else if tags.contains("冰冷") {
+        2
+    } else if tags.contains("閃電") {
+        3
+    } else if tags.contains("腐蝕") {
+        4
+    } else {
+        0
+    };
+    let mut best_flat: Option<MarginalGainEntry> = None;
+    let mut best_delta = f64::NEG_INFINITY;
+    for (idx, (elem_name, mod_text)) in flat_candidates.iter().enumerate() {
+        let entry = eval_probe(
+            format!("附加 30 - 60 點{}傷害（主傷屬性實測）", elem_name),
+            mod_text,
+        );
+        let better = entry.delta_dps > best_delta + 1e-6
+            || ((entry.delta_dps - best_delta).abs() <= 1e-6 && idx == fallback_idx);
+        if better {
+            best_delta = entry.delta_dps;
+            best_flat = Some(entry);
+        }
+    }
+    if let Some(flat_entry) = best_flat {
+        results.push(flat_entry);
+    }
 
     results.sort_by(|a, b| {
         b.delta_pct

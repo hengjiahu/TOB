@@ -773,9 +773,10 @@ fn test_tlidb_revival_affixes_lv1_extra_slot_and_trait_icons() {
 }
 
 #[test]
-fn test_llm_providers_presets_vision_prompt_and_ollama_url() {
+fn test_llm_providers_presets_prompt_and_ollama_url() {
     use tli_assistant::llm::{
-        build_analysis_prompt, models_list_endpoint, ollama_tags_url, LlmConfig, LlmProviderKind,
+        build_analysis_prompt, build_analysis_prompt_with_focus, build_analysis_system_prompt,
+        models_list_endpoint, ollama_tags_url, AnalysisPromptFocus, LlmConfig, LlmProviderKind,
     };
 
     // 1. Every provider (including Anthropic) has up-to-date presets and valid defaults
@@ -791,36 +792,27 @@ fn test_llm_providers_presets_vision_prompt_and_ollama_url() {
     assert_eq!(LlmProviderKind::Anthropic.default_model(), "claude-sonnet-5-6");
     assert_eq!(LlmProviderKind::DeepSeek.default_model(), "deepseek-flash");
 
-    // 2. Connection readiness & vision check
+    // 2. Connection readiness check
     let mut cfg = LlmConfig::default();
     assert_eq!(cfg.provider, LlmProviderKind::Gemini);
     assert!(!cfg.is_connected());
     cfg.api_key = "AIzaTestKey123".to_string();
     assert!(cfg.is_connected());
-    assert!(cfg.supports_vision());
     assert!(models_list_endpoint(&cfg).contains("/models?key=AIzaTestKey123"));
 
     // Anthropic direct provider
     cfg.provider = LlmProviderKind::Anthropic;
     cfg.base_url = LlmProviderKind::Anthropic.default_base_url().to_string();
     cfg.model = LlmProviderKind::Anthropic.default_model().to_string();
-    assert!(cfg.supports_vision());
+    assert!(cfg.is_connected());
     assert_eq!(models_list_endpoint(&cfg), "https://api.anthropic.com/v1/models");
 
-    // DeepSeek text-only models must report supports_vision == false
-    cfg.provider = LlmProviderKind::DeepSeek;
-    cfg.model = "deepseek-flash".to_string();
-    assert!(!cfg.supports_vision());
-
-    // Ollama does not require API key; vision depends on model
+    // Ollama does not require API key
     cfg.provider = LlmProviderKind::Ollama;
     cfg.api_key.clear();
     cfg.base_url = "http://localhost:11434/v1".to_string();
-    cfg.model = "qwen2.5vl:7b".to_string();
-    assert!(cfg.is_connected());
-    assert!(cfg.supports_vision());
     cfg.model = "qwen3:8b".to_string();
-    assert!(!cfg.supports_vision());
+    assert!(cfg.is_connected());
 
     // 3. Ollama /api/tags URL normalization
     assert_eq!(
@@ -832,8 +824,14 @@ fn test_llm_providers_presets_vision_prompt_and_ollama_url() {
         "http://127.0.0.1:11434/api/tags"
     );
 
-    // 4. Shared analysis prompt contains required sections and summary (all 4 focuses)
-    use tli_assistant::llm::{build_analysis_prompt_with_focus, AnalysisPromptFocus};
+    // 4. Shared SS14 guardrail system prompt and all 5 focus prompts
+    let sys = build_analysis_system_prompt();
+    assert!(sys.contains("SS14"));
+    assert!(sys.contains("禁止重算 DPS"));
+    assert!(sys.contains("[實算基準]"));
+    assert!(sys.contains("[未驗證／手動模擬]"));
+    assert!(sys.contains("待確認問題"));
+
     let sample = "英雄: 冰焰吉瑪\nDPS: 123456";
     let prompt = build_analysis_prompt(sample);
     assert!(prompt.contains("火炬之光：無限"));
@@ -842,12 +840,18 @@ fn test_llm_providers_presets_vision_prompt_and_ollama_url() {
     assert!(prompt.contains("邊際效應遞減"));
     assert!(prompt.contains("冰焰吉瑪"));
 
+    assert_eq!(AnalysisPromptFocus::all().len(), 5);
     for &focus in AnalysisPromptFocus::all() {
         let p = build_analysis_prompt_with_focus(sample, focus);
         assert!(p.contains("火炬之光：無限"));
         assert!(p.contains("冰焰吉瑪"));
         assert!(p.contains("問題類別｜現況數值｜建議調整｜優先級"));
+        assert!(p.contains("待確認問題"));
     }
+    assert!(
+        build_analysis_prompt_with_focus(sample, AnalysisPromptFocus::CompareDiff)
+            .contains("基準快照 vs 沙盒試裝")
+    );
     assert!(
         build_analysis_prompt_with_focus(sample, AnalysisPromptFocus::OverflowAudit)
             .contains("已溢出屬性清單")
@@ -862,6 +866,82 @@ fn test_llm_providers_presets_vision_prompt_and_ollama_url() {
     let parsed: LlmConfig = serde_json::from_str(legacy_json).expect("legacy LlmConfig deserializes");
     assert_eq!(parsed.provider, LlmProviderKind::OpenAI);
     assert!(parsed.is_connected());
+}
+
+#[test]
+fn test_analysis_prompt_zero_truncation_and_dynamic_marginal_probe() {
+    use tli_assistant::analysis_prompt::{
+        build_diff_section, build_full_analysis_summary, estimate_tokens,
+    };
+    use tli_assistant::calculator::{calculate_marginal_gains, compare_builds};
+    use tli_assistant::models::BuildContext;
+
+    // 1. Estimate tokens sanity
+    assert!(estimate_tokens("測試 Hello World 1234") > 5);
+
+    // 2. Cold/non-fire build must select Cold (or dominant) flat probe, never hardcoded Fire
+    let mut cold_bd = BuildContext::default();
+    cold_bd.main_skill.name = "寒冰射擊".to_string();
+    cold_bd.custom_mods_text =
+        "+400% 冰冷傷害\n+50% 冰冷抗性穿透\n額外 +20% 冰冷傷害\n-100% 火焰傷害".to_string();
+    cold_bd.follower.enabled = true;
+    cold_bd.follower.exclusive_skill = "寒霜脈衝".to_string();
+    // Inject >16 More multipliers to verify zero truncation in summary
+    for i in 1..=18 {
+        cold_bd.custom_mods_text.push_str(&format!("\n額外 +{}% 傷害", i));
+    }
+
+    let gains = calculate_marginal_gains(&cold_bd, false);
+    let flat_entry = gains
+        .iter()
+        .find(|g| g.label.contains("主傷屬性實測"))
+        .expect("should contain dynamic flat damage probe");
+    assert!(
+        flat_entry.label.contains("冰冷"),
+        "expected cold probe for cold-scaling build, got: {}",
+        flat_entry.label
+    );
+    assert!(
+        flat_entry.mod_text.contains("冰冷"),
+        "expected mod_text to match cold probe, got: {}",
+        flat_entry.mod_text
+    );
+
+    // 3. Full summary includes baseline, unverified/custom warning, follower, sustain, and zero truncation
+    let mut diff = compare_builds(&cold_bd, &cold_bd, false);
+    for i in 1..=20 {
+        diff.sandbox_result
+            .sources
+            .more
+            .push(tli_assistant::calculator::BucketSourceItem {
+                source: format!("測試來源_{:02}", i),
+                detail: String::new(),
+                value_text: format!("+{}%", i),
+            });
+    }
+    let summary = build_full_analysis_summary(&cold_bd, &cold_bd, &diff, &gains);
+    assert!(summary.contains("敵人基礎抗性"));
+    assert!(summary.contains("手動模擬覆寫詞條"));
+    assert!(summary.contains("資源續航"));
+    assert!(summary.contains("追隨者："));
+    assert!(summary.contains("寒霜脈衝"));
+    assert!(summary.contains("完整 10 桶乘區來源明細（零截斷）"));
+    assert!(
+        summary.contains("測試來源_20=+20%"),
+        "expected item #20 in More sources to be preserved without 16-item truncation"
+    );
+
+    // 4. CompareDiff section detects identical baseline vs sandbox clearly
+    let same_diff_sec = build_diff_section(&cold_bd, &cold_bd, &diff);
+    assert!(same_diff_sec.contains("無配置差異"));
+
+    // 5. CompareDiff section reports real delta when sandbox differs
+    let mut upgraded_bd = cold_bd.clone();
+    upgraded_bd.custom_mods_text.push_str("\n額外 +25% 傷害");
+    let real_diff = compare_builds(&cold_bd, &upgraded_bd, false);
+    let real_diff_sec = build_diff_section(&cold_bd, &upgraded_bd, &real_diff);
+    assert!(real_diff_sec.contains("變更明細"));
+    assert!(real_diff_sec.contains("自訂模擬詞條"));
 }
 
 #[test]
