@@ -670,7 +670,14 @@ fn test_tlidb_inc_vs_more_attributes_conversion_and_armor_sheet() {
     let armor_res = calculate_build_dps(&armor_ctx, false);
     assert!((armor_res.sheet.armor_phys_mit_pct - 52.6).abs() < 0.2);
     assert!((armor_res.sheet.armor_non_phys_mit_pct - 31.6).abs() < 0.2);
-    assert!((armor_res.sheet.ailment_avoid_pct - 60.0).abs() < 0.1);
+    // 修正舊 Bug：未裝備核心天賦 [抵抗] 時，腐蝕抗性不可無條件轉為元素異常避免機率
+    assert!(armor_res.sheet.ailment_avoid_pct.abs() < 0.1);
+    let mut resist_ctx = armor_ctx.clone();
+    resist_ctx.custom_mods_text =
+        "[抵抗] 每有 1% 有效腐蝕抗性， +1% 機率避免元素異常狀態".to_string();
+    let resist_res = calculate_build_dps(&resist_ctx, false);
+    assert!((resist_res.sheet.ailment_avoid_pct - 60.0).abs() < 0.1);
+    assert!(resist_res.sheet.status_defense.resistance_core_active);
 }
 
 #[test]
@@ -2577,10 +2584,10 @@ fn test_fervor_aggression_auto_curses_dirge_and_area_cap() {
         "範圍上限應為 +100% Inc，實際 {:.2}%",
         res.buckets.total_inc_pct
     );
-    // 20 級膽怯詛咒 = 10 + 19*0.5 = +19.5% 承受傷害
+    // 20 級膽怯詛咒（TLIDB 官方：20 + 19*1 = +39% 承受傷害）
     assert!(
-        res.buckets.taken_factor >= 1.19,
-        "20 級膽怯自動詛咒應使敵人承受傷害 >= ×1.195，實際 ×{:.3}",
+        (res.buckets.taken_factor - 1.39).abs() < 1e-3,
+        "20 級膽怯自動詛咒應使敵人承受傷害 ×1.39，實際 ×{:.3}",
         res.buckets.taken_factor
     );
     assert!(
@@ -2639,8 +2646,9 @@ fn test_shotgunning_dot_affliction_true_flame_and_minion_sentry() {
         res1.estimated_dps * 3.0
     );
 
-    // 2. 加劇 + 真實之焰（65% 加劇轉火焰擊中額外傷害）+ 持續傷害與收割子引擎
+    // 2. 加劇 + 真實之焰（65% 加劇轉火焰擊中額外傷害）+ 持續傷害與收割子引擎（Q4：須主技能具持續標籤）
     let mut dot_ctx = base.clone();
+    dot_ctx.main_skill.name = "烈焰之徑".to_string();
     dot_ctx.custom_mods_text = [
         "真實之焰",
         "+50% 加劇效果",
@@ -2651,11 +2659,11 @@ fn test_shotgunning_dot_affliction_true_flame_and_minion_sentry() {
     ]
     .join("\n");
     let res_dot = calculate_build_dps(&dot_ctx, false);
-    // 加劇上限 100 × 1.5 = 150%；真實之焰 150% × 65% = +97.5% More 火焰擊中傷害
+    // 加劇上限 100 × 1.5 = 150%；真實之焰 150% × 65% = +97.5% More；烈焰之徑含「持續」標籤再吃額外 +25% 持續傷害 → 1.975 × 1.25 = 2.46875
     assert!((res_dot.sheet.affliction_max_pct - 150.0).abs() < 1e-3);
     assert!(
-        (res_dot.buckets.more_factor - 1.975).abs() < 1e-2,
-        "真實之焰應將 150% 加劇的 65% (+97.5%) 轉為火焰擊中額外傷害，實際 ×{:.4}",
+        (res_dot.buckets.more_factor - (1.975 * 1.25)).abs() < 1e-2,
+        "真實之焰 (×1.975) × 額外 +25% 持續傷害 (×1.25) 應為 ×2.4688，實際 ×{:.4}",
         res_dot.buckets.more_factor
     );
     assert!(
@@ -2664,8 +2672,9 @@ fn test_shotgunning_dot_affliction_true_flame_and_minion_sentry() {
         res_dot.sheet.estimated_dot_dps
     );
 
-    // 3. 哨衛 + 同頻共振（角色攻施速 100% 同步至哨衛頻率）
+    // 3. 哨衛 + 同頻共振（Q4：須主技能具哨衛/召喚標籤）
     let mut sentry_ctx = base.clone();
+    sentry_ctx.main_skill.name = "聚焰之核".to_string();
     sentry_ctx.custom_mods_text = [
         "+50% 哨衛傷害",
         "+1 哨衛數量上限",
@@ -3194,17 +3203,18 @@ fn test_energy_slot_costs_and_lich_fixed_mana_multiplier() {
     assert_eq!(base_res.sheet.energy_max, 531);
     assert_eq!(base_res.sheet.energy_used, 175 + 0 + 0 + 25);
 
-    // 2. 獨闢蹊徑（輔助技能魔力倍率固定為 95%）：3 顆輔助 => 實際魔力封印 × 0.95^3
+    // 2. 獨闢蹊徑（+4 輔助技能等級 + 輔助技能魔力倍率固定為 95%）：
+    //    律己 Lv.20->24 (+8%->+10%)、節流 Lv.20->24 (+10%->+12%)，局部封印補償 1.18 -> 1.22，再乘 0.95^3
     let base_seal = base_res.sheet.aura_statuses[0].actual_seal_pct;
     assert!(base_seal > 0.0);
 
     let mut ctx_95 = ctx.clone();
     ctx_95.custom_mods_text = "+4 輔助技能等級\n輔助技能魔力倍率固定為 95%".to_string();
     let res_95 = calculate_build_dps(&ctx_95, false);
-    let expected_95 = base_seal * 0.95_f64.powi(3);
+    let expected_95 = (50.0 / 1.22) * 0.95_f64.powi(3);
     assert!(
         (res_95.sheet.aura_statuses[0].actual_seal_pct - expected_95).abs() < 1e-3,
-        "獨闢蹊徑 95% × 3 輔助應為 {:.3}%，實際 {:.3}%",
+        "獨闢蹊徑 (+4 輔助等級 + 95% × 3 輔助) 應為 {:.3}%，實際 {:.3}%",
         expected_95,
         res_95.sheet.aura_statuses[0].actual_seal_pct
     );
@@ -3937,4 +3947,816 @@ fn test_follower_icons_and_tartarus_skill_catalogs() {
         find_skill_icon_by_name("始源塔羅斯：秘法陣Ⅱ"),
         Some("UI_Skill_SoulStealArea_mercenary_Fuwen_Icon_128.webp")
     );
+}
+
+#[test]
+fn test_realm_beyond_reach_constellations_and_ailment_immune() {
+    use tli_assistant::models::GearKind;
+
+    // 1. 驗證「免疫異常狀態」與「免疫元素異常狀態」皆正確解析為 +100% 異常狀態免疫
+    let p1 = parse_affix_line("免疫異常狀態", 0.95, 0.85);
+    assert_eq!(p1.bucket, DamageBucket::AilmentAvoidPct);
+    assert_eq!(p1.values, vec![100.0]);
+    let p2 = parse_affix_line("免疫元素異常狀態", 0.95, 0.85);
+    assert_eq!(p2.bucket, DamageBucket::AilmentAvoidPct);
+    assert_eq!(p2.values, vec![100.0]);
+
+    // 2. 建立前人未抵之境（武仙座，門檻 8 層）+ 侵蝕傳奇裝輔助函式
+    let make_corroded_leg = |slot: GearSlot, name: &str, lines: &[(&str, bool)]| {
+        let mut structured = Vec::new();
+        let mut affixes = Vec::new();
+        for (txt, is_corr) in lines {
+            structured.push(GearAffixEntry {
+                section: GearAffixSection::Legendary,
+                tier: String::new(),
+                lib: "傳奇".to_string(),
+                normal_template: (*txt).to_string(),
+                corroded_template: if *is_corr { (*txt).to_string() } else { String::new() },
+                is_corroded: *is_corr,
+                values: vec![],
+                family_idx: None,
+            });
+            affixes.extend(parse_affix_block(txt, 0.95, 0.85));
+        }
+        EquipmentItem {
+            id: format!("test_{:?}", slot),
+            name: name.to_string(),
+            slot,
+            icon_url: String::new(),
+            kind: GearKind::Legendary,
+            is_two_handed: false,
+            base_type: "測試傳奇".to_string(),
+            corroded: lines.iter().any(|(_, c)| *c),
+            req_level: 86,
+            base_stats: String::new(),
+            structured_affixes: structured,
+            affixes,
+        }
+    };
+
+    let mut ctx = BuildContext::blank();
+    ctx.main_skill.name = "碎冰刺擊".to_string();
+    ctx.main_skill.is_spell = false;
+    ctx.main_skill.base_flat_min = 100.0;
+    ctx.main_skill.base_flat_max = 100.0;
+    ctx.equipped.insert(
+        GearSlot::Necklace,
+        make_corroded_leg(
+            GearSlot::Necklace,
+            "前人未抵之境",
+            &[
+                ("+1 全部技能等級", true),
+                ("免疫異常狀態", true),
+                ("裝備的傳奇裝備中每包含 1 條侵蝕詞綴，獲得 1 層武仙座；至少擁有 8 層武仙座時，獲得武仙座星耀", false),
+            ],
+        ),
+    );
+    // 只有 2 條侵蝕詞綴（未達 8 層門檻）→ 不觸發武仙座星耀，但免疫異常狀態仍應為 100%
+    let r_low = calculate_build_dps(&ctx, false);
+    assert!((r_low.sheet.ailment_avoid_pct - 100.0).abs() < 1e-2);
+    assert!(
+        !r_low.sources.more.iter().any(|s| s.source.contains("武仙座星耀")),
+        "僅 2 層武仙座不應觸發武仙座星耀"
+    );
+
+    // 補滿另外 3 件各含 2 條侵蝕詞的傳奇裝（合計 8 條 → 8 層武仙座，達門檻觸發武仙座星耀）
+    for (slot, name) in [
+        (GearSlot::Gloves, "暴君的鐵腕"),
+        (GearSlot::Belt, "生息代償"),
+        (GearSlot::Boots, "獨行者之靴"),
+    ] {
+        ctx.equipped.insert(
+            slot,
+            make_corroded_leg(slot, name, &[("+10 智慧", true), ("+10 智慧", true)]),
+        );
+    }
+    let r_high = calculate_build_dps(&ctx, false);
+    assert!(
+        r_high.sources.more.iter().any(|s| s.source.contains("武仙座星耀:公牛之怒")),
+        "達 8 層武仙座後應觸發武仙座星耀並納入公牛之怒等激發增傷"
+    );
+    assert!(
+        r_high.estimated_dps > r_low.estimated_dps * 1.25,
+        "武仙座星耀應顯著提升 DPS ({:.2} vs {:.2})",
+        r_high.estimated_dps,
+        r_low.estimated_dps
+    );
+
+    // 3. 驗證 SupportLevelBonuses 標籤加成快照：+1 全部（項鍊）+ 15 輔助 + 4 攻擊 → 碾壓 +20、精密 封印轉化 +16
+    ctx.custom_mods_text = "+15 輔助技能等級\n+4 攻擊技能等級".to_string();
+    let r_sup = calculate_build_dps(&ctx, false);
+    let (crush_bonus, _) = r_sup.sheet.support_lv_bonuses.bonus_for_support_name("碾壓");
+    let (seal_bonus, _) = r_sup.sheet.support_lv_bonuses.bonus_for_support_name("精密 封印轉化");
+    assert_eq!(crush_bonus, 20, "碾壓（攻擊+輔助）應吃 +1全部 +15輔助 +4攻擊 = +20");
+    assert_eq!(seal_bonus, 16, "精密 封印轉化（輔助）應吃 +1全部 +15輔助 = +16");
+}
+
+#[test]
+fn test_effects_status_defense_lexicon_and_isolation() {
+    use tli_assistant::effects::catalog::{classify_status_text, extract_status_effects, StatusMatchOutcome};
+    use tli_assistant::effects::{ConditionEvalState, StatusDefenseSystem, StatusKind};
+
+    // 1. 無標點黏連：「免疫冰結免疫減速」「免疫致盲免疫癱瘓」
+    let e_glue = extract_status_effects("免疫冰結免疫減速", "溯寒者的鳴泣");
+    let sys_glue = StatusDefenseSystem::evaluate(&e_glue, &ConditionEvalState::default(), 0.0);
+    assert!(sys_glue.player_state(StatusKind::Frostbite).immune);
+    assert_eq!(
+        sys_glue.player_state(StatusKind::Frostbite).effective_receive_chance_pct(),
+        0.0
+    );
+    assert!(sys_glue.player_state(StatusKind::Slow).immune);
+    assert!(!sys_glue.player_state(StatusKind::Ignite).immune);
+
+    // 2. 頓號／和／與列舉：「免疫創傷、點燃和凋零」「免疫癱瘓與減速」
+    let mut e_list = extract_status_effects("免疫創傷、點燃和凋零", "雙重宿命");
+    e_list.extend(extract_status_effects("免疫癱瘓與減速", "至臻冥王"));
+    let sys_list = StatusDefenseSystem::evaluate(&e_list, &ConditionEvalState::default(), 0.0);
+    for k in [
+        StatusKind::Trauma,
+        StatusKind::Ignite,
+        StatusKind::Wilt,
+        StatusKind::Paralysis,
+        StatusKind::Slow,
+    ] {
+        assert!(sys_list.player_state(k).immune, "應免疫 {:?}", k);
+    }
+
+    // 3. 主體隔離：敵人與召喚物絕不可誤套玩家
+    let mut e_iso = extract_status_effects("受到地面持續傷害的敵人免疫異常狀態", "泥偶的斷指");
+    e_iso.extend(extract_status_effects(
+        "猛襲者的悼言：持雙手武器時，周圍 15 公尺內敵人受到 25 級膽怯詛咒，且免疫詛咒",
+        "悼言",
+    ));
+    e_iso.extend(extract_status_effects(
+        "被輔助技能的爆炸造成傷害時，使敵人額外 +35% 受到的點燃傷害，持續 4 秒",
+        "燃燒射擊：縱火",
+    ));
+    e_iso.extend(extract_status_effects(
+        "+18% 冰冷抗性 召喚物免疫冰冷傷害 召喚物免疫冰結和冰封",
+        "[先知]",
+    ));
+    let sys_iso = StatusDefenseSystem::evaluate(&e_iso, &ConditionEvalState::default(), 0.0);
+    assert!(
+        StatusKind::ALL.iter().all(|k| !sys_iso.player_state(*k).immune),
+        "敵人與召喚物免疫不可套用至玩家"
+    );
+    assert!(
+        (sys_iso.player_state(StatusKind::Ignite).damage_taken_mult() - 1.0).abs() < 1e-6,
+        "對敵人增傷不可增加玩家點燃承傷"
+    );
+    assert!(sys_iso.minion_state(StatusKind::Frostbite).immune);
+    assert!(sys_iso.minion_state(StatusKind::Freeze).immune);
+
+    // 4. 傷害免疫 vs 狀態免疫 vs 效果倍率
+    let e_mem = extract_status_effects("免疫點燃傷害；-100% 受到點燃效果", "追憶");
+    let sys_mem = StatusDefenseSystem::evaluate(&e_mem, &ConditionEvalState::default(), 0.0);
+    let ign = sys_mem.player_state(StatusKind::Ignite);
+    assert!(!ign.immune, "免疫點燃傷害不等同免疫點燃狀態");
+    assert!(ign.damage_immune);
+    assert_eq!(ign.damage_taken_mult(), 0.0);
+    assert_eq!(ign.effect_mult(), 0.0);
+
+    // 5. Inc vs More 承傷分離
+    let mut e_dmg = extract_status_effects("額外 -50% 受到點燃傷害", "罪火之足");
+    e_dmg.extend(extract_status_effects("-30% 受到創傷傷害", "契約"));
+    e_dmg.extend(extract_status_effects("-30% 受到點燃傷害", "測試"));
+    let sys_dmg = StatusDefenseSystem::evaluate(&e_dmg, &ConditionEvalState::default(), 0.0);
+    // 點燃：(1 - 0.30) * (1 - 0.50) = 0.35
+    assert!((sys_dmg.player_state(StatusKind::Ignite).damage_taken_mult() - 0.35).abs() < 1e-4);
+    assert!((sys_dmg.player_state(StatusKind::Trauma).damage_taken_mult() - 0.70).abs() < 1e-4);
+
+    // 6. 溢出避免元素異常（免疫補滿不得混入溢出值）
+    let mut e_ovf = extract_status_effects("+80% 機率避免元素異常狀態", "裝備A");
+    e_ovf.extend(extract_status_effects("+50% 機率避免元素異常狀態", "裝備B"));
+    e_ovf.extend(extract_status_effects("免疫元素異常狀態", "裝備C"));
+    let sys_ovf = StatusDefenseSystem::evaluate(&e_ovf, &ConditionEvalState::default(), 0.0);
+    assert!((sys_ovf.elemental_avoid_uncapped_pct - 130.0).abs() < 1e-6);
+    assert!((sys_ovf.elemental_avoid_overflow_pct - 30.0).abs() < 1e-6);
+    assert!(sys_ovf.elemental_all_immune);
+    assert!((sys_ovf.compat_ailment_avoid_pct() - 100.0).abs() < 1e-6);
+
+    let e_imm_only = extract_status_effects("免疫元素異常狀態", "裝備C");
+    let sys_imm_only = StatusDefenseSystem::evaluate(&e_imm_only, &ConditionEvalState::default(), 0.0);
+    assert_eq!(sys_imm_only.elemental_avoid_overflow_pct, 0.0, "免疫不可產生假溢出");
+    assert_eq!(sys_imm_only.compat_ailment_avoid_pct(), 100.0);
+
+    // 7. 條件式狀態評估
+    let mut e_cond = extract_status_effects("靈動祝福達到上限時，免疫麻痺", "測試鞋");
+    e_cond.extend(extract_status_effects(
+        "攻擊和法術格擋率不小於 50% 時， -50% 受到的癱瘓、虛弱、減速效果",
+        "至臻冥王",
+    ));
+    e_cond.extend(extract_status_effects("至少擁有 10 層聚能祝福上限時，免疫冰結", "[先知]"));
+    e_cond.extend(extract_status_effects("擁有戰意時，免疫創傷", "破曉"));
+
+    let unmet = ConditionEvalState::default();
+    let sys_unmet = StatusDefenseSystem::evaluate(&e_cond, &unmet, 0.0);
+    assert!(!sys_unmet.player_state(StatusKind::Numbed).immune);
+    assert!(!sys_unmet.player_state(StatusKind::Frostbite).immune);
+    assert!(!sys_unmet.player_state(StatusKind::Trauma).immune);
+    assert!((sys_unmet.player_state(StatusKind::Slow).effect_mult() - 1.0).abs() < 1e-6);
+    assert!(!sys_unmet.inactive_notes.is_empty());
+
+    let met = ConditionEvalState {
+        agility_blessing_stacks: 4,
+        agility_blessing_max: 4,
+        focus_blessing_max: 10,
+        has_fervor: true,
+        attack_block_pct: 50.0,
+        spell_block_pct: 55.0,
+        ..Default::default()
+    };
+    let sys_met = StatusDefenseSystem::evaluate(&e_cond, &met, 0.0);
+    assert!(sys_met.player_state(StatusKind::Numbed).immune);
+    assert!(sys_met.player_state(StatusKind::Frostbite).immune);
+    assert!(sys_met.player_state(StatusKind::Trauma).immune);
+    assert!((sys_met.player_state(StatusKind::Paralysis).effect_mult() - 0.5).abs() < 1e-6);
+    assert!((sys_met.player_state(StatusKind::Weakness).effect_mult() - 0.5).abs() < 1e-6);
+    assert!((sys_met.player_state(StatusKind::Slow).effect_mult() - 0.5).abs() < 1e-6);
+
+    // 8. 確認反作用力之虹標記為 IgnoredNonDefense（不靜默漏掉）
+    assert!(matches!(
+        classify_status_text(
+            "[反作用力之虹] 每擁有 2% 溢出的避免元素異常機率，+0.7% 機率受到元素傷害時將元素抗性上限視為有效元素抗性",
+            "復甦"
+        ),
+        StatusMatchOutcome::IgnoredNonDefense(_)
+    ));
+}
+
+#[test]
+fn test_effects_full_tlidb_status_coverage_guard() {
+    use tli_assistant::effects::catalog::{classify_status_text, StatusMatchOutcome};
+
+    let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let re = regex::Regex::new(
+        r"(?:免疫(?:元素異常|異常狀態|控制類|詛咒|點燃|冰結|冰封|麻痺|創傷|凋零|減速|致盲|虛弱|癱瘓)|避免(?:元素異常|異常狀態|控制類|詛咒)|每有\s*1%\s*有效腐蝕抗性|受到.{0,14}(?:點燃|冰結|冰封|麻痺|創傷|凋零|減速|致盲|虛弱|癱瘓|控制類|詛咒|元素異常|異常狀態)(?:效果|傷害))",
+    )
+    .unwrap();
+    let str_re = regex::Regex::new(r#""((?:[^"\\]|\\.)*)""#).unwrap();
+
+    let mut checked = 0usize;
+    let mut missed: Vec<String> = Vec::new();
+    for entry in std::fs::read_dir(&src_dir).expect("read src dir") {
+        let path = entry.unwrap().path();
+        let fname = path.file_name().unwrap().to_string_lossy().to_string();
+        if !fname.starts_with("tlidb_") || !fname.ends_with(".rs") {
+            continue;
+        }
+        let content = std::fs::read_to_string(&path).unwrap();
+        for (line_idx, line) in content.lines().enumerate() {
+            if !re.is_match(line) {
+                continue;
+            }
+            for caps in str_re.captures_iter(line) {
+                let raw = caps[1].replace("\\n", "\n");
+                if !re.is_match(&raw) {
+                    continue;
+                }
+                checked += 1;
+                if matches!(
+                    classify_status_text(&raw, &fname),
+                    StatusMatchOutcome::NotStatusRelated
+                ) {
+                    missed.push(format!("{}:{}: {}", fname, line_idx + 1, raw));
+                }
+            }
+        }
+    }
+    assert!(checked >= 100, "預期掃描至少 100 條 TLIDB 異常條目，實際 {}", checked);
+    assert!(
+        missed.is_empty(),
+        "以下 TLIDB 異常／控制狀態條目未被 effects::catalog 明確分類 ({} 條):\n{}",
+        missed.len(),
+        missed.join("\n")
+    );
+}
+
+#[test]
+fn test_blessing_fervor_domain_fixes_and_overrides() {
+    use tli_assistant::effects::{BlessingSystem, FervorSystem, StatusKind};
+    use tli_assistant::models::{ConditionBuff, ConditionResourceOverrides};
+
+    // 1. 公正預言原文修正 + 與焚燒不完的世界獨立轉換加總
+    let texts = vec![
+        "獲得聚能祝福".to_string(),
+        "獲得靈動祝福".to_string(),
+        "獲得堅韌祝福".to_string(),
+        "+2 堅韌祝福層數上限".to_string(),
+        "+3 靈動祝福層數上限".to_string(),
+        "對堅韌祝福的層數上限加成同樣作用於聚能祝福".to_string(),
+        "對靈動或堅韌祝福上限加成的最大值同樣作用於聚能祝福上限".to_string(),
+    ];
+    let bs = BlessingSystem::evaluate(&texts, &ConditionResourceOverrides::default());
+    // 聚能 = 4 (基礎) + 2 (焚燒不完的世界) + 3 (公正預言 max(3,2)) = 9
+    assert_eq!(bs.tenacity.max_stacks, 6);
+    assert_eq!(bs.agility.max_stacks, 7);
+    assert_eq!(bs.focus.max_stacks, 9);
+    assert_eq!(bs.focus.active_stacks, 9);
+
+    // 2. 無產出手段時絕不憑空造滿層（即使傳入覆寫值也強制鎖定 0）
+    let no_src = vec![
+        "+2 聚能祝福層數上限".to_string(),
+        "每擁有 1 層聚能祝福，+10% 傷害".to_string(),
+        "靈動祝福達到上限時，免疫麻痺".to_string(),
+    ];
+    let ov_try = ConditionResourceOverrides {
+        focus_blessing_stacks: Some(5),
+        agility_blessing_stacks: Some(4),
+        tenacity_blessing_stacks: Some(4),
+        fervor_rating: Some(80.0),
+    };
+    let bs_none = BlessingSystem::evaluate(&no_src, &ov_try);
+    assert!(!bs_none.focus.has_source);
+    assert_eq!(bs_none.focus.active_stacks, 0);
+    assert!(!bs_none.agility.has_source);
+    assert_eq!(bs_none.agility.active_stacks, 0);
+    let fs_none = FervorSystem::evaluate(&["擁有戰意額外 +12% 傷害".to_string()], &ov_try);
+    assert!(!fs_none.has_source);
+    assert_eq!(fs_none.rating, 0.0);
+
+    // 3. 破曉侵蝕黏連 + 固定戰意鎖定（不受一般滑桿覆寫）
+    let dawn_texts = vec![
+        "擁有戰意擁有戰意時，免疫創傷".to_string(),
+        "固定擁有 77 點戰意值".to_string(),
+    ];
+    let fs_dawn = FervorSystem::evaluate(
+        &dawn_texts,
+        &ConditionResourceOverrides {
+            fervor_rating: Some(10.0),
+            ..Default::default()
+        },
+    );
+    assert!(fs_dawn.has_source);
+    assert_eq!(fs_dawn.fixed_rating, Some(77.0));
+    assert_eq!(fs_dawn.rating, 77.0);
+
+    // 4. 滑桿覆寫與 StatusDefenseSystem 連動 + 任意祝福縮放 + 每 N 層 + 舊條件防雙算
+    let mut ctx = BuildContext::blank();
+    ctx.main_skill.name = "裂變火球".to_string();
+    ctx.main_skill.is_spell = true;
+    ctx.main_skill.base_flat_min = 100.0;
+    ctx.main_skill.base_flat_max = 100.0;
+    ctx.custom_mods_text = [
+        "獲得聚能祝福",
+        "獲得靈動祝福",
+        "+2 聚能祝福層數上限",
+        "靈動祝福達到上限時，免疫麻痺",
+        "每擁有 1 層任意祝福，+5% 傷害",
+        "每擁有 2 層聚能祝福，+10% 暴擊傷害",
+        "召喚物每擁有 10 點戰意，+50% 傷害",
+    ]
+    .join("\n");
+    // 故意注入舊存檔遺留的 focus_blessing 條件確認不會雙算
+    ctx.conditions.push(ConditionBuff {
+        id: "focus_blessing".to_string(),
+        name: "舊聚能祝福".to_string(),
+        description: String::new(),
+        enabled: true,
+        raw_text: "額外 +16% 傷害".to_string(),
+    });
+    // 未滿層滑桿：靈動 3/4 → 不觸發免疫麻痺；聚能 5/6 → 任意祝福 8 層 = +40% Inc；(5/2=2) → +20% 暴傷
+    ctx.resource_overrides.focus_blessing_stacks = Some(5);
+    ctx.resource_overrides.agility_blessing_stacks = Some(3);
+    let r_part = calculate_build_dps(&ctx, false);
+    assert!(!r_part.sheet.status_defense.player_state(StatusKind::Numbed).immune);
+    assert!((r_part.buckets.total_inc_pct - 40.0).abs() < 1e-2);
+    // 聚能 5×5%=+25% (1.25) × 靈動 3×2%=+6% (1.06) = 1.325（確認舊 focus_blessing +16% 未雙算！）
+    assert!(
+        (r_part.buckets.more_factor - 1.325).abs() < 1e-3,
+        "預期 ×1.325（無雙算），實際 ×{:.4}",
+        r_part.buckets.more_factor
+    );
+    // 調回滿層：靈動 4/4 → 觸發免疫麻痺
+    ctx.resource_overrides.agility_blessing_stacks = None;
+    let r_full = calculate_build_dps(&ctx, false);
+    assert!(r_full.sheet.status_defense.player_state(StatusKind::Numbed).immune);
+
+    // 5. 遊俠的悼言：無戰意不生效，有戰意走真實法術激進 More（7% × 3 = +21% More）
+    let mut dirge_ctx = BuildContext::blank();
+    dirge_ctx.main_skill = ctx.main_skill.clone();
+    dirge_ctx.custom_mods_text =
+        "遊俠的悼言：近處沒有敵人時失去戰意；擁有戰意時獲得攻擊激進和法術激進，+200% 攻擊激進和法術激進效果".to_string();
+    let r_no_fervor = calculate_build_dps(&dirge_ctx, false);
+    assert!(
+        (r_no_fervor.buckets.more_factor - 1.0).abs() < 1e-3,
+        "無戰意時遊俠的悼言不應生效，實際 ×{:.4}",
+        r_no_fervor.buckets.more_factor
+    );
+    dirge_ctx.custom_mods_text.push_str("\n擁有戰意");
+    let r_with_fervor = calculate_build_dps(&dirge_ctx, false);
+    assert!(
+        (r_with_fervor.buckets.more_factor - 1.21).abs() < 1e-3,
+        "有戰意時遊俠的悼言應走法術激進 More (7%×3 = ×1.21)，實際 ×{:.4}",
+        r_with_fervor.buckets.more_factor
+    );
+
+    // 6. 確認 tlidb_blessing 辨識器能涵蓋主要編年史句型
+    assert!(tli_assistant::effects::blessing::is_blessing_text_recognized(
+        "對靈動或堅韌祝福上限加成的最大值同樣作用於聚能祝福上限"
+    ));
+    assert!(tli_assistant::effects::blessing::is_blessing_text_recognized(
+        "每擁有 1 層任意祝福， +(9–10)% 傷害"
+    ));
+    assert!(tli_assistant::effects::blessing::is_blessing_text_recognized(
+        "[勇者] 每有 1 層堅韌祝福， 1.5% 元素抗性和腐蝕抗性，最多疊加 18 層"
+    ));
+}
+
+#[test]
+fn test_phase2b_unified_conditions_stable_key_and_situational_toggles() {
+    use tli_assistant::effects::{discover_all_conditions, stable_condition_key, StatusKind};
+    use tli_assistant::models::ConditionBuff;
+
+    // 1. 穩定 ConditionKey：同來源同詞條永遠一致，不同來源不碰撞
+    let k1 = stable_condition_key("鞋子", "移動時，+15% 傷害");
+    let k2 = stable_condition_key("鞋子", "移動時，+15% 傷害");
+    let k3 = stable_condition_key("手套", "移動時，+15% 傷害");
+    assert_eq!(k1, k2);
+    assert_ne!(k1, k3);
+    assert!(k1.starts_with("cond_"));
+
+    // 2. 排除已由 BlessingSystem / StatusDefenseSystem 權威接管的詞條，防止雙算
+    let mut ctx = BuildContext::blank();
+    ctx.main_skill.name = "裂變火球".to_string();
+    ctx.main_skill.is_spell = true;
+    ctx.main_skill.base_flat_min = 100.0;
+    ctx.main_skill.base_flat_max = 100.0;
+    ctx.equipped.insert(
+        GearSlot::Boots,
+        EquipmentItem {
+            id: "test_boots".to_string(),
+            name: "測試鞋".to_string(),
+            slot: GearSlot::Boots,
+            icon_url: String::new(),
+            kind: tli_assistant::models::GearKind::Crafted,
+            is_two_handed: false,
+            base_type: "力量鞋子".to_string(),
+            corroded: false,
+            req_level: 86,
+            base_stats: String::new(),
+            structured_affixes: vec![],
+            affixes: vec![
+                parse_affix_line("至少擁有 8 層聚能祝福時，額外 +12% 冰冷傷害", 1.0, 0.9),
+                parse_affix_line("靈動祝福達到上限時，免疫麻痺", 1.0, 0.9),
+                parse_affix_line("擁有戰意時，免疫創傷", 1.0, 0.9),
+                parse_affix_line("最近造成暴擊時，+30% 暴擊傷害", 1.0, 0.9),
+            ],
+        },
+    );
+    let detected = discover_all_conditions(&ctx);
+    assert!(
+        detected.iter().any(|d| d.raw_text.contains("最近造成暴擊時")),
+        "應偵測到裝備一般條件詞條"
+    );
+    assert!(
+        !detected.iter().any(|d| d.raw_text.contains("至少擁有 8 層聚能祝福")),
+        "聚能祝福門檻已由 BlessingSystem 接管，不可重複出現在條件清單雙算"
+    );
+    assert!(
+        !detected.iter().any(|d| d.raw_text.contains("靈動祝福達到上限時")),
+        "靈動祝福滿層免疫已由 StatusDefenseSystem 接管，不可重複出現"
+    );
+    assert!(
+        !detected.iter().any(|d| d.raw_text.contains("擁有戰意時，免疫創傷")),
+        "戰意免疫已由 StatusDefenseSystem 接管，不可重複出現"
+    );
+
+    // 3. 確認 cond_* 過濾生效（移除來源後即使仍留在 conditions 內也不再套用）
+    ctx.conditions.push(ConditionBuff {
+        id: stable_condition_key("已卸下裝備", "額外 +999% 傷害"),
+        name: "殘留舊條件".to_string(),
+        description: String::new(),
+        enabled: true,
+        raw_text: "額外 +999% 傷害".to_string(),
+    });
+    let r_clean = calculate_build_dps(&ctx, false);
+    assert!(
+        (r_clean.buckets.more_factor - 1.0).abs() < 1e-3,
+        "來源已不存在的 cond_* 不可繼續生效，實際 ×{:.3}",
+        r_clean.buckets.more_factor
+    );
+
+    // 4. 情境手動開關串接 ConditionEvalState → StatusDefenseSystem
+    let mut sit_ctx = BuildContext::blank();
+    sit_ctx.main_skill = ctx.main_skill.clone();
+    sit_ctx.custom_mods_text = [
+        "[邁過神域之檻] 在神域內時，免疫控制類狀態和詛咒",
+        "至少溢出 3 層引導層數下限時，免疫創傷、點燃和凋零",
+        "同時受到寒冰之源、火焰之源和雷霆之源影響時，你和召喚物免疫元素異常",
+        "釋放被輔助技能後，在 4 秒內免疫凋零和創傷",
+    ]
+    .join("\n");
+    let r_off = calculate_build_dps(&sit_ctx, false);
+    assert!(!r_off.sheet.status_defense.player_state(StatusKind::Slow).immune);
+    assert!(!r_off.sheet.status_defense.player_state(StatusKind::Curse).immune);
+    assert!(!r_off.sheet.status_defense.player_state(StatusKind::Ignite).immune);
+    assert!(!r_off.sheet.status_defense.player_state(StatusKind::Wilt).immune);
+
+    sit_ctx.situational_toggles.in_divine_realm = true;
+    sit_ctx.situational_toggles.channelling_min_overflow = 3;
+    sit_ctx.situational_toggles.magus_elem_origins_active = true;
+    let r_on = calculate_build_dps(&sit_ctx, false);
+    assert!(r_on.sheet.status_defense.player_state(StatusKind::Slow).immune);
+    assert!(r_on.sheet.status_defense.player_state(StatusKind::Curse).immune);
+    assert!(r_on.sheet.status_defense.player_state(StatusKind::Ignite).immune);
+    assert!(r_on.sheet.status_defense.player_state(StatusKind::Frostbite).immune);
+    assert!(r_on.sheet.status_defense.player_state(StatusKind::Wilt).immune);
+    assert!(r_on.sheet.status_defense.minion_state(StatusKind::Frostbite).immune);
+}
+
+#[test]
+fn test_phase3_buffs_curses_scaling_and_linkage_domain_models() {
+    use tli_assistant::effects::{
+        parse_scaling_rule, resolve_attr_value, AggressionQuicknessSystem, AttrSource,
+        BuffsEvalInput, CurseEvalInput, CurseKind, CurseSystem, LinkageEvaluation, ScalingKind,
+        SealResource, SealUnit, Subject,
+    };
+
+    // 1. 激進與迅捷：黏連句、召喚物隔離、前綴變體、範圍值與條件預設保守
+    let texts = vec![
+        "擁有迅捷擁有迅捷時， +10% 攻擊速度、施法速度和移動速度".to_string(),
+        "召喚物暴擊時，獲得迅捷".to_string(),
+        "召喚物攻擊暴擊時，獲得攻擊激進".to_string(),
+        "施放攻擊技能時，獲得攻擊激進+(85–100)% 攻擊激進效果".to_string(),
+        "+50% 你施加的法術激進效果".to_string(),
+        "【知識之神·炙手可熱】擁有法術激進 最近每施放一次核心法術技能，+10% 法術激進效果，最多疊加 10 層".to_string(),
+        "【狩獵之神·三思而行】擁有迅捷 擁有迅捷時，最近每移動 3 米， +7% 攻擊與施法速度，最多疊加 3 次".to_string(),
+    ];
+    let b_default = AggressionQuicknessSystem::evaluate(
+        &texts,
+        &BuffsEvalInput {
+            is_spell: false,
+            ..Default::default()
+        },
+    );
+    assert!(b_default.quickness.active);
+    assert!(b_default.attack_aggression.active);
+    assert!((b_default.attack_aggression.effect_pct - 92.5).abs() < 1e-4, "範圍 (85–100)% 應取中值 92.5%");
+    assert!((b_default.spell_aggression.effect_pct - 50.0).abs() < 1e-4, "應解析「你施加的」前綴");
+    assert_eq!(b_default.think_thrice_active_stacks, 0, "三思而行預設應為 0 層");
+
+    let b_on = AggressionQuicknessSystem::evaluate(
+        &texts,
+        &BuffsEvalInput {
+            is_spell: true,
+            scorching_hot_stacks: 10,
+            think_thrice_stacks: 3,
+            ..Default::default()
+        },
+    );
+    assert!((b_on.spell_aggression.effect_pct - 150.0).abs() < 1e-4, "50% + 10×10% = 150%");
+    assert!((b_on.think_thrice_speed_inc_pct() - 21.0).abs() < 1e-4);
+
+    // 召喚物專屬不可啟動玩家
+    let b_minion_only = AggressionQuicknessSystem::evaluate(
+        &["召喚物暴擊時，獲得迅捷".to_string(), "召喚物攻擊暴擊時，獲得攻擊激進".to_string()],
+        &BuffsEvalInput::default(),
+    );
+    assert!(!b_minion_only.quickness.active);
+    assert!(!b_minion_only.attack_aggression.active);
+
+    // 2. 詛咒系統：TLIDB 官方 20+(Lv-1)*1%、範圍等級、併列雙詛咒、上限管理與五元素詛咒
+    let c_sys = CurseSystem::evaluate(
+        &[
+            "對敵人造成傷害時，觸發 (15–20) 級膽怯詛咒，冷卻時間為 0.3 秒".to_string(),
+            "周圍 15 米內敵人受到 20 級苦痛糾纏詛咒".to_string(),
+            "猛襲者的悼言：持雙手武器時，周圍 15 公尺內敵人受到 25 級膽怯詛咒，且免疫詛咒".to_string(),
+        ],
+        &CurseEvalInput {
+            trigger_skill_lv_bonus: 5,
+            primary_elem: tli_assistant::calculator::ElemIdx::Fire,
+            elem_damage_weights: [0.0, 0.0, 0.0, 1.0, 0.0],
+            is_dot_focus: false,
+        },
+    );
+    assert_eq!(c_sys.max_curses, 1);
+    assert_eq!(c_sys.active_curses.len(), 1);
+    assert_eq!(c_sys.active_curses[0].kind, CurseKind::Timid);
+    // 光環 25 級不吃 trigger bonus，觸發 (15–20)→18 級 +5 = 23 級 → 取最高 25 級 (44%)
+    assert_eq!(c_sys.active_curses[0].effective_level, 25);
+    assert!((c_sys.hit_taken_pct() - 44.0).abs() < 1e-4);
+    assert_eq!(c_sys.dropped_curses.len(), 1);
+    assert!(!c_sys.enemy_immunity_notes.is_empty());
+
+    // 額外詛咒上限 +1 與併列雙詛咒
+    let c_dual = CurseSystem::evaluate(
+        &[
+            "你可以施加 1 個額外詛咒".to_string(),
+            "對敵人造成傷害時，觸發 10 級苦痛糾纏詛咒和膽怯詛咒，冷卻時間為 1 秒".to_string(),
+        ],
+        &CurseEvalInput::default(),
+    );
+    assert_eq!(c_dual.max_curses, 2);
+    assert_eq!(c_dual.active_curses.len(), 2);
+    assert!((c_dual.hit_taken_pct() - 29.0).abs() < 1e-4);
+    assert!((c_dual.dot_taken_pct() - 29.0).abs() < 1e-4);
+
+    // 五元素詛咒（熾熱）套入火焰切片
+    let mut fire_ctx = BuildContext::blank();
+    fire_ctx.main_skill.name = "裂變火球".to_string();
+    fire_ctx.main_skill.is_spell = true;
+    fire_ctx.main_skill.base_flat_min = 100.0;
+    fire_ctx.main_skill.base_flat_max = 100.0;
+    fire_ctx.custom_mods_text = "擊中敵人時，觸發 20 級熾熱詛咒，冷卻時間為 1 秒".to_string();
+    let fire_res = calculate_build_dps(&fire_ctx, false);
+    assert!(
+        (fire_res.buckets.taken_factor - 1.39).abs() < 1e-3,
+        "20 級熾熱詛咒應使火焰傷害承受 ×1.39，實際 ×{:.3}",
+        fire_res.buckets.taken_factor
+    );
+
+    // 3. 動態縮放：嚴格區分封印絕對值 vs 百分比、最高/最低屬性、召喚物隔離
+    let seal_flat = parse_scaling_rule("每封印 100 魔力，被輔助技能額外 +1% 傷害，最多額外 +60%").unwrap();
+    assert_eq!(
+        seal_flat.kind,
+        ScalingKind::PerSeal {
+            resource: SealResource::Mana,
+            unit: SealUnit::Flat,
+            step: 100.0,
+        }
+    );
+    let seal_pct = parse_scaling_rule("滿魔時，每封印 (15–17)% 生命， +1 核心技能等級").unwrap();
+    assert!(seal_pct.requires_full_mana);
+    assert_eq!(
+        seal_pct.kind,
+        ScalingKind::PerSeal {
+            resource: SealResource::Life,
+            unit: SealUnit::Percent,
+            step: 16.0,
+        }
+    );
+    let highest = parse_scaling_rule("每 (28–30) 點力量、敏捷和智慧中的最高的屬性，額外 +1% 元素傷害，上限 +40%").unwrap();
+    assert_eq!(
+        highest.kind,
+        ScalingKind::PerAttr {
+            source: AttrSource::Highest,
+            step: 29.0,
+        }
+    );
+    assert!((resolve_attr_value(AttrSource::Highest, 100.0, 250.0, 180.0) - 250.0).abs() < 1e-6);
+    assert!((resolve_attr_value(AttrSource::Lowest, 100.0, 250.0, 180.0) - 100.0).abs() < 1e-6);
+    let minion_spend = parse_scaling_rule("智械召喚物最近 1 秒內每消耗 5% 生命，額外 +10% 傷害，最多疊加 13 次").unwrap();
+    assert_eq!(minion_spend.subject, Subject::Minion);
+
+    // 4. 跨屬性連動：狂風 More vs 盲眼之視 Inc、寒枝扭結、過激進化論
+    let link = LinkageEvaluation::scan(
+        &[
+            "對於投射物速度的加成的 (50–70)% 同樣作用於投射物傷害".to_string(),
+            "技能範圍的增加和減少的 (20–25)% 同樣作用於投射物速度".to_string(),
+            "過激進化論".to_string(),
+            "+50% 魔靈之源效果".to_string(),
+            "+20 加劇值上限".to_string(),
+            "+30% 加劇效果".to_string(),
+            "真實之焰".to_string(),
+        ],
+        true,
+    );
+    assert_eq!(link.gale_ratio_pct, Some(60.0));
+    assert_eq!(link.proj_speed_to_inc_ratios.len(), 1);
+    assert!((link.proj_speed_to_inc_ratios[0].0 - 60.0).abs() < 1e-4);
+    assert_eq!(link.area_to_proj_speed_rules.len(), 1);
+    assert!(link.overevolution_magus_to_aura);
+    assert!((link.magus_origin_effect_pct - 50.0).abs() < 1e-4);
+    assert!(link.affliction.has_true_flame);
+    assert!((link.affliction.max_pct - 156.0).abs() < 1e-4, "120 × 1.30 = 156%");
+}
+
+#[test]
+fn test_phase4_zero_regex_calibration_and_subengine_fixes() {
+    use tli_assistant::effects::parse_helpers::{
+        extract_effect_number_and_pct, extract_granted_supports, parse_value_cap,
+        scan_block_ratio_cap_bonus_pct,
+    };
+    use tli_assistant::effects::{
+        extract_granted_auras, scale_aura_stat_numbers, scan_sealed_mana_pct,
+        DotSubEngineResult, FrostbiteEvaluation, MinionSubEngineResult, PhantomMods,
+        WeaponCrossSlotBonuses,
+    };
+
+    // 1. 武器連動：補齊雙手武器基礎傷害、主手攻擊速度、主手附加物理點傷、不誤殺 60% 不詳饋贈
+    let w_cross = WeaponCrossSlotBonuses::scan(&[
+        "額外 +(80–90)% 雙手武器基礎傷害".to_string(),
+        "+(13–16)% 主手武器攻擊速度".to_string(),
+        "附加 60% 副手武器傷害至主手武器最終傷害".to_string(),
+        "主手武器 附加 10 - 20 點物理傷害".to_string(),
+    ]);
+    assert!((w_cross.two_handed_base_more_pct - 85.0).abs() < 1e-4);
+    assert!((w_cross.mainhand_aspd_pct - 14.5).abs() < 1e-4);
+    assert!((w_cross.offhand_to_final_pct - 60.0).abs() < 1e-4, "不可誤殺不詳饋贈 60%");
+    assert!((w_cross.mainhand_added_phys.0 - 10.0).abs() < 1e-4);
+    assert!((w_cross.mainhand_added_phys.1 - 20.0).abs() < 1e-4);
+
+    // 2. 賦予輔助：範圍等級、雙輔助合寫、非核心前綴
+    let sups = extract_granted_supports(
+        "核心技能被 (15–25) 級致盲和疾風投射輔助；戰吼技能被 (10–15) 級角鬥怒吼輔助",
+    );
+    assert_eq!(sups.len(), 3);
+    assert_eq!(sups[0].0, "致盲");
+    assert_eq!(sups[0].1, 20);
+    assert_eq!(sups[1].0, "疾風投射");
+    assert_eq!(sups[2].0, "角鬥怒吼");
+
+    // 3. apply_scaled_effect 輔助：負數上限、句首非效果數字、平值 vs %
+    assert_eq!(parse_value_cap("額外 -10% 傷害，最多 -50%"), Some(-50.0));
+    assert_eq!(extract_effect_number_and_pct("持續 4 秒，+5 暴擊值"), Some((5.0, false)));
+    assert_eq!(extract_effect_number_and_pct("- 15% 傷害"), Some((-15.0, true)));
+
+    // 4. 光環與封印：缺「你」字、排除滴露、範圍封印、安全縮放不乘秒數/米數/上限
+    let auras = extract_granted_auras(
+        "靜止時，擁有 25 級精密 再生；你擁有 20 級疾速滴露和抵抗滴露",
+    );
+    assert_eq!(auras.len(), 1);
+    assert_eq!(auras[0].0, "精密 再生");
+    assert_eq!(auras[0].1, 25);
+    assert!((scan_sealed_mana_pct("封印 (1–5)% 最大魔力") - 3.0).abs() < 1e-4);
+    let scaled = scale_aura_stat_numbers("周圍 10 米內 +10% 傷害，持續 4 秒，上限 5 層", 1.5);
+    assert!(scaled.contains("10 米") && scaled.contains("15%") && scaled.contains("4 秒") && scaled.contains("5 層"), "實際：{}", scaled);
+
+    // 5. 格擋比例上限：刀槍不入省略寫法與 [勇者] 堅韌 10 層門檻
+    assert!((scan_block_ratio_cap_bonus_pct("領域內 +15% 格擋比例與上限", 0) - 15.0).abs() < 1e-4);
+    assert!((scan_block_ratio_cap_bonus_pct("至少擁有 10 層堅韌祝福時， +5% 格擋比例上限", 9) - 0.0).abs() < 1e-4);
+    assert!((scan_block_ratio_cap_bonus_pct("至少擁有 10 層堅韌祝福時， +5% 格擋比例上限", 10) - 5.0).abs() < 1e-4);
+
+    // 6. 冰結：leg_knowledge_590 與 [第一片畸雪飄落時]
+    let (active, rating, cap, _, _, _) = FrostbiteEvaluation::evaluate(
+        &[
+            "每有 1 層聚能祝福上限， +4 冰結值上限，最多疊加 18 層".to_string(),
+            "[第一片畸雪飄落時]".to_string(),
+        ],
+        5,
+        3,
+        true,
+    );
+    assert!(active);
+    assert!((cap - 350.0).abs() < 1e-4);
+    assert!((rating - (10.0 + 20.0 + 150.0)).abs() < 1e-4);
+
+    // 7. 幻影：黏連句同時抓數量與傷害、追隨者 60 層疊乘
+    let mut ph = PhantomMods::default();
+    ph.accumulate_from_segment("+2 幻影數量額外 +(30–40)% 幻影傷害");
+    assert!((ph.count_expected - 2.0).abs() < 1e-4);
+    assert_eq!(ph.more_pct_list.len(), 1);
+    assert!((ph.more_pct_list[0] - 35.0).abs() < 1e-4);
+    let mut ph_stack = PhantomMods::default();
+    ph_stack.accumulate_from_segment("最近每擊中一次，追隨者和附近友軍額外 0.9% 幻影傷害（疊乘），至多疊加 60 層");
+    assert!((ph_stack.more_pct_list[0] - ((1.009_f64.powi(60) - 1.0) * 100.0)).abs() < 1e-3);
+
+    // 8. DoT 子引擎：根除雙算、修復「收割 0.3 秒持續傷害」、惡化傷害、Q4 獨立疊乘與標籤閘門
+    let dot_non_dot = DotSubEngineResult::evaluate(
+        &["額外 +25% 持續傷害".to_string()],
+        "法術, 投射物, 火焰",
+        100.0,
+        100.0,
+        39.0,
+        0.0,
+    );
+    assert_eq!(dot_non_dot.estimated_dps, 0.0, "Q4：非 DoT 技能不可輸出假 DoT DPS");
+    let dot_ok = DotSubEngineResult::evaluate(
+        &[
+            "額外 +25% 持續傷害".to_string(),
+            "+20% 惡化傷害".to_string(),
+            "+10% 火焰持續傷害".to_string(),
+            "收割 0.4 秒持續傷害".to_string(),
+        ],
+        "法術, 持續, 火焰",
+        100.0,
+        100.0, // ×2.0
+        39.0,  // ×1.39（獨立疊乘，非相加 2.39）
+        0.0,
+    );
+    assert!((dot_ok.inc_pct - 30.0).abs() < 1e-4, "額外 +25% 不可混入 Inc！");
+    assert_eq!(dot_ok.more_list.len(), 1);
+    assert!((dot_ok.reap_sec - 0.4).abs() < 1e-4);
+    let exp_dot = 100.0 * 1.30 * 1.25 * 2.0 * 1.39 * (1.0 + 0.4 * 0.25);
+    assert!((dot_ok.estimated_dps - exp_dot).abs() < 1e-3, "預期 {:.2}，實際 {:.2}", exp_dot, dot_ok.estimated_dps);
+
+    // 9. 召喚物／哨衛子引擎：根除雙算、「與」、魔靈最大數量上限、Q4 標籤閘門
+    let min_non = MinionSubEngineResult::evaluate(
+        &["+6% 召喚物傷害".to_string()],
+        "法術, 火焰",
+        true,
+        100.0,
+        1.0,
+        0.0,
+        1.0,
+    );
+    assert_eq!(min_non.estimated_dps, 0.0, "Q4：非召喚技能不可輸出假召喚 DPS");
+    let min_ok = MinionSubEngineResult::evaluate(
+        &[
+            "額外 +25% 哨衛傷害".to_string(),
+            "+20% 召喚物攻擊與施法速度".to_string(),
+            "+1 魔靈最大數量上限".to_string(),
+        ],
+        "法術, 哨衛",
+        true,
+        100.0,
+        1.0,
+        0.0,
+        1.0,
+    );
+    assert!((min_ok.inc_pct - 0.0).abs() < 1e-4, "額外 +25% 不可雙算進 Inc！");
+    assert_eq!(min_ok.more_list.len(), 1);
+    assert!((min_ok.speed_inc_pct - 20.0).abs() < 1e-4);
+    assert_eq!(min_ok.count_bonus, 1);
 }

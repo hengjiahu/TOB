@@ -468,10 +468,77 @@ pub fn evaluate_pact_board(board: &PactBoard) -> PactBoardEval {
         ..Default::default()
     };
 
-    // Pass 1: count Dual Kismet occurrences across the entire 3-sector board
+    // Pass 0: 強制檢核槽位型別相容性與小型／中型命運安裝上限（防呆 JSON 繞過 UI 超額安裝）
+    let mut allowed_destiny_slots: std::collections::HashSet<(usize, usize, bool)> =
+        std::collections::HashSet::new();
+    let mut applied_micro = 0usize;
+    let mut applied_medium = 0usize;
+    let mut mismatched_slot_count = 0usize;
+
+    for (s_idx, sec) in board.sectors.iter().enumerate() {
+        for (r_idx, ov) in sec.ring_overrides.iter().enumerate() {
+            if let Some(id) = ov {
+                if let Some(d) = find_destiny(id) {
+                    let is_med = is_ring_slot_medium(r_idx);
+                    if !destiny_fits_slot(d, is_med) {
+                        mismatched_slot_count += 1;
+                        continue;
+                    }
+                    if is_med {
+                        if applied_medium < eval.limits.max_medium {
+                            applied_medium += 1;
+                            allowed_destiny_slots.insert((s_idx, r_idx, false));
+                        }
+                    } else if applied_micro < eval.limits.max_micro {
+                        applied_micro += 1;
+                        allowed_destiny_slots.insert((s_idx, r_idx, false));
+                    }
+                }
+            }
+        }
+        if sec.undetermined_enabled {
+            for (c_idx, ch) in sec
+                .undetermined_children
+                .iter()
+                .take(MAX_UNDETERMINED_CHILD_SLOTS)
+                .enumerate()
+            {
+                if let Some(id) = &ch.destiny_id {
+                    if let Some(d) = find_destiny(id) {
+                        let is_med = ch.kind.is_medium();
+                        if !destiny_fits_slot(d, is_med) {
+                            mismatched_slot_count += 1;
+                            continue;
+                        }
+                        if is_med {
+                            if applied_medium < eval.limits.max_medium {
+                                applied_medium += 1;
+                                allowed_destiny_slots.insert((s_idx, c_idx, true));
+                            }
+                        } else if applied_micro < eval.limits.max_micro {
+                            applied_micro += 1;
+                            allowed_destiny_slots.insert((s_idx, c_idx, true));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if mismatched_slot_count > 0 {
+        eval.warnings.push(format!(
+            "[契約天命] 偵測到 {} 個命運與槽位型別不符，已停用不計入 DPS",
+            mismatched_slot_count
+        ));
+    }
+
+    // Pass 1: count Dual Kismet occurrences across the entire 3-sector board (only within legal limits!)
     let mut dual_total_counts: HashMap<&'static str, usize> = HashMap::new();
-    for sec in &board.sectors {
-        for ov in &sec.ring_overrides {
+    for (s_idx, sec) in board.sectors.iter().enumerate() {
+        for (r_idx, ov) in sec.ring_overrides.iter().enumerate() {
+            if !allowed_destiny_slots.contains(&(s_idx, r_idx, false)) {
+                continue;
+            }
             if let Some(id) = ov {
                 if let Some(d) = find_destiny(id) {
                     if d.destiny_type == DestinyType::DualKismet && !d.pair_key.is_empty() {
@@ -481,7 +548,15 @@ pub fn evaluate_pact_board(board: &PactBoard) -> PactBoardEval {
             }
         }
         if sec.undetermined_enabled {
-            for ch in sec.undetermined_children.iter().take(MAX_UNDETERMINED_CHILD_SLOTS) {
+            for (c_idx, ch) in sec
+                .undetermined_children
+                .iter()
+                .take(MAX_UNDETERMINED_CHILD_SLOTS)
+                .enumerate()
+            {
+                if !allowed_destiny_slots.contains(&(s_idx, c_idx, true)) {
+                    continue;
+                }
                 if let Some(id) = &ch.destiny_id {
                     if let Some(d) = find_destiny(id) {
                         if d.destiny_type == DestinyType::DualKismet && !d.pair_key.is_empty() {
@@ -500,8 +575,14 @@ pub fn evaluate_pact_board(board: &PactBoard) -> PactBoardEval {
     let mut classify_dual = |def: &'static DestinyDef,
                              sector_idx: usize,
                              slot_idx: usize,
-                             is_child: bool|
+                             is_child: bool,
+                             allowed: bool|
      -> (DualKismetStatus, bool) {
+        if !allowed {
+            eval.dual_status_by_node
+                .insert((sector_idx, slot_idx, is_child), DualKismetStatus::OverLimit);
+            return (DualKismetStatus::OverLimit, false);
+        }
         if def.destiny_type != DestinyType::DualKismet || def.pair_key.is_empty() {
             return (DualKismetStatus::NotDual, true);
         }
@@ -529,14 +610,26 @@ pub fn evaluate_pact_board(board: &PactBoard) -> PactBoardEval {
 
     // Pass 2: collect all active effects
     let sector_names = ["扇區①", "扇區②", "扇區③"];
+    let mut seen_pact_slugs: std::collections::HashSet<&'static str> =
+        std::collections::HashSet::new();
     for (s_idx, sec) in board.sectors.iter().enumerate() {
         let pact_opt = sec.pact_def();
-        let pact_label = pact_opt
+        let is_dup_pact = pact_opt.is_some_and(|p| !seen_pact_slugs.insert(p.slug));
+        if is_dup_pact {
+            if let Some(p) = pact_opt {
+                eval.warnings.push(format!(
+                    "[契約天命 · {}] 重複裝備契靈「{}」，核心與默認天賦未重複計入",
+                    sector_names[s_idx], p.name
+                ));
+            }
+        }
+        let effective_pact = if is_dup_pact { None } else { pact_opt };
+        let pact_label = effective_pact
             .map(|p| format!("{} Lv.{}", p.name, sec.level.clamp(1, 6)))
             .unwrap_or_else(|| format!("{} (未選契靈)", sector_names[s_idx]));
 
-        // 1. Core node (if pact selected)
-        if let Some(pact) = pact_opt {
+        // 1. Core node (if pact selected and not duplicated)
+        if let Some(pact) = effective_pact {
             let lv_idx = (sec.level.clamp(1, 6) - 1) as usize;
             let core_text = pact.core_levels[lv_idx];
             if !core_text.trim().is_empty() {
@@ -552,27 +645,73 @@ pub fn evaluate_pact_board(board: &PactBoard) -> PactBoardEval {
             }
         }
 
+        // 計算本扇區各契約分支（3 條環分支 + 未定宿命分支）的「天命：星軌」小型宿命增幅倍率（每顆 +45%）
+        let mut branch_micro_mult = [1.0_f64; 3];
+        for b in 0..3 {
+            let med_idx = b * 3 + 2;
+            if allowed_destiny_slots.contains(&(s_idx, med_idx, false))
+                && sec.ring_overrides[med_idx].as_deref() == Some("kismet_star_trail")
+            {
+                branch_micro_mult[b] += 0.45;
+            }
+        }
+        let mut undetermined_micro_mult = 1.0_f64;
+        if sec.undetermined_enabled {
+            for (c_idx, ch) in sec
+                .undetermined_children
+                .iter()
+                .take(MAX_UNDETERMINED_CHILD_SLOTS)
+                .enumerate()
+            {
+                if allowed_destiny_slots.contains(&(s_idx, c_idx, true))
+                    && ch.destiny_id.as_deref() == Some("kismet_star_trail")
+                {
+                    undetermined_micro_mult += 0.45;
+                }
+            }
+        }
+
         // 2. 9 ring nodes
         for (r_idx, ov) in sec.ring_overrides.iter().enumerate() {
             if let Some(dest_id) = ov {
                 if let Some(def) = find_destiny(dest_id) {
-                    let (dual_status, apply) = classify_dual(def, s_idx, r_idx, false);
-                    // Strip the "如果契約板上存在兩個該天命，啟動以下效果：" prefix for cleaner DPS parsing
-                    let clean_text = def
+                    let allowed = allowed_destiny_slots.contains(&(s_idx, r_idx, false));
+                    let (dual_status, apply) = classify_dual(def, s_idx, r_idx, false, allowed);
+                    let mut clean_text = def
                         .affix_text
                         .replace("如果契約板上存在兩個該天命，啟動以下效果：\n", "")
                         .replace("如果契約板上存在兩個該天命，啟動以下效果：", "");
+                    let micro_mult = if def.destiny_type == DestinyType::MicroFate {
+                        branch_micro_mult[r_idx / 3]
+                    } else {
+                        1.0
+                    };
+                    if allowed && micro_mult > 1.0 + 1e-6 {
+                        let norm = normalize_range_affix_to_max(&clean_text);
+                        clean_text = crate::talents::scale_affix_numbers(&norm, micro_mult);
+                    }
+                    let title = if !allowed {
+                        format!("{} [超限未生效]", def.name)
+                    } else if micro_mult > 1.0 + 1e-6 {
+                        format!("{} [星軌 +{:.0}%]", def.name, (micro_mult - 1.0) * 100.0)
+                    } else {
+                        def.name.to_string()
+                    };
                     eval.effects.push(PactActiveEffect {
                         sector_idx: s_idx,
-                        source_label: format!("命運:{}", def.name),
-                        title: def.name.to_string(),
+                        source_label: if allowed && micro_mult > 1.0 + 1e-6 {
+                            format!("命運:{}[星軌+{:.0}%]", def.name, (micro_mult - 1.0) * 100.0)
+                        } else {
+                            format!("命運:{}", def.name)
+                        },
+                        title,
                         raw_text: clean_text,
                         is_overridden: true,
                         dual_status,
                         active: apply,
                     });
                 }
-            } else if let Some(pact) = pact_opt {
+            } else if let Some(pact) = effective_pact {
                 // Default pactspirit ring talent
                 let rdef = ring_node_def_for(pact, r_idx);
                 eval.effects.push(PactActiveEffect {
@@ -590,7 +729,7 @@ pub fn evaluate_pact_board(board: &PactBoard) -> PactBoardEval {
         // 3. Undetermined Fate node
         if !sec.undetermined_enabled {
             // Only grant default undetermined node bonus if a pactspirit is equipped in this sector
-            if pact_opt.is_some() {
+            if effective_pact.is_some() {
                 eval.effects.push(PactActiveEffect {
                     sector_idx: s_idx,
                     source_label: format!("未定宿命(默認):{}", sector_names[s_idx]),
@@ -610,15 +749,36 @@ pub fn evaluate_pact_board(board: &PactBoard) -> PactBoardEval {
             {
                 if let Some(dest_id) = &ch.destiny_id {
                     if let Some(def) = find_destiny(dest_id) {
-                        let (dual_status, apply) = classify_dual(def, s_idx, c_idx, true);
-                        let clean_text = def
+                        let allowed = allowed_destiny_slots.contains(&(s_idx, c_idx, true));
+                        let (dual_status, apply) = classify_dual(def, s_idx, c_idx, true, allowed);
+                        let mut clean_text = def
                             .affix_text
                             .replace("如果契約板上存在兩個該天命，啟動以下效果：\n", "")
                             .replace("如果契約板上存在兩個該天命，啟動以下效果：", "");
+                        let micro_mult = if def.destiny_type == DestinyType::MicroFate {
+                            undetermined_micro_mult
+                        } else {
+                            1.0
+                        };
+                        if allowed && micro_mult > 1.0 + 1e-6 {
+                            let norm = normalize_range_affix_to_max(&clean_text);
+                            clean_text = crate::talents::scale_affix_numbers(&norm, micro_mult);
+                        }
+                        let title = if !allowed {
+                            format!("{} [擴充·超限未生效]", def.name)
+                        } else if micro_mult > 1.0 + 1e-6 {
+                            format!("{} [擴充·星軌 +{:.0}%]", def.name, (micro_mult - 1.0) * 100.0)
+                        } else {
+                            format!("{} [擴充]", def.name)
+                        };
                         eval.effects.push(PactActiveEffect {
                             sector_idx: s_idx,
-                            source_label: format!("未定擴充:{}", def.name),
-                            title: format!("{} [擴充]", def.name),
+                            source_label: if allowed && micro_mult > 1.0 + 1e-6 {
+                                format!("未定擴充:{}[星軌+{:.0}%]", def.name, (micro_mult - 1.0) * 100.0)
+                            } else {
+                                format!("未定擴充:{}", def.name)
+                            },
+                            title,
                             raw_text: clean_text,
                             is_overridden: true,
                             dual_status,
@@ -664,4 +824,66 @@ pub fn evaluate_pact_board(board: &PactBoard) -> PactBoardEval {
     }
 
     eval
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn star_trail_boosts_micro_fates_in_same_branch_and_undetermined() {
+        let micro = DESTINY_DEFS
+            .iter()
+            .find(|d| d.destiny_type == DestinyType::MicroFate && d.affix_text.contains('%'))
+            .expect("should have at least one percentage MicroFate");
+
+        let mut base_board = PactBoard::default();
+        base_board
+            .try_set_ring_destiny(0, 0, Some(micro.id.to_string()))
+            .unwrap();
+        base_board
+            .try_set_ring_destiny(0, 3, Some(micro.id.to_string()))
+            .unwrap();
+        let base_eval = evaluate_pact_board(&base_board);
+        let base_text = normalize_range_affix_to_max(micro.affix_text);
+        let expected_boosted = crate::talents::scale_affix_numbers(&base_text, 1.45);
+
+        let mut star_board = base_board.clone();
+        // 在 Branch 0 的中型槽位 (idx=2) 安裝「天命：星軌」
+        star_board
+            .try_set_ring_destiny(0, 2, Some("kismet_star_trail".to_string()))
+            .unwrap();
+        // 同時在未定宿命分支安裝 1 顆小型宿命 + 1 顆天命：星軌
+        star_board.sectors[0].apply_undetermined_layout(&[
+            UndeterminedChildKind::Micro,
+            UndeterminedChildKind::Medium,
+        ]);
+        star_board
+            .try_set_undetermined_child_destiny(0, 0, Some(micro.id.to_string()))
+            .unwrap();
+        star_board
+            .try_set_undetermined_child_destiny(0, 1, Some("kismet_star_trail".to_string()))
+            .unwrap();
+
+        let star_eval = evaluate_pact_board(&star_board);
+        let boosted_count = star_eval
+            .effects
+            .iter()
+            .filter(|e| e.active && e.title.contains("星軌 +45%") && e.raw_text == expected_boosted)
+            .count();
+        assert_eq!(
+            boosted_count, 2,
+            "Branch 0 與未定宿命分支的各 1 顆小型宿命都應受到星軌 +45% 增幅"
+        );
+        // Branch 1 (idx=3) 不受 Branch 0 星軌影響
+        let unboosted_in_branch1 = star_eval
+            .effects
+            .iter()
+            .any(|e| e.active && e.title == micro.name && e.raw_text == micro.affix_text);
+        assert!(
+            unboosted_in_branch1,
+            "不同分支 (Branch 1) 的小型宿命不應受到 Branch 0 星軌影響（base_eval len = {}）",
+            base_eval.effects.len()
+        );
+    }
 }

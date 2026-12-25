@@ -178,7 +178,7 @@ fn render_clickable_big_icon(
             inner.center(),
             egui::Align2::CENTER_CENTER,
             "+",
-            egui::FontId::proportional(24.0),
+            crate::ui_widgets::scaled_font(ui, 24.0),
             if hover { EMBER_GOLD } else { TEXT_MUTED },
         );
     }
@@ -197,7 +197,7 @@ fn render_clickable_big_icon(
             badge_rect.center(),
             egui::Align2::CENTER_CENTER,
             bt,
-            egui::FontId::proportional(10.0),
+            crate::ui_widgets::scaled_font(ui, 10.0),
             badge_color,
         );
     }

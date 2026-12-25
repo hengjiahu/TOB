@@ -100,3 +100,9 @@
 ### 自動更新（feature/auto-updater，2026-12-24）
 - `src/updater.rs`：查詢 `hengjiahu/TOB` releases/latest（可用編譯期 `TOB_UPDATE_API_URL`／`TOB_RELEASES_PAGE_URL` 覆寫），以 `(major,minor,patch)` 數字比較版號；Release Notes 寫 `MIN_VERSION: x.y.z` 即可觸發強制更新；下載後比對 `.sha256` 再用 `self_replace` 替換並重啟（debug 版停用覆蓋）。
 - `app.rs`：`ActiveModal::UpdateDialog` 更新彈窗＋「回報問題」旁的更新提示按鈕；在 `update()` 首幀背景檢查（`--verify-ui` 時跳過），檢查失敗不跳窗；強制更新時停用 Esc 與點背景關閉。
+
+### 領域模型重構 Phase 1–4（`refactor_status_effect_parser`，2026-12-25）
+- **計算引擎本體達成 0 Regex**（`calculator.rs` 內 `Regex::new` 由 **81 → 0**），全數領域化至 `tli-desktop-rust/src/effects/`（17 模組）：
+  - Phase 1–3：`status`/`catalog`、`blessing`/`fervor`、`conditions`、`buffs`/`curses`（7 種詛咒 TLIDB `20+(Lv-1)×1%`）、`scaling`/`linkage`。
+  - Phase 4：`weapon`/`aura`/`frostbite`/`spell_burst`/`phantom`/`subengines`/`parse_helpers`；校準 `精密 律己`（+35% 補償/-19% 效）、`精密 多則能成`（+6% 效）、`mainhand_more_pct` 僅乘主手武器基礎傷害、雙持攻速/暴擊平均、根除 DoT/召喚雙算與假 DPS 輸出、冰結獨立乘區疊乘、補齊 `雙手武器基礎傷害`/`主手攻速`/`刀槍不入`/`第一片畸雪飄落時`/`收割 X 秒持續傷害`/`惡化傷害`/`魔靈最大數量上限`、`scale_aura_stat_numbers` 防過度縮放、凝河吃總充能速度（含 More）並修 `else if` 遮蔽。
+- 驗證：`cargo test`（`lib` 21/21、`core_tests` 60/60、`ui_regression_tests` 3/3）0 warnings；Phase 5 候選：`ocr.rs`（63 個 Regex）靜態詞條解析結構化。

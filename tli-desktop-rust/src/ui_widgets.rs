@@ -591,6 +591,7 @@ pub fn paint_support_hex_slot(
     gem: Option<&SupportGem>,
     radius: f32,
     slot_idx: usize,
+    level_bonus: i32,
 ) -> (egui::Response, egui::Pos2) {
     let gem_colors = [
         ARCANE_CYAN,
@@ -653,7 +654,17 @@ pub fn paint_support_hex_slot(
     ));
 
     if let Some(g) = gem {
-        let tier = g.tier_label();
+        let is_boosted = !g.is_star_tier() && level_bonus != 0;
+        let eff_lv = if is_boosted {
+            ((g.level as i32) + level_bonus).clamp(1, 60) as u32
+        } else {
+            g.level
+        };
+        let tier = if is_boosted {
+            format!("Lv.{}→{}", g.level, eff_lv)
+        } else {
+            g.tier_label()
+        };
         let more_label = if g.more_pct.abs() < 0.05 {
             tier
         } else if (g.more_pct - g.more_pct.round()).abs() < 0.05 {
@@ -698,6 +709,26 @@ pub fn paint_support_hex_slot(
             egui::Stroke::new(if hovered { 2.3_f32 } else { 2.0_f32 }, border_col),
         ));
 
+        // 若一般/精密輔助技能受到等級加成，於六角槽右上角顯示醒目 +N 徽章
+        if is_boosted {
+            let badge_col = if level_bonus > 0 { GREEN_UP } else { RED_DOWN };
+            let badge_center = egui::pos2(hex_center.x + radius * 0.78, hex_center.y - radius * 0.72);
+            let badge_rect = egui::Rect::from_center_size(badge_center, egui::vec2(26.0, 14.0));
+            ui.painter().rect(
+                badge_rect,
+                egui::Rounding::same(6.0),
+                egui::Color32::from_rgb(0x10, 0x24, 0x1A),
+                egui::Stroke::new(1.1_f32, badge_col),
+            );
+            ui.painter().text(
+                badge_center,
+                egui::Align2::CENTER_CENTER,
+                format!("{:+}", level_bonus),
+                scaled_font(ui, 9.0),
+                badge_col,
+            );
+        }
+
         // Optional glowing category pill badge right at the bottom edge of the hexagon
         let name_y = if let Some((pill_fill, pill_border, pill_text)) = badge_spec {
             let pill_center = egui::pos2(rect.center().x, hex_center.y + radius * 0.86);
@@ -718,7 +749,7 @@ pub fn paint_support_hex_slot(
                 pill_center,
                 egui::Align2::CENTER_CENTER,
                 pill_text,
-                egui::FontId::proportional(9.5),
+                scaled_font(ui, 9.5),
                 TEXT_LIGHT,
             );
             hex_center.y + radius + 13.5
@@ -734,12 +765,17 @@ pub fn paint_support_hex_slot(
             egui::FontId::proportional((10.5 * ui_font_scale(ui)).clamp(9.0, 14.0)),
             if hovered { TEXT_LIGHT } else { TEXT_LIGHT.gamma_multiply(0.92) },
         );
+        let sub_col = if is_boosted {
+            if level_bonus > 0 { GREEN_UP } else { RED_DOWN }
+        } else {
+            gem_col
+        };
         ui.painter().text(
             egui::pos2(rect.center().x, name_y + (12.0 * ui_font_scale(ui)).clamp(11.0, 16.0)),
             egui::Align2::CENTER_CENTER,
             &more_label,
             egui::FontId::proportional((10.0 * ui_font_scale(ui)).clamp(8.5, 13.5)),
-            gem_col,
+            sub_col,
         );
     } else {
         let (empty_label, empty_col) = match slot_idx {
@@ -1027,7 +1063,7 @@ pub fn paint_91tob_trait_icon(
             pill_rect.center(),
             egui::Align2::CENTER_CENTER,
             lv_txt,
-            egui::FontId::proportional(8.5),
+            scaled_font(ui, 8.5),
             txt_col,
         );
     }
@@ -1131,7 +1167,7 @@ pub fn paint_licorice_elixir_capsule(
             right_c,
             egui::Align2::CENTER_CENTER,
             abbr,
-            egui::FontId::proportional(10.5),
+            scaled_font(ui, 10.5),
             if slot2_name.is_empty() {
                 TEXT_MUTED
             } else {

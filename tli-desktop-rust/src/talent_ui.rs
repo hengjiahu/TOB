@@ -534,7 +534,7 @@ fn paint_circle_slot(
             center,
             egui::Align2::CENTER_CENTER,
             fallback_text,
-            egui::FontId::proportional(13.0),
+            crate::ui_widgets::scaled_font(ui, 13.0),
             if hovered { EMBER_GOLD } else { TEXT_MUTED },
         );
     }
@@ -819,6 +819,7 @@ fn show_active_tree_editor(
                 .strong()
                 .color(theme),
         );
+        ui.add_space(10.0);
 
         let reselect_btn = egui::Button::new(
             egui::RichText::new("重選")
@@ -826,7 +827,8 @@ fn show_active_tree_editor(
                 .color(TEXT_LIGHT),
         )
         .fill(egui::Color32::from_rgb(38, 44, 58))
-        .stroke(egui::Stroke::new(1.0_f32, BRONZE_BORDER));
+        .stroke(egui::Stroke::new(1.0_f32, BRONZE_BORDER))
+        .min_size(egui::vec2(48.0, 24.0));
         if ui.add(reselect_btn).clicked() {
             board.slots[slot_idx].reset_tree();
             if board.placed_prism.as_ref().is_some_and(|p| p.slot_idx == slot_idx) {
@@ -838,17 +840,22 @@ fn show_active_tree_editor(
             state.placement_mode = PlacementMode::None;
             did_reselect = true;
         }
+        ui.add_space(6.0);
         let clear_btn = egui::Button::new(
             egui::RichText::new("清空")
                 .font(scaled_font(ui, 11.5))
                 .color(TEXT_LIGHT),
         )
         .fill(egui::Color32::from_rgb(48, 32, 34))
-        .stroke(egui::Stroke::new(1.0_f32, BRONZE_BORDER));
+        .stroke(egui::Stroke::new(1.0_f32, BRONZE_BORDER))
+        .min_size(egui::vec2(48.0, 24.0));
         if ui.add(clear_btn).clicked() {
             board.slots[slot_idx].clear_points();
             changed = true;
         }
+        ui.add_space(10.0);
+        ui.separator();
+        ui.add_space(6.0);
         ui.checkbox(
             &mut state.show_node_labels,
             egui::RichText::new("顯示詞條").color(TEXT_LIGHT),
@@ -980,7 +987,7 @@ fn show_active_tree_editor(
             egui::pos2(cx, canvas_rect.top() + 14.0),
             egui::Align2::CENTER_CENTER,
             format!("{}點", req),
-            egui::FontId::proportional(11.0),
+            crate::ui_widgets::scaled_font(ui, 11.0),
             if met { EMBER_GOLD } else { TEXT_MUTED },
         );
         // 淡淡的垂直參考線
@@ -1362,7 +1369,7 @@ fn show_active_tree_editor(
                 badge,
                 egui::Align2::CENTER_CENTER,
                 "鏡",
-                egui::FontId::proportional(9.0),
+                crate::ui_widgets::scaled_font(ui, 9.0),
                 egui::Color32::WHITE,
             );
         }
@@ -1407,7 +1414,7 @@ fn show_active_tree_editor(
                 pill_center,
                 egui::Align2::CENTER_CENTER,
                 format!("{}/{}", shown_pts, node.effective_max_points),
-                egui::FontId::proportional(10.5),
+                crate::ui_widgets::scaled_font(ui, 10.5),
                 if preview_pts.is_some() {
                     GREEN_UP
                 } else if dealloc_preview_pts.is_some() {
@@ -1431,7 +1438,7 @@ fn show_active_tree_editor(
                 pill_center,
                 egui::Align2::CENTER_CENTER,
                 tag,
-                egui::FontId::proportional(10.0),
+                crate::ui_widgets::scaled_font(ui, 10.0),
                 egui::Color32::WHITE,
             );
         }
@@ -1467,7 +1474,7 @@ fn show_active_tree_editor(
                 egui::pos2(center.x, center.y + draw_r + 21.0),
                 egui::Align2::CENTER_CENTER,
                 display_line,
-                egui::FontId::proportional(9.5),
+                crate::ui_widgets::scaled_font(ui, 9.5),
                 label_color,
             );
         }
@@ -1757,7 +1764,7 @@ fn paint_area_box(
         egui::pos2(rect.left() + 8.0, rect.top() + 8.0),
         egui::Align2::LEFT_TOP,
         label,
-        egui::FontId::proportional(10.0),
+        egui::FontId::proportional(10.0 * crate::ui_widgets::ctx_font_scale(painter.ctx())),
         color,
     );
 }

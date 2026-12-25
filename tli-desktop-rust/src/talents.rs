@@ -387,6 +387,31 @@ impl TalentBoard {
         Some((placed, cfg))
     }
 
+    /// 計算所有已放置異度稜鏡範圍內，已投入點數的「傳奇中型天賦」最大數量
+    pub fn max_prism_legendary_active_count(&self) -> usize {
+        let mut max_cnt = 0usize;
+        for slot_idx in 0..self.slots.len() {
+            let Some((placed, cfg)) = self.placed_prism_in_slot(slot_idx) else {
+                continue;
+            };
+            let area: BTreeSet<(u8, u8)> = prism_area_cells(placed.x, placed.y, &cfg.area_affix_id)
+                .into_iter()
+                .collect();
+            let nodes = self.resolved_nodes_for_slot(slot_idx);
+            let slot_pts = &self.slots[slot_idx].allocated;
+            let cnt = nodes
+                .iter()
+                .filter(|n| {
+                    n.def.kind == TalentNodeKind::Legendary
+                        && area.contains(&(n.x, n.y))
+                        && slot_pts.get(&coord_key(n.x, n.y)).copied().unwrap_or(0) > 0
+                })
+                .count();
+            max_cnt = max_cnt.max(cnt);
+        }
+        max_cnt
+    }
+
     /// 計算指定槽位經由「異度稜鏡」與「逆像」調整後的實際節點列表
     pub fn resolved_nodes_for_slot(&self, slot_idx: usize) -> Vec<ResolvedTalentNode> {
         let Some(tree) = self.slots.get(slot_idx).and_then(|s| s.tree_def()) else {

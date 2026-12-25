@@ -443,6 +443,171 @@ pub struct EquipmentItem {
     pub affixes: Vec<ParsedAffix>,
 }
 
+/// 傳奇裝備最多可侵蝕強化的詞條數量
+pub const MAX_LEGENDARY_CORRODED_AFFIXES: usize = 2;
+/// 非手套傳奇裝備最多可擁有的侵蝕基礎詞數量（僅災燼手套特例允許最多 4 條且可與侵蝕強化並存）
+pub const MAX_LEGENDARY_NON_GLOVE_CORRODED_BASE: usize = 1;
+
+impl EquipmentItem {
+    /// 檢查並清洗傳奇裝備侵蝕規則：
+    /// 1. 傳奇裝備最多 2 條侵蝕強化詞。
+    /// 2. 侵蝕基礎詞與傳奇侵蝕強化詞不可同時存在（僅手套部位因災燼手套特例允許並存）。
+    /// 3. 非手套傳奇裝備侵蝕基礎詞上限 1 條（手套特例最多 4 條）。
+    pub fn sanitize_legendary_corruption(&mut self, slot: GearSlot) -> Vec<String> {
+        let mut warnings = Vec::new();
+        if self.kind != GearKind::Legendary {
+            return warnings;
+        }
+        let allows_dual_corrode = slot == GearSlot::Gloves;
+        let max_corr_base = if allows_dual_corrode {
+            4
+        } else {
+            MAX_LEGENDARY_NON_GLOVE_CORRODED_BASE
+        };
+        let mut modified = false;
+
+        if !self.structured_affixes.is_empty() {
+            // 1. 限制侵蝕基礎詞數量
+            let mut corr_base_seen = 0usize;
+            let before_len = self.structured_affixes.len();
+            self.structured_affixes.retain(|e| {
+                if e.section == GearAffixSection::CorrodedBase {
+                    corr_base_seen += 1;
+                    corr_base_seen <= max_corr_base
+                } else {
+                    true
+                }
+            });
+            if self.structured_affixes.len() < before_len {
+                modified = true;
+                warnings.push(format!(
+                    "[{}] {}：侵蝕基礎詞超出上限（最多 {} 條），已移除多餘條目",
+                    slot.label_zh(),
+                    self.name,
+                    max_corr_base
+                ));
+            }
+
+            // 2. 限制傳奇侵蝕強化詞最多 2 條
+            let mut corr_leg_count = 0usize;
+            let mut reverted_excess = 0usize;
+            for entry in &mut self.structured_affixes {
+                if entry.section == GearAffixSection::Legendary && entry.is_corroded {
+                    corr_leg_count += 1;
+                    if corr_leg_count > MAX_LEGENDARY_CORRODED_AFFIXES {
+                        entry.is_corroded = false;
+                        entry.sync_values_to_active_template();
+                        reverted_excess += 1;
+                        modified = true;
+                    }
+                }
+            }
+            if reverted_excess > 0 {
+                warnings.push(format!(
+                    "[{}] {}：傳奇裝備最多 {} 條侵蝕強化詞，已將多出的 {} 條還原為未侵蝕",
+                    slot.label_zh(),
+                    self.name,
+                    MAX_LEGENDARY_CORRODED_AFFIXES,
+                    reverted_excess
+                ));
+            }
+
+            // 3. 非手套部位：侵蝕基礎詞與傳奇侵蝕強化詞嚴格互斥
+            let has_corr_base = self
+                .structured_affixes
+                .iter()
+                .any(|e| e.section == GearAffixSection::CorrodedBase);
+            let has_corr_leg = self
+                .structured_affixes
+                .iter()
+                .any(|e| e.section == GearAffixSection::Legendary && e.is_corroded);
+            if !allows_dual_corrode && has_corr_base && has_corr_leg {
+                self.structured_affixes
+                    .retain(|e| e.section != GearAffixSection::CorrodedBase);
+                modified = true;
+                warnings.push(format!(
+                    "[{}] {}：非手套傳奇裝備不可同時擁有「侵蝕基礎詞」與「侵蝕強化詞」（僅災燼手套特例），已移除侵蝕基礎詞",
+                    slot.label_zh(),
+                    self.name
+                ));
+            }
+
+            if modified {
+                let calc_block = self
+                    .structured_affixes
+                    .iter()
+                    .map(|e| e.calc_text())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                self.affixes = crate::ocr::parse_affix_block(&calc_block, 0.95, 0.85);
+                self.corroded = self
+                    .structured_affixes
+                    .iter()
+                    .any(|e| e.is_corroded || e.section == GearAffixSection::CorrodedBase);
+            }
+        }
+        warnings
+    }
+
+    /// 強制以 `structured_affixes` 重建 `affixes`，封死 JSON 手動偷改 `affixes` 造假數值／虛構詞條的漏洞；
+    /// 同時針對自製裝備檢查非編年史標準前後綴（`family_idx.is_none()`）發出警示。
+    pub fn sync_affixes_from_structured(&mut self, slot: GearSlot) -> Vec<String> {
+        let mut warnings = Vec::new();
+        if self.structured_affixes.is_empty() {
+            return warnings;
+        }
+        let calc_block = self
+            .structured_affixes
+            .iter()
+            .map(|e| e.calc_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let rebuilt = crate::ocr::parse_affix_block(&calc_block, 0.95, 0.85);
+
+        let norm = |list: &[ParsedAffix]| -> Vec<String> {
+            list.iter()
+                .map(|a| a.raw_text.trim().replace('爆', "暴").replace(' ', ""))
+                .filter(|s| !s.is_empty())
+                .collect()
+        };
+        let prev_norm = norm(&self.affixes);
+        let next_norm = norm(&rebuilt);
+        if prev_norm != next_norm {
+            warnings.push(format!(
+                "[{}] {}：偵測到 JSON `affixes` 與結構化詞條不一致（疑遭手動竄改），已強制依 `structured_affixes` 重建",
+                slot.label_zh(),
+                self.name
+            ));
+        }
+        self.affixes = rebuilt;
+        self.corroded = self
+            .structured_affixes
+            .iter()
+            .any(|e| e.is_corroded || e.section == GearAffixSection::CorrodedBase);
+
+        if self.kind == GearKind::Crafted {
+            let custom_ps_cnt = self
+                .structured_affixes
+                .iter()
+                .filter(|e| {
+                    matches!(e.section, GearAffixSection::Prefix | GearAffixSection::Suffix)
+                        && e.family_idx.is_none()
+                        && !e.calc_text().trim().is_empty()
+                })
+                .count();
+            if custom_ps_cnt > 0 {
+                warnings.push(format!(
+                    "[{}] {}：偵測到 {} 條非編年史標準前後綴（family_idx 為空，疑似手動拼裝詞條），請確認裝備來源",
+                    slot.label_zh(),
+                    self.name,
+                    custom_ps_cnt
+                ));
+            }
+        }
+        warnings
+    }
+}
+
 /// 神格石板 / 天賦板模組
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SlateNode {
@@ -733,6 +898,95 @@ impl HeroConfig {
         self.active_revival_slot()
             .and_then(|(_, affix)| affix.extra_slot)
     }
+
+    /// 強制校驗英雄追憶復甦規則：全角色普通 3 槽最多僅能安裝 1 枚復甦追憶，且 Lv.1 額外追憶槽位不可帶復甦詞
+    pub fn sanitize_revival_rules(&mut self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        let mut revival_used = false;
+        let slot_labels = ["Lv.45 本源", "Lv.60 守己", "Lv.75 奮進"];
+        for (idx, mem) in self.memories.iter_mut().enumerate().take(3) {
+            if mem.revival_idx >= crate::tlidb_revival::TLIDB_REVIVAL_AFFIXES.len() {
+                mem.revival_idx = 0;
+            }
+            let has_raw_revival = mem.raw_text.lines().any(is_revival_affix_line);
+            let has_revival = mem.revival_idx > 0 || has_raw_revival;
+            if has_revival {
+                if revival_used {
+                    let prev_rev_idx = mem.revival_idx;
+                    mem.revival_idx = 0;
+                    mem.raw_text = strip_revival_from_memory_raw(&mem.raw_text, prev_rev_idx);
+                    warnings.push(format!(
+                        "[追憶 · {}] 角色同時最多僅能安裝 1 顆復甦追憶，已清除超出的復甦詞綴",
+                        slot_labels[idx]
+                    ));
+                } else {
+                    revival_used = true;
+                }
+            }
+        }
+        if let Some(extra) = &mut self.lv1_extra_memory {
+            let has_raw = extra.raw_text.lines().any(is_revival_affix_line);
+            if extra.revival_idx > 0 || has_raw {
+                let prev_rev_idx = extra.revival_idx;
+                extra.revival_idx = 0;
+                extra.raw_text = strip_revival_from_memory_raw(&extra.raw_text, prev_rev_idx);
+                warnings.push("[追憶 · Lv.1 額外槽位] 額外追憶槽位不可攜帶復甦詞綴，已自動清除".to_string());
+            }
+        }
+        warnings
+    }
+}
+
+/// 判斷追憶單行詞條是否屬於「復甦詞綴」（僅比對明確的復甦標記、標題與完整描述，避免誤傷一般固定／隨機詞綴如「額外 +20% 傷害」）
+pub fn is_revival_affix_line(line: &str) -> bool {
+    let t = line.trim();
+    if t.is_empty() {
+        return false;
+    }
+    if t.contains("[復甦]")
+        || t.contains("【復甦】")
+        || t.contains("復甦詞綴")
+        || t.contains("[复苏]")
+        || t.contains("【复苏】")
+        || t.contains("人造月亮")
+    {
+        return true;
+    }
+    crate::tlidb_revival::TLIDB_REVIVAL_AFFIXES
+        .iter()
+        .skip(1)
+        .any(|aff| {
+            (!aff.title.is_empty() && t.contains(aff.title))
+                || (!aff.description.is_empty() && t == aff.description.trim())
+        })
+}
+
+/// 從追憶 raw_text 中移除復甦詞綴行（若有指定 `revival_idx`，亦精準移除該復甦詞寫入的 `calc_mod_text` 行）
+pub fn strip_revival_from_memory_raw(raw: &str, revival_idx: usize) -> String {
+    let mut target_calc_lines: Vec<String> = if revival_idx > 0 {
+        crate::tlidb_revival::get_revival_affix(revival_idx)
+            .calc_mod_text
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    raw.lines()
+        .filter(|line| {
+            if is_revival_affix_line(line) {
+                return false;
+            }
+            let t = line.trim();
+            if let Some(pos) = target_calc_lines.iter().position(|c| c == t) {
+                target_calc_lines.remove(pos);
+                return false;
+            }
+            true
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn default_hero_icon_url() -> String {
@@ -881,22 +1135,18 @@ pub struct ConditionBuff {
     pub raw_text: String,
 }
 
+/// 條件頁手動覆寫三大祝福層數與戰意點數（`None` = 預設滿層／固定值／100 點）
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConditionResourceOverrides {
+    pub focus_blessing_stacks: Option<i32>,
+    pub agility_blessing_stacks: Option<i32>,
+    pub tenacity_blessing_stacks: Option<i32>,
+    pub fervor_rating: Option<f64>,
+}
+
 pub fn default_conditions() -> Vec<ConditionBuff> {
     vec![
-        ConditionBuff {
-            id: "focus_blessing".into(),
-            name: "聚能祝福 (4層)".into(),
-            description: "每層提供額外傷害（預設範例 4 層共 額外 +16% 傷害）".into(),
-            enabled: false,
-            raw_text: "額外 +16% 傷害".into(),
-        },
-        ConditionBuff {
-            id: "agility_blessing".into(),
-            name: "靈動祝福 (4層)".into(),
-            description: "提供攻施速與額外速度（預設範例 +16% 攻擊與施法速度）".into(),
-            enabled: false,
-            raw_text: "+16% 攻擊與施法速度".into(),
-        },
         ConditionBuff {
             id: "curse_vuln".into(),
             name: "敵人處於詛咒 / 脆弱".into(),
@@ -1409,6 +1659,12 @@ pub struct BuildContext {
     pub talent_board: crate::talents::TalentBoard,
     #[serde(default = "default_conditions")]
     pub conditions: Vec<ConditionBuff>,
+    /// 條件頁三大祝福層數與戰意點數滑桿覆寫（無產出手段時強制鎖定為 0）
+    #[serde(default)]
+    pub resource_overrides: ConditionResourceOverrides,
+    /// 條件頁統一情境手動開關（神域內、引導溢出、魔靈之源、恢復技能臨時狀態）
+    #[serde(default)]
+    pub situational_toggles: crate::effects::SituationalToggles,
     #[serde(default)]
     pub custom_mods_text: String,
     #[serde(default)]
@@ -1429,6 +1685,69 @@ impl BuildContext {
             .iter()
             .find(|(slot, it)| !slot.is_weapon() && it.kind == GearKind::Vorax)
             .map(|(slot, _)| *slot)
+    }
+
+    /// 統一 BD 規則校驗與自動清洗（供 JSON 匯入與載入存檔時呼叫，防止任何繞過 UI 的違規配置）
+    pub fn sanitize_and_validate(&mut self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        self.hero.character_level = self.hero.character_level.clamp(1, 100);
+
+        // 1. 英雄追憶復甦上限（全角色最多 1 顆）
+        warnings.extend(self.hero.sanitize_revival_rules());
+
+        // 2. 傳奇裝備侵蝕規則（最多 2 條侵蝕強化；非手套不可與侵蝕基礎詞並存）+ 強制由 structured_affixes 同步 affixes 防竄改
+        let slots: Vec<GearSlot> = self.equipped.keys().copied().collect();
+        for slot in slots {
+            if let Some(item) = self.equipped.get_mut(&slot) {
+                warnings.extend(item.sanitize_legendary_corruption(slot));
+                warnings.extend(item.sync_affixes_from_structured(slot));
+            }
+        }
+
+        // 3. 雙手武器鎖定副手 & 全身渴血限 1 件提示
+        if self.is_offhand_locked() && self.equipped.contains_key(&GearSlot::WeaponOff) {
+            warnings.push("[副手武器] 主手已裝備雙手武器，副手詞綴將不計入計算".to_string());
+        }
+        let vorax_cnt = self
+            .equipped
+            .iter()
+            .filter(|(s, it)| !s.is_weapon() && it.kind == GearKind::Vorax)
+            .count();
+        if vorax_cnt > 1 {
+            warnings.push(format!("[渴血裝備] 全身最多裝備 1 件渴血裝備（目前 {} 件），超出部分將不計入計算", vorax_cnt));
+        }
+
+        // 4. 神格石板盤面與規則檢核（並清除已棄用的舊版 slates 欄位，防止繞過 6×6 棋盤檢核）
+        if !self.slates.is_empty() {
+            let legacy_cnt = self.slates.len();
+            self.slates.clear();
+            warnings.push(format!(
+                "[神格石板] 偵測到 {} 塊舊版未驗證石板（slates 欄位），已清除以防繞過 6×6 八角棋盤規則",
+                legacy_cnt
+            ));
+        }
+        let slate_eval = crate::slates::evaluate_slate_board(&self.slate_board);
+        warnings.extend(slate_eval.warnings);
+
+        // 5. 契約天命數量上限檢核
+        let pact_eval = crate::pacts::evaluate_pact_board(&self.pact_board);
+        warnings.extend(pact_eval.warnings);
+
+        // 6. 自訂詞條（custom_mods_text）警示：避免手動塞入高額額外傷害被誤認為純裝備計算結果
+        let custom_lines = self
+            .custom_mods_text
+            .lines()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty() && !l.starts_with("//") && !l.starts_with('#'))
+            .count();
+        if custom_lines > 0 {
+            warnings.push(format!(
+                "[自訂詞條] 目前啟用 {} 條手動自訂詞條（custom_mods_text），DPS 含手動覆寫加成，非純裝備與天賦計算結果",
+                custom_lines
+            ));
+        }
+
+        warnings
     }
 
     /// 將主動技能槽位 0（主技能）的名稱、圖示與 5 孔輔助寶石同步到 `main_skill`
@@ -1478,6 +1797,8 @@ impl BuildContext {
             pact_board: crate::pacts::PactBoard::default(),
             talent_board: crate::talents::TalentBoard::default(),
             conditions: default_conditions(),
+            resource_overrides: ConditionResourceOverrides::default(),
+            situational_toggles: crate::effects::SituationalToggles::default(),
             custom_mods_text: String::new(),
             follower: Default::default(),
         }
@@ -1522,8 +1843,646 @@ impl Default for BuildContext {
             pact_board: crate::pacts::PactBoard::default(),
             talent_board: crate::talents::TalentBoard::default(),
             conditions: default_conditions(),
+            resource_overrides: ConditionResourceOverrides::default(),
+            situational_toggles: crate::effects::SituationalToggles::default(),
             custom_mods_text: String::new(),
             follower: Default::default(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod rule_validation_tests {
+    use super::*;
+    use crate::pacts::{evaluate_pact_board, PactBoard};
+    use crate::slates::{evaluate_slate_board, GodKind, PlacedSlate, SlateBoard, SlateKind};
+
+    fn make_leg_entry(norm: &str, corr: &str, is_corroded: bool) -> GearAffixEntry {
+        GearAffixEntry::from_template(
+            GearAffixSection::Legendary,
+            "傳奇",
+            "傳奇",
+            norm,
+            corr,
+            is_corroded,
+            None,
+        )
+    }
+
+    fn make_corr_base_entry(norm: &str) -> GearAffixEntry {
+        GearAffixEntry::from_template(
+            GearAffixSection::CorrodedBase,
+            "侵蝕基底",
+            "侵蝕基底",
+            norm,
+            "",
+            false,
+            None,
+        )
+    }
+
+    #[test]
+    fn legendary_non_glove_caps_at_two_corroded_and_forbids_corroded_base_combo() {
+        let mut item = EquipmentItem {
+            id: "test_helm".into(),
+            name: "測試傳奇頭".into(),
+            slot: GearSlot::Helm,
+            icon_url: String::new(),
+            kind: GearKind::Legendary,
+            is_two_handed: false,
+            base_type: "力量頭盔".into(),
+            corroded: true,
+            req_level: 80,
+            base_stats: String::new(),
+            structured_affixes: vec![
+                make_corr_base_entry("+10% 最大生命"),
+                make_leg_entry("+10% 傷害", "+20% 傷害", true),
+                make_leg_entry("+10% 法術傷害", "+20% 法術傷害", true),
+                make_leg_entry("+10% 元素傷害", "+20% 元素傷害", true),
+            ],
+            affixes: vec![],
+        };
+        let warns = item.sanitize_legendary_corruption(GearSlot::Helm);
+        assert!(warns.len() >= 2, "應回報超額侵蝕強化與互斥警告: {:?}", warns);
+        let corr_leg = item
+            .structured_affixes
+            .iter()
+            .filter(|e| e.section == GearAffixSection::Legendary && e.is_corroded)
+            .count();
+        let corr_base = item
+            .structured_affixes
+            .iter()
+            .filter(|e| e.section == GearAffixSection::CorrodedBase)
+            .count();
+        assert_eq!(corr_leg, 2);
+        assert_eq!(corr_base, 0);
+    }
+
+    #[test]
+    fn legendary_glove_allows_aember_base_plus_two_corroded_affixes() {
+        let mut item = EquipmentItem {
+            id: "test_gloves".into(),
+            name: "原初災燼".into(),
+            slot: GearSlot::Gloves,
+            icon_url: String::new(),
+            kind: GearKind::Legendary,
+            is_two_handed: false,
+            base_type: "力量手套".into(),
+            corroded: true,
+            req_level: 80,
+            base_stats: String::new(),
+            structured_affixes: vec![
+                make_corr_base_entry("+10% 傷害"),
+                make_corr_base_entry("+10% 法術傷害"),
+                make_corr_base_entry("+10% 元素傷害"),
+                make_corr_base_entry("+10% 攻擊速度"),
+                make_leg_entry("+10% 傷害", "+20% 傷害", true),
+                make_leg_entry("+10% 暴擊傷害", "+25% 暴擊傷害", true),
+            ],
+            affixes: vec![],
+        };
+        let warns = item.sanitize_legendary_corruption(GearSlot::Gloves);
+        assert!(warns.is_empty(), "災燼手套特例不應報錯: {:?}", warns);
+        assert_eq!(
+            item.structured_affixes
+                .iter()
+                .filter(|e| e.section == GearAffixSection::CorrodedBase)
+                .count(),
+            4
+        );
+        assert_eq!(
+            item.structured_affixes
+                .iter()
+                .filter(|e| e.section == GearAffixSection::Legendary && e.is_corroded)
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn hero_memories_enforce_single_revival() {
+        let mut hero = HeroConfig::default();
+        hero.memories[0].revival_idx = 1;
+        hero.memories[0].raw_text = "[復甦] 測試復甦1\n+10% 傷害".into();
+        hero.memories[1].revival_idx = 2;
+        hero.memories[1].raw_text = "[復甦] 測試復甦2\n+15% 傷害".into();
+        let warns = hero.sanitize_revival_rules();
+        assert_eq!(warns.len(), 1);
+        assert_eq!(hero.memories[0].revival_idx, 1);
+        assert_eq!(hero.memories[1].revival_idx, 0);
+        assert!(!hero.memories[1].raw_text.contains("[復甦]"));
+        assert!(hero.memories[1].raw_text.contains("+15% 傷害"));
+    }
+
+    #[test]
+    fn slate_board_rejects_corner_cells_and_overlaps() {
+        let mut board = SlateBoard::default();
+        // (0, 0) 是 6x6 八角切角棋盤的禁用角落格！
+        board.slates.push(PlacedSlate {
+            uid: 1,
+            kind: SlateKind::FallingStarlight,
+            god: GodKind::Knowledge,
+            x: 0,
+            y: 0,
+            rotation: 0,
+            flip_h: false,
+            flip_v: false,
+            variant: 0,
+            talent_ids: vec![Some("min_dmg_10".into())],
+            custom_raw_text: String::new(),
+            copy_dir: crate::slates::CopyDirection::Right,
+        });
+        let eval = evaluate_slate_board(&board);
+        assert!(eval.invalid_slate_reasons.contains_key(&1));
+        assert!(eval.active_entries.is_empty());
+    }
+
+    #[test]
+    fn pact_board_caps_micro_destinies_at_limit() {
+        let mut board = PactBoard::default();
+        // 3 sectors × 6 micro ring slots = 18 micro destinies (limit is 9 without undetermined expansion!)
+        for sec in &mut board.sectors {
+            for r_idx in 0..9 {
+                if r_idx % 3 != 2 {
+                    sec.ring_overrides[r_idx] = Some("micro_dmg_1".into());
+                }
+            }
+        }
+        // 找一個真實存在的小型命運 ID 來填入
+        if let Some(micro_def) = crate::tlidb_pacts::DESTINY_DEFS
+            .iter()
+            .find(|d| d.destiny_type == crate::tlidb_pacts::DestinyType::MicroFate)
+        {
+            for sec in &mut board.sectors {
+                for r_idx in 0..9 {
+                    if r_idx % 3 != 2 {
+                        sec.ring_overrides[r_idx] = Some(micro_def.id.to_string());
+                    }
+                }
+            }
+            let eval = evaluate_pact_board(&board);
+            let active_micro = eval.effects.iter().filter(|e| e.is_overridden && e.active).count();
+            assert_eq!(active_micro, eval.limits.max_micro);
+        }
+    }
+
+    #[test]
+    fn tampered_affixes_overwritten_by_structured() {
+        let mut item = EquipmentItem {
+            id: "test_wand".into(),
+            name: "測試法杖".into(),
+            slot: GearSlot::WeaponMain,
+            icon_url: String::new(),
+            kind: GearKind::Crafted,
+            is_two_handed: false,
+            base_type: "法杖".into(),
+            corroded: false,
+            req_level: 86,
+            base_stats: String::new(),
+            structured_affixes: vec![GearAffixEntry::from_template(
+                GearAffixSection::Prefix,
+                "T0",
+                "",
+                "+110% 暴擊傷害",
+                "",
+                false,
+                None,
+            )],
+            affixes: vec![],
+        };
+        // 模擬惡意 JSON 偷改 affixes 塞入高額虛構詞條
+        item.affixes = crate::ocr::parse_affix_block("額外 +180% 擊中傷害\n+999% 暴擊傷害", 0.95, 0.85);
+        let warns = item.sync_affixes_from_structured(GearSlot::WeaponMain);
+        assert!(warns.iter().any(|w| w.contains("疑遭手動竄改")));
+        assert!(warns.iter().any(|w| w.contains("非編年史標準前後綴")));
+        assert_eq!(item.affixes.len(), 1);
+        assert!(item.affixes[0].raw_text.contains("110%"));
+    }
+
+    #[test]
+    fn resource_sustain_blood_magic_and_mana_stacking() {
+        // 1. 耗血流派（秘法：魔力消耗的 100% 轉換為生命消耗）
+        let mut bm = BuildContext::default();
+        bm.custom_mods_text = "魔力消耗的 100% 轉換為生命消耗\n+20% 生命返還".to_string();
+        let bm_res = crate::calculator::calculate_build_dps(&bm, true);
+        let sus = &bm_res.sheet.sustain;
+        assert!(sus.uses_life_cost, "秘法應啟用生命消耗");
+        assert!((sus.life_cost_conv_pct - 100.0).abs() < 1e-6);
+        assert!(sus.mana_cost_per_cast < 1e-6);
+        assert!(sus.life_cost_per_cast > 0.0);
+        assert!(sus.life_leech_per_sec > 0.0, "生命返還應計入每秒生命回復");
+
+        // 2. 萬藍流派（複合詞綴 +18% 最大魔力， +140 技能消耗 + 魔力自然恢復速度 + 額外消耗魔力）
+        let mut ms = BuildContext::default();
+        ms.custom_mods_text =
+            "+5000 最大魔力\n+18% 最大魔力， +140 技能消耗\n+150% 魔力自然恢復速度\n施放時消耗 5% 最大魔力"
+                .to_string();
+        let ms_res = crate::calculator::calculate_build_dps(&ms, true);
+        let ms_sus = &ms_res.sheet.sustain;
+        let expected_ms_regen = (7.0 + ms_res.sheet.max_mana * 0.0175) * 2.5;
+        assert!(
+            (ms_sus.mana_regen_per_sec - expected_ms_regen).abs() < 0.5,
+            "應符合編年史官方魔力自然恢復公式 (7 + 1.75% 最大魔力) × (1 + 150%) = {:.1}，實際為 {}",
+            expected_ms_regen,
+            ms_sus.mana_regen_per_sec
+        );
+        assert!(
+            ms_sus.mana_cost_per_cast > 350.0,
+            "複合詞綴 +140 技能消耗與 5% 最大魔力耗藍應正確疊加，實際為 {}",
+            ms_sus.mana_cost_per_cast
+        );
+
+        // 3. -X 技能消耗壓低耗藍至接近 0，即使魔力封印高仍可 100% 永續
+        let mut reduced = BuildContext::default();
+        reduced.custom_mods_text = "-12 技能消耗\n-12 技能消耗".to_string();
+        let red_res = crate::calculator::calculate_build_dps(&reduced, true);
+        assert!(
+            red_res.sheet.sustain.mana_cost_per_cast < 1e-6,
+            "-24 技能消耗應將一般技能耗藍壓至 0，實際為 {}",
+            red_res.sheet.sustain.mana_cost_per_cast
+        );
+        assert!(
+            (red_res.sheet.sustain.sustainable_uptime_pct - 100.0).abs() < 1e-6,
+            "耗藍壓至 0 時應為 100% 永續"
+        );
+
+        // 4. 萬藍核心傳奇（冰川魔盾 + 暴君的鐵腕 + 生息代償）最近 4 秒消耗魔力動態堆傷
+        let mut ms_stacked = ms.clone();
+        ms_stacked.custom_mods_text.push_str(
+            "\n最近每消耗 1000 魔力，攻擊和法術附加 15 - 26 點物理傷害，最多疊加 200 層\
+             \n最近每消耗 880 魔力， +5% 暴擊值和暴擊傷害\
+             \n最近每消耗 100 魔力， +6% 法術傷害，最高 216%",
+        );
+        let ms_stacked_res = crate::calculator::calculate_build_dps(&ms_stacked, true);
+        assert!(
+            ms_stacked_res.estimated_dps > ms_res.estimated_dps * 1.25,
+            "冰川魔盾 + 暴君的鐵腕 + 生息代償應透過最近 4 秒實戰耗藍顯著堆高 DPS（原 {:.1} -> 疊加 {:.1}）",
+            ms_res.estimated_dps,
+            ms_stacked_res.estimated_dps
+        );
+
+        // 5. 大法師之手（技能消耗固定為 X + 每有 75 最大魔力額外 +1% 法術傷害，至多 70%）
+        let mut archmage_base = BuildContext::default();
+        archmage_base.custom_mods_text = "+8000 最大魔力\n+200% 魔力自然恢復速度".to_string();
+        let arch_base_res = crate::calculator::calculate_build_dps(&archmage_base, true);
+        let mut archmage = archmage_base.clone();
+        archmage.custom_mods_text.push_str(
+            "\n額外 +25% 最大魔力\
+             \n技能消耗固定為 100\
+             \n每有 75 最大魔力，額外 +1% 法術傷害，至多 70%",
+        );
+        let arch_res = crate::calculator::calculate_build_dps(&archmage, true);
+        assert!(
+            (arch_res.sheet.sustain.mana_cost_per_cast - 100.0).abs() < 1.0,
+            "大法師之手應將技能消耗固定為 100，實際為 {}",
+            arch_res.sheet.sustain.mana_cost_per_cast
+        );
+        assert!(
+            arch_res.estimated_dps > arch_base_res.estimated_dps * 1.5,
+            "大法師之手應依最大魔力提供最高 70% 額外法術傷害（原 {:.1} -> 裝備後 {:.1}）",
+            arch_base_res.estimated_dps,
+            arch_res.estimated_dps
+        );
+
+        // 6. 舞鋒者的雙指（「使用技能時，消耗 10% 當前生命」含全形逗號）+ 觸媒：靜止攻擊（持續「使用」，非觸發）
+        let mut bm_finger = bm.clone();
+        bm_finger.custom_mods_text.push_str(
+            "\n+3000 最大生命\
+             \n使用技能時，消耗 10% 當前生命\
+             \n最近每消耗 3300 生命，攻擊附加 21 - 27 點物理傷害，最多疊加 170 層",
+        );
+        if let Some(slot0) = bm_finger.active_skills.first_mut() {
+            slot0.supports[0] = Some(SupportGem {
+                name: "觸媒：靜止攻擊".to_string(),
+                icon_url: String::new(),
+                level: 20,
+                more_pct: 41.9,
+                category: SupportCategory::ActivationMedium,
+                desc: "靜止時，自動使用被輔助攻擊技能持續攻擊 25 米內最近的敵人；被輔助技能被 (16–20) 級定力輔助".to_string(),
+            });
+        }
+        bm_finger.sync_main_skill_from_active_slot0();
+        let bm_finger_res = crate::calculator::calculate_build_dps(&bm_finger, true);
+        assert!(
+            !bm_finger_res.sheet.sustain.is_auto_triggered,
+            "觸媒：靜止攻擊為「持續使用」而非觸發，應正常計入資源消耗"
+        );
+        assert!(
+            bm_finger_res.sheet.sustain.life_cost_per_cast > bm_finger_res.sheet.max_life * 0.09,
+            "舞鋒者的雙指「使用技能時，消耗 10% 當前生命」應正確計入單次耗血，實際為 {}",
+            bm_finger_res.sheet.sustain.life_cost_per_cast
+        );
+
+        // 7. 攻擊技能（碎冰刺擊）裝備傳奇單手劍（臨別索求，無內建 base_stats）應自動回退 Lv.86 單手劍底材並產出正常 DPS
+        let mut atk = BuildContext::default();
+        atk.main_skill.name = "碎冰刺擊".to_string();
+        atk.main_skill.is_spell = false;
+        atk.main_skill.base_flat_min = 0.0;
+        atk.main_skill.base_flat_max = 0.0;
+        atk.main_skill.added_damage_effectiveness = 3.23;
+        if let Some(slot0) = atk.active_skills.first_mut() {
+            slot0.name = "碎冰刺擊".to_string();
+            slot0.supports[0] = Some(SupportGem {
+                name: "觸媒：靜止攻擊".to_string(),
+                icon_url: String::new(),
+                level: 20,
+                more_pct: 41.9,
+                category: SupportCategory::ActivationMedium,
+                desc: "靜止時，自動使用被輔助攻擊技能持續攻擊 25 米內最近的敵人；被輔助技能被 (16–20) 級定力輔助".to_string(),
+            });
+        }
+        atk.sync_main_skill_from_active_slot0();
+        atk.equipped.insert(
+            GearSlot::WeaponMain,
+            EquipmentItem {
+                id: "item_WeaponMain".to_string(),
+                name: "臨別索求".to_string(),
+                slot: GearSlot::WeaponMain,
+                icon_url: String::new(),
+                kind: GearKind::Legendary,
+                is_two_handed: false,
+                base_type: "單手劍".to_string(),
+                corroded: false,
+                req_level: 86,
+                base_stats: String::new(),
+                structured_affixes: vec![],
+                affixes: crate::ocr::parse_affix_block(
+                    "+130% 該裝備物理傷害\n+35% 該裝備攻擊暴擊值\n+25% 該裝備攻擊速度",
+                    0.95,
+                    0.85,
+                ),
+            },
+        );
+        let atk_res = crate::calculator::calculate_build_dps(&atk, true);
+        assert!(
+            atk_res.estimated_dps > 1000.0,
+            "攻擊技能裝備傳奇單手劍臨別索求應套用武器基礎傷害並產出正常 DPS，實際為 {}",
+            atk_res.estimated_dps
+        );
+
+        // 8. 實際穿戴於裝備欄的冰川魔盾（非自訂文字）不可被 is_conditional_affix_line 攔截：
+        // 未達 1000 耗藍門檻時應顯示 0 層提示；達門檻時應實質增加點傷與 DPS
+        let mut shield_low = atk.clone();
+        shield_low.equipped.insert(
+            GearSlot::WeaponOff,
+            EquipmentItem {
+                id: "item_WeaponOff".to_string(),
+                name: "冰川魔盾".to_string(),
+                slot: GearSlot::WeaponOff,
+                icon_url: String::new(),
+                kind: GearKind::Legendary,
+                is_two_handed: false,
+                base_type: "智慧盾牌".to_string(),
+                corroded: true,
+                req_level: 82,
+                base_stats: String::new(),
+                structured_affixes: vec![],
+                affixes: crate::ocr::parse_affix_block(
+                    "+420 最大魔力\n每秒自然恢復 360 魔力\n最近每消耗 1000 魔力，攻擊和法術附加 23 - 28 點物理傷害，最多疊加 200 層",
+                    0.95,
+                    0.85,
+                ),
+            },
+        );
+        let shield_low_res = crate::calculator::calculate_build_dps(&shield_low, true);
+        assert!(
+            shield_low_res
+                .sources
+                .flat
+                .iter()
+                .any(|s| s.detail.contains("最近每消耗") && s.value_text.contains("0 層")),
+            "穿戴冰川魔盾但 4 秒耗藍未達 1000 時，點傷面板應顯示 0 層門檻提示，實際 sources.flat = {:?}",
+            shield_low_res.sources.flat
+        );
+        let mut shield_high = shield_low.clone();
+        shield_high.custom_mods_text = "+4000 最大魔力\n+200% 魔力自然恢復速度\n技能消耗固定為 400".to_string();
+        let shield_high_res = crate::calculator::calculate_build_dps(&shield_high, true);
+        assert!(
+            shield_high_res.estimated_dps > shield_low_res.estimated_dps * 1.15,
+            "穿戴冰川魔盾且 4 秒耗藍超過 1000 時，點傷應實際疊層並顯著提升 DPS（原 {:.1} -> 疊層後 {:.1}）",
+            shield_low_res.estimated_dps,
+            shield_high_res.estimated_dps
+        );
+
+        // 9. 冰結 (Frostbite) 與 冰封 (Freeze) 驗證：
+        // 基礎 10 + 90 冰結值上限 = 100 → 應觸發冰結（+100% 冰冷承傷）與冰封，並顯著提升碎冰刺擊 DPS
+        let mut fb_bd = atk.clone();
+        fb_bd.custom_mods_text =
+            "[凍傷] 造成擊中冰冷傷害時，施加冰結\n+50 冰結值上限\n+40 冰結值上限".to_string();
+        let fb_res = crate::calculator::calculate_build_dps(&fb_bd, true);
+        assert!(fb_res.sheet.frostbite_active, "應觸發冰結狀態");
+        assert!(fb_res.sheet.freeze_active, "冰結值達 100 應觸發冰封狀態");
+        assert!(
+            (fb_res.sheet.frostbite_rating - 100.0).abs() < 1e-6,
+            "冰結值應為 100，實際為 {}",
+            fb_res.sheet.frostbite_rating
+        );
+        assert!(
+            (fb_res.sheet.frostbite_cold_taken_pct - 100.0).abs() < 1e-6,
+            "100 冰結值（0% 冰結效果）應提供 +100% 冰冷承傷，實際為 {}",
+            fb_res.sheet.frostbite_cold_taken_pct
+        );
+        assert!(
+            fb_res.estimated_dps > atk_res.estimated_dps * 2.2,
+            "100 冰結值（+100% 冰冷承傷）+ 碎冰刺擊內建冰結連動應使 DPS 超過 2.2 倍（無冰結 {:.1} -> 100 冰結 {:.1}）",
+            atk_res.estimated_dps,
+            fb_res.estimated_dps
+        );
+
+        // 10. 傳奇項鍊【幻影】「滿魔時，每封印 13% 生命，+1 核心技能等級」驗證：
+        // 透過精密封印轉化使生命封印 >= 26%（且魔力封印 0%），主技能有效等級應增加且 DPS 顯著上升
+        let mut phantasm_bd = atk.clone();
+        let mut aura_slot = SkillLinkSlot::empty(true);
+        aura_slot.name = "狂猛".to_string();
+        aura_slot.supports[0] = Some(SupportGem {
+            name: "精密 封印轉化".to_string(),
+            icon_url: String::new(),
+            level: 20,
+            more_pct: 0.0,
+            category: SupportCategory::PassiveOnly,
+            desc: String::new(),
+        });
+        aura_slot.supports[1] = Some(SupportGem {
+            name: "精密 節流".to_string(),
+            icon_url: String::new(),
+            level: 20,
+            more_pct: 0.0,
+            category: SupportCategory::PassiveOnly,
+            desc: String::new(),
+        });
+        phantasm_bd.passive_skills = vec![aura_slot];
+        let phantasm_base_res = crate::calculator::calculate_build_dps(&phantasm_bd, true);
+        phantasm_bd.equipped.insert(
+            GearSlot::Necklace,
+            EquipmentItem {
+                id: "item_Necklace".to_string(),
+                name: "幻影".to_string(),
+                slot: GearSlot::Necklace,
+                icon_url: String::new(),
+                kind: GearKind::Legendary,
+                is_two_handed: false,
+                base_type: "項鍊".to_string(),
+                corroded: true,
+                req_level: 86,
+                base_stats: String::new(),
+                structured_affixes: vec![],
+                affixes: crate::ocr::parse_affix_block(
+                    "+150 最大魔力\n滿魔時，每封印 13% 生命，+1 核心技能等級\n滿魔時，你擁有 20 級法術增幅\n+100% 最大魔力",
+                    0.95,
+                    0.85,
+                ),
+            },
+        );
+        let phantasm_res = crate::calculator::calculate_build_dps(&phantasm_bd, true);
+        let expected_bonus = (phantasm_res.sheet.sealed_life_pct / 13.0).floor() as u32;
+        assert!(expected_bonus >= 1, "測試前提應至少封印 13% 生命，實際為 {:.1}%", phantasm_res.sheet.sealed_life_pct);
+        assert_eq!(
+            phantasm_res.sheet.main_skill_effective_level,
+            phantasm_base_res.sheet.main_skill_effective_level + expected_bonus,
+            "幻影每封印 13% 生命應增加 {} 級核心技能等級（基礎 {} -> 應為 {}，實際 {}）",
+            expected_bonus,
+            phantasm_base_res.sheet.main_skill_effective_level,
+            phantasm_base_res.sheet.main_skill_effective_level + expected_bonus,
+            phantasm_res.sheet.main_skill_effective_level
+        );
+
+        // 11. 自製戒指底材「+4% 元素抗性」+ 相連複合詞綴「+16% 元素抗性+16% 腐蝕抗性」驗證：
+        // 應同時提供 +20% 火焰/冰冷/閃電抗性 與 +16% 腐蝕抗性
+        let mut ring_bd = atk.clone();
+        ring_bd.equipped.insert(
+            GearSlot::RingLeft,
+            EquipmentItem {
+                id: "item_RingLeft".to_string(),
+                name: "千虹輝映之佑戒".to_string(),
+                slot: GearSlot::RingLeft,
+                icon_url: String::new(),
+                kind: GearKind::Crafted,
+                is_two_handed: false,
+                base_type: "戒指".to_string(),
+                corroded: false,
+                req_level: 82,
+                base_stats: "+4% 元素抗性".to_string(),
+                structured_affixes: vec![],
+                affixes: crate::ocr::parse_affix_block(
+                    "+16% 元素抗性+16% 腐蝕抗性",
+                    0.95,
+                    0.85,
+                ),
+            },
+        );
+        let ring_res = crate::calculator::calculate_build_dps(&ring_bd, true);
+        let d_fire = ring_res.sheet.fire_res_uncapped_pct - atk_res.sheet.fire_res_uncapped_pct;
+        let d_cold = ring_res.sheet.cold_res_uncapped_pct - atk_res.sheet.cold_res_uncapped_pct;
+        let d_light =
+            ring_res.sheet.lightning_res_uncapped_pct - atk_res.sheet.lightning_res_uncapped_pct;
+        let d_ero = ring_res.sheet.erosion_res_uncapped_pct - atk_res.sheet.erosion_res_uncapped_pct;
+        assert!(
+            (d_fire - 20.0).abs() < 1e-6
+                && (d_cold - 20.0).abs() < 1e-6
+                && (d_light - 20.0).abs() < 1e-6,
+            "千虹輝映之佑戒應淨增 +20% 火/冰/電抗性，實際淨增 火={:.1}% 冰={:.1}% 電={:.1}%",
+            d_fire,
+            d_cold,
+            d_light
+        );
+        assert!(
+            (d_ero - 16.0).abs() < 1e-6,
+            "千虹輝映之佑戒應淨增 +16% 腐蝕抗性，實際淨增 {:.1}%",
+            d_ero
+        );
+    }
+
+    #[test]
+    fn verify_exported_bds() {
+        let paths = [
+            r"C:\Users\JC\Downloads\exports\bd3_youga1_fifth_vel_mana.json",
+            r"C:\Users\JC\Downloads\exports\bd3_youga1_fifth_vel_mana (1).json",
+            r"C:\Users\JC\Downloads\exports\test_blood_magic_sustain.json",
+            r"C:\Users\JC\Downloads\exports\test_mana_stacking_sustain.json",
+            r"C:\Users\JC\Downloads\exports\test_mana.json",
+        ];
+        for p in paths {
+            let Ok(content) = std::fs::read_to_string(p) else {
+                println!("[skip] 找不到本機檔案：{}", p);
+                continue;
+            };
+            let mut bd: BuildContext =
+                serde_json::from_str(&content).expect("JSON 反序列化失敗");
+            bd.sync_main_skill_from_active_slot0();
+            let warnings = bd.sanitize_and_validate();
+            let slate_eval = evaluate_slate_board(&bd.slate_board);
+            let pact_eval = evaluate_pact_board(&bd.pact_board);
+            let dps_res = crate::calculator::calculate_build_dps(&bd, true);
+
+            println!("\n=== 檢驗檔案：{} ===", p);
+            println!("• 偵測到違規總數：{} 項", warnings.len());
+            for (i, w) in warnings.iter().enumerate() {
+                println!("  {}. {}", i + 1, w);
+            }
+            println!(
+                "• 神格石板：總置入 {} 塊 / 違規停用 {} 塊 / 生效詞條 {} 條",
+                bd.slate_board.slates.len(),
+                slate_eval.invalid_slate_reasons.len(),
+                slate_eval.active_entries.len()
+            );
+            println!(
+                "• 契約天命：小型 {}/{}、中型 {}/{}、實際生效覆蓋命運 {} 條",
+                pact_eval.limits.used_micro,
+                pact_eval.limits.max_micro,
+                pact_eval.limits.used_medium,
+                pact_eval.limits.max_medium,
+                pact_eval.effects.iter().filter(|e| e.is_overridden && e.active).count()
+            );
+            let rev_cnt = bd
+                .hero
+                .memories
+                .iter()
+                .take(3)
+                .filter(|m| m.revival_idx > 0 || m.raw_text.lines().any(is_revival_affix_line))
+                .count();
+            println!("• 英雄追憶：清洗後含復甦追憶數 = {}（上限 1）", rev_cnt);
+            println!(
+                "• 清洗後理論 DPS：{:.2}（單擊 {:.2} · 攻施速 {:.2}/s · hit_count_per_cast={} · 核心Lv={}）",
+                dps_res.estimated_dps,
+                dps_res.avg_hit,
+                dps_res.buckets.effective_speed,
+                bd.main_skill.hit_count_per_cast,
+                dps_res.sheet.main_skill_effective_level
+            );
+            let sh = &dps_res.sheet;
+            let su = &sh.sustain;
+            println!(
+                "• 面板：力={:.0} 敏={:.0} 智={:.0} | 血={:.0} 盾={:.0} 魔={:.0} (inc={:.1}% more={:.1}%) | 封印 魔={:.1}% 血={:.1}% 補償={:.1}%",
+                sh.strength, sh.dexterity, sh.intelligence,
+                sh.max_life, sh.max_energy_shield, sh.max_mana, sh.mana_inc_pct, sh.mana_more_pct,
+                sh.sealed_mana_pct, sh.sealed_life_pct, sh.sealed_mana_comp_pct
+            );
+            println!(
+                "• 抗性(未限)：火={:.1}% 冰={:.1}% 電={:.1}% 腐={:.1}% | 冰結={:.0} 冰封={}",
+                sh.fire_res_uncapped_pct, sh.cold_res_uncapped_pct, sh.lightning_res_uncapped_pct, sh.erosion_res_uncapped_pct,
+                sh.frostbite_rating, sh.freeze_active
+            );
+            println!(
+                "• 資源續航：單次耗魔={:.1} 每秒耗魔={:.1} 每秒回魔={:.1} 淨回魔={:+.1} | 淨回血={:+.1} | 狀態={}",
+                su.mana_cost_per_cast, su.mana_cost_per_sec, su.mana_recovery_per_sec, su.mana_net_per_sec,
+                su.life_net_per_sec, su.status_label
+            );
+
+            assert!(rev_cnt <= 1, "復甦追憶不得超過 1 顆");
+            for (_slot, item) in &bd.equipped {
+                if item.kind == GearKind::Legendary && !item.structured_affixes.is_empty() {
+                    let corr_leg = item
+                        .structured_affixes
+                        .iter()
+                        .filter(|e| e.section == GearAffixSection::Legendary && e.is_corroded)
+                        .count();
+                    assert!(corr_leg <= MAX_LEGENDARY_CORRODED_AFFIXES);
+                }
+            }
+            assert!(
+                pact_eval.effects.iter().filter(|e| e.is_overridden && e.active).count()
+                    <= pact_eval.limits.max_micro + pact_eval.limits.max_medium
+            );
         }
     }
 }

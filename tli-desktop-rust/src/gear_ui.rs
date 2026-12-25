@@ -870,14 +870,14 @@ fn paint_craft_base_card(
         egui::pos2(icon_r.right() + 8.0, rect.top() + 17.0),
         egui::Align2::LEFT_CENTER,
         format!("{}{}", hand_tag, base.name),
-        egui::FontId::proportional(11.8),
+        egui::FontId::proportional(scaled_size(ui, 11.8)),
         accent,
     );
     clip.text(
         egui::pos2(icon_r.right() + 8.0, rect.top() + 34.0),
         egui::Align2::LEFT_CENTER,
         format!("{} · {}", base.base_type, lv_badge),
-        egui::FontId::proportional(10.0),
+        egui::FontId::proportional(scaled_size(ui, 10.0)),
         TEXT_MUTED,
     );
     if let Some(first_stat) = base.base_stats.lines().next() {
@@ -886,7 +886,7 @@ fn paint_craft_base_card(
             egui::pos2(icon_r.right() + 8.0, rect.top() + 54.0),
             egui::Align2::LEFT_CENTER,
             short_s,
-            egui::FontId::proportional(10.0),
+            egui::FontId::proportional(scaled_size(ui, 10.0)),
             TEXT_LIGHT,
         );
     }
@@ -939,7 +939,7 @@ fn paint_legendary_card(
         egui::pos2(icon_r.right() + 8.0, rect.top() + 16.0),
         egui::Align2::LEFT_CENTER,
         format!("{}{} ({})", hand_tag, preset.name, preset.base_type),
-        egui::FontId::proportional(11.6),
+        egui::FontId::proportional(scaled_size(ui, 11.6)),
         if preset.is_two_handed { EMBER_ORANGE } else { RARITY_LEGENDARY },
     );
     for (li, aff) in preset.raw_affixes.lines().take(3).enumerate() {
@@ -948,7 +948,7 @@ fn paint_legendary_card(
             egui::pos2(icon_r.right() + 8.0, rect.top() + 34.0 + (li as f32) * 14.5),
             egui::Align2::LEFT_CENTER,
             short_aff,
-            egui::FontId::proportional(9.8),
+            egui::FontId::proportional(scaled_size(ui, 9.8)),
             TEXT_LIGHT,
         );
     }
@@ -1132,7 +1132,7 @@ fn show_item_editor_view(
 
                         match state.kind {
                             GearKind::Legendary => {
-                                show_legendary_affix_editor(ui, state);
+                                show_legendary_affix_editor(ui, slot, state);
                             }
                             GearKind::Crafted => {
                                 show_crafted_affix_editor(ui, state, false);
@@ -1208,6 +1208,17 @@ fn show_corroded_base_section(ui: &mut egui::Ui, slot: GearSlot, state: &mut Gea
         .map(|(i, _)| i)
         .collect();
     let is_first_aember_glove = slot == GearSlot::Gloves && state.kind == GearKind::Legendary;
+    let is_non_glove_legendary = state.kind == GearKind::Legendary && slot != GearSlot::Gloves;
+    let has_corroded_leg_affix = state
+        .entries
+        .iter()
+        .any(|e| e.section == GearAffixSection::Legendary && e.is_corroded);
+    let blocked_by_leg_corrode = is_non_glove_legendary && has_corroded_leg_affix;
+    let max_corr_base = if is_non_glove_legendary {
+        crate::models::MAX_LEGENDARY_NON_GLOVE_CORRODED_BASE
+    } else {
+        MAX_CORRODED_BASE_AFFIXES
+    };
 
     egui::Frame::none()
         .fill(egui::Color32::from_rgb(28, 16, 22))
@@ -1219,20 +1230,20 @@ fn show_corroded_base_section(ui: &mut egui::Ui, slot: GearSlot, state: &mut Gea
             ui.horizontal(|ui| {
                 let title = if is_first_aember_glove {
                     format!(
-                        "🔥 侵蝕／災燼基礎詞綴（{}/{} · 支援原初災燼轉換）",
+                        "🔥 侵蝕／災燼基礎詞綴（{}/{} · 災燼手套特例）",
                         corr_indices.len(),
-                        MAX_CORRODED_BASE_AFFIXES
+                        max_corr_base
                     )
                 } else {
                     format!(
                         "🔥 侵蝕基礎詞綴（{}/{}）",
                         corr_indices.len(),
-                        MAX_CORRODED_BASE_AFFIXES
+                        max_corr_base
                     )
                 };
                 ui.colored_label(CORRODED_RED, egui::RichText::new(title).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if corr_indices.len() < MAX_CORRODED_BASE_AFFIXES {
+                    if !blocked_by_leg_corrode && corr_indices.len() < max_corr_base {
                         let btn_lbl = if is_first_aember_glove {
                             "+ 添加災燼基礎詞"
                         } else if corr_pool.is_empty() {
@@ -1250,12 +1261,22 @@ fn show_corroded_base_section(ui: &mut egui::Ui, slot: GearSlot, state: &mut Gea
             if is_first_aember_glove {
                 ui.colored_label(
                     EMBER_GOLD,
-                    egui::RichText::new("原初災燼經褻瀆侵蝕可轉換為稀世傳奇手套並保留最多 4 條災燼基礎詞綴。")
+                    egui::RichText::new("災燼手套特例：原初災燼經褻瀆侵蝕可保留最多 4 條災燼基礎詞，並可同時擁有最多 2 條傳奇侵蝕強化詞。")
+                        .size(scaled_size(ui, 10.5)),
+                );
+            } else if blocked_by_leg_corrode {
+                ui.colored_label(
+                    EMBER_ORANGE,
+                    egui::RichText::new("⚠ 非手套傳奇裝備不可同時擁有「侵蝕基礎詞」與「傳奇侵蝕強化詞」（請先還原傳奇侵蝕詞）。")
                         .size(scaled_size(ui, 10.5)),
                 );
             }
-            if corr_indices.is_empty() {
-                ui.weak("支援多選添加「侵蝕基礎詞」（最多 4 條；編年史依裝備底材提供專屬詞池）。");
+            if corr_indices.is_empty() && !blocked_by_leg_corrode {
+                if is_non_glove_legendary {
+                    ui.weak("非手套傳奇裝備最多 1 條侵蝕基礎詞，且與下方「傳奇侵蝕強化詞」互斥。");
+                } else {
+                    ui.weak(format!("支援添加「侵蝕基礎詞」（最多 {} 條；編年史依裝備底材提供專屬詞池）。", max_corr_base));
+                }
             } else {
                 let mut to_remove: Option<usize> = None;
                 for idx in corr_indices {
@@ -1315,7 +1336,7 @@ fn show_belt_blending_section(ui: &mut egui::Ui, state: &mut GearEditorState) {
         });
 }
 
-fn show_legendary_affix_editor(ui: &mut egui::Ui, state: &mut GearEditorState) {
+fn show_legendary_affix_editor(ui: &mut egui::Ui, slot: GearSlot, state: &mut GearEditorState) {
     let leg_indices: Vec<usize> = state
         .entries
         .iter()
@@ -1323,6 +1344,13 @@ fn show_legendary_affix_editor(ui: &mut egui::Ui, state: &mut GearEditorState) {
         .filter(|(_, e)| e.section == GearAffixSection::Legendary)
         .map(|(i, _)| i)
         .collect();
+    let has_corroded_base = state
+        .entries
+        .iter()
+        .any(|e| e.section == GearAffixSection::CorrodedBase);
+    let allows_dual_corrode = slot == GearSlot::Gloves;
+    let blocked_by_base = !allows_dual_corrode && has_corroded_base;
+    let max_corrode = crate::models::MAX_LEGENDARY_CORRODED_AFFIXES;
 
     egui::Frame::none()
         .fill(BG_INNER_CARD)
@@ -1331,28 +1359,30 @@ fn show_legendary_affix_editor(ui: &mut egui::Ui, state: &mut GearEditorState) {
         .inner_margin(egui::Margin::same(8.0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.colored_label(
-                RARITY_LEGENDARY,
-                egui::RichText::new(format!("📦 傳奇詞條微調與侵蝕升階（{} 條）", leg_indices.len()))
-                    .strong(),
-            );
+            let corroded_cnt = leg_indices
+                .iter()
+                .filter(|&&i| state.entries[i].is_corroded)
+                .count();
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(
+                    RARITY_LEGENDARY,
+                    egui::RichText::new(format!("📦 傳奇詞條微調與侵蝕升階（{} 條）", leg_indices.len()))
+                        .strong(),
+                );
+                ui.colored_label(
+                    if corroded_cnt >= max_corrode {
+                        CORRODED_RED
+                    } else {
+                        TEXT_MUTED
+                    },
+                    egui::RichText::new(format!("· 侵蝕強化 {}/{}", corroded_cnt, max_corrode))
+                        .size(scaled_size(ui, 11.0)),
+                );
+            });
             ui.horizontal_wrapped(|ui| {
                 if ui.small_button("✨ 全部滿 Roll").clicked() {
                     for &idx in &leg_indices {
                         state.entries[idx].sync_values_to_active_template();
-                    }
-                }
-                if ui.small_button("🔥 全部侵蝕強化").clicked() {
-                    let mut any = false;
-                    for &idx in &leg_indices {
-                        if state.entries[idx].can_corrode_upgrade() {
-                            state.entries[idx].is_corroded = true;
-                            state.entries[idx].sync_values_to_active_template();
-                            any = true;
-                        }
-                    }
-                    if any {
-                        state.corroded = true;
                     }
                 }
                 if ui.small_button("↺ 還原未侵蝕").clicked() {
@@ -1362,13 +1392,35 @@ fn show_legendary_affix_editor(ui: &mut egui::Ui, state: &mut GearEditorState) {
                     }
                 }
             });
-            ui.weak("可逐條拖曳滑桿微調數值，或開啟單條「侵蝕強化」切換為編年史已侵蝕紅字版本。");
+            if blocked_by_base {
+                ui.colored_label(
+                    EMBER_ORANGE,
+                    egui::RichText::new("⚠ 已添加侵蝕基礎詞，非手套傳奇裝備不可同時開啟傳奇侵蝕強化（僅災燼手套特例）。")
+                        .size(scaled_size(ui, 10.5)),
+                );
+            } else {
+                ui.weak("可逐條拖曳滑桿微調數值，或挑選最多 2 條開啟「侵蝕強化」切換為編年史紅字版本。");
+            }
             ui.add_space(4.0);
 
             let mut flipped_corroded = false;
             let mut open_random_picker: Option<usize> = None;
             let item_name = state.name.clone();
             for idx in leg_indices {
+                let cur_corroded_cnt = state
+                    .entries
+                    .iter()
+                    .filter(|e| e.section == GearAffixSection::Legendary && e.is_corroded)
+                    .count();
+                let corrode_lock_reason: Option<&str> = if state.entries[idx].is_corroded {
+                    None
+                } else if blocked_by_base {
+                    Some("非手套傳奇裝備不可同時擁有「侵蝕基礎詞」與「侵蝕強化詞」")
+                } else if cur_corroded_cnt >= max_corrode {
+                    Some("傳奇裝備最多只能侵蝕強化 2 條詞綴")
+                } else {
+                    None
+                };
                 let before = state.entries[idx].is_corroded;
                 let placeholder_key = state.entries[idx].lib.clone();
                 let maybe_pool = if placeholder_key.starts_with('<') && placeholder_key.ends_with('>') {
@@ -1385,11 +1437,24 @@ fn show_legendary_affix_editor(ui: &mut egui::Ui, state: &mut GearEditorState) {
                     matched
                 };
                 if let Some(pool) = maybe_pool {
-                    if show_legendary_random_entry_row(ui, &mut state.entries[idx], idx, pool) {
+                    if show_legendary_random_entry_row(
+                        ui,
+                        &mut state.entries[idx],
+                        idx,
+                        pool,
+                        corrode_lock_reason,
+                    ) {
                         open_random_picker = Some(idx);
                     }
                 } else {
-                    let _ = show_affix_entry_row(ui, &mut state.entries[idx], idx, true, false);
+                    let _ = show_affix_entry_row_with_lock(
+                        ui,
+                        &mut state.entries[idx],
+                        idx,
+                        true,
+                        false,
+                        corrode_lock_reason,
+                    );
                 }
                 if state.entries[idx].is_corroded && !before {
                     flipped_corroded = true;
@@ -1413,6 +1478,7 @@ fn show_legendary_random_entry_row(
     entry: &mut GearAffixEntry,
     idx: usize,
     pool: &'static LegendaryRandomPool,
+    corrode_lock_reason: Option<&str>,
 ) -> bool {
     let mut open_picker = false;
     let is_red = entry.is_corroded;
@@ -1453,6 +1519,7 @@ fn show_legendary_random_entry_row(
                         }
                     }
                     if !is_unpicked && entry.can_corrode_upgrade() {
+                        let enabled = entry.is_corroded || corrode_lock_reason.is_none();
                         let btn = egui::Button::new(
                             egui::RichText::new(if entry.is_corroded {
                                 "🔥 已侵蝕強化"
@@ -1471,7 +1538,11 @@ fn show_legendary_random_entry_row(
                         } else {
                             BG_PANEL_DARK
                         });
-                        if ui.add(btn).clicked() {
+                        let resp = ui.add_enabled(enabled, btn);
+                        if let Some(reason) = corrode_lock_reason {
+                            resp.clone().on_disabled_hover_text(reason);
+                        }
+                        if resp.clicked() {
                             entry.is_corroded = !entry.is_corroded;
                             entry.sync_values_to_active_template();
                         }
@@ -1739,35 +1810,61 @@ fn show_prefix_or_suffix_section(
 
                                 // Quick 侵蝕升階 T0+ Toggle (matching 91TOB's 未侵蝕 switch!)
                                 if fam.has_t0_plus() {
-                                    let btn = egui::Button::new(
-                                        egui::RichText::new(if entry.is_corroded {
-                                            "🔥 已侵蝕 T0+"
-                                        } else {
-                                            "未侵蝕"
-                                        })
-                                        .size(scaled_size(ui, 10.5))
-                                        .color(if entry.is_corroded {
-                                            egui::Color32::WHITE
-                                        } else {
-                                            TEXT_MUTED
-                                        }),
-                                    )
-                                    .fill(if entry.is_corroded {
-                                        egui::Color32::from_rgb(165, 32, 52)
+                                    let normal_fallback = if !fam.t0.is_empty() {
+                                        Some("T0")
+                                    } else if !fam.t1.is_empty() {
+                                        Some("T1")
+                                    } else if !fam.t2.is_empty() {
+                                        Some("T2")
+                                    } else if !fam.t3.is_empty() {
+                                        Some("T3")
                                     } else {
-                                        BG_PANEL_DARK
-                                    });
-                                    if ui.add(btn).clicked() {
-                                        entry.is_corroded = !entry.is_corroded;
-                                        if entry.is_corroded {
+                                        None
+                                    };
+                                    if let Some(fallback_tier) = normal_fallback {
+                                        let btn = egui::Button::new(
+                                            egui::RichText::new(if entry.is_corroded {
+                                                "🔥 已侵蝕 T0+"
+                                            } else {
+                                                "未侵蝕"
+                                            })
+                                            .size(scaled_size(ui, 10.5))
+                                            .color(if entry.is_corroded {
+                                                egui::Color32::WHITE
+                                            } else {
+                                                TEXT_MUTED
+                                            }),
+                                        )
+                                        .fill(if entry.is_corroded {
+                                            egui::Color32::from_rgb(165, 32, 52)
+                                        } else {
+                                            BG_PANEL_DARK
+                                        });
+                                        if ui.add(btn).clicked() {
+                                            entry.is_corroded = !entry.is_corroded;
+                                            if entry.is_corroded {
+                                                entry.tier = "T0+".to_string();
+                                                entry.corroded_template = fam.t0_plus.to_string();
+                                                any_corroded_on = true;
+                                            } else {
+                                                entry.tier = fallback_tier.to_string();
+                                                entry.normal_template = fam.text_for_tier(&entry.tier).to_string();
+                                            }
+                                            entry.sync_values_to_active_template();
+                                        }
+                                    } else {
+                                        // 僅限侵蝕 T0+ 的詞綴（如 +13 輔助技能等級），強制維持 T0+ 避免文案空白
+                                        if !entry.is_corroded || entry.corroded_template.is_empty() {
+                                            entry.is_corroded = true;
                                             entry.tier = "T0+".to_string();
                                             entry.corroded_template = fam.t0_plus.to_string();
+                                            entry.sync_values_to_active_template();
                                             any_corroded_on = true;
-                                        } else {
-                                            entry.tier = if !fam.t0.is_empty() { "T0" } else { "T1" }.to_string();
-                                            entry.normal_template = fam.text_for_tier(&entry.tier).to_string();
                                         }
-                                        entry.sync_values_to_active_template();
+                                        ui.colored_label(
+                                            egui::Color32::from_rgb(248, 113, 113),
+                                            egui::RichText::new("🔥 僅限侵蝕 T0+").size(scaled_size(ui, 10.5)),
+                                        );
                                     }
                                 }
                             }
@@ -1860,9 +1957,20 @@ fn show_vorax_organ_section(ui: &mut egui::Ui, state: &mut GearEditorState) {
 fn show_affix_entry_row(
     ui: &mut egui::Ui,
     entry: &mut GearAffixEntry,
+    idx: usize,
+    allow_corrode_toggle: bool,
+    allow_remove: bool,
+) -> bool {
+    show_affix_entry_row_with_lock(ui, entry, idx, allow_corrode_toggle, allow_remove, None)
+}
+
+fn show_affix_entry_row_with_lock(
+    ui: &mut egui::Ui,
+    entry: &mut GearAffixEntry,
     _idx: usize,
     allow_corrode_toggle: bool,
     allow_remove: bool,
+    corrode_lock_reason: Option<&str>,
 ) -> bool {
     let mut removed = false;
     let is_red = entry.is_corroded || entry.section == GearAffixSection::CorrodedBase;
@@ -1889,6 +1997,7 @@ fn show_affix_entry_row(
                         removed = true;
                     }
                     if allow_corrode_toggle && entry.can_corrode_upgrade() {
+                        let enabled = entry.is_corroded || corrode_lock_reason.is_none();
                         let btn = egui::Button::new(
                             egui::RichText::new(if entry.is_corroded {
                                 "🔥 已侵蝕強化"
@@ -1907,7 +2016,11 @@ fn show_affix_entry_row(
                         } else {
                             BG_PANEL_DARK
                         });
-                        if ui.add(btn).clicked() {
+                        let resp = ui.add_enabled(enabled, btn);
+                        if let Some(reason) = corrode_lock_reason {
+                            resp.clone().on_disabled_hover_text(reason);
+                        }
+                        if resp.clicked() {
                             entry.is_corroded = !entry.is_corroded;
                             entry.sync_values_to_active_template();
                         }
@@ -2252,7 +2365,24 @@ fn show_inline_affix_picker(
                                 .fill(BG_PANEL_DARK)
                                 .min_size(egui::vec2(ui.available_width() - 8.0, 26.0));
                             if ui.add(btn).clicked() {
-                                let default_tier = if !fam.t0.is_empty() { "T0" } else { "T1" };
+                                let (default_tier, default_corroded) = if !fam.t0.is_empty() {
+                                    ("T0", false)
+                                } else if !fam.t1.is_empty() {
+                                    ("T1", false)
+                                } else if !fam.t2.is_empty() {
+                                    ("T2", false)
+                                } else if !fam.t3.is_empty() {
+                                    ("T3", false)
+                                } else if fam.has_t0_plus() {
+                                    ("T0+", true)
+                                } else {
+                                    ("T0", false)
+                                };
+                                let normal_tpl = if default_corroded {
+                                    fam.t0_plus
+                                } else {
+                                    fam.text_for_tier(default_tier)
+                                };
                                 let new_entry = GearAffixEntry::from_template(
                                     if is_prefix {
                                         GearAffixSection::Prefix
@@ -2261,11 +2391,14 @@ fn show_inline_affix_picker(
                                     },
                                     default_tier,
                                     fam.lib,
-                                    fam.text_for_tier(default_tier),
+                                    normal_tpl,
                                     fam.t0_plus,
-                                    false,
+                                    default_corroded,
                                     Some(fi),
                                 );
+                                if default_corroded {
+                                    state.corroded = true;
+                                }
                                 if let Some(ei) = edit_idx {
                                     if ei < state.entries.len() {
                                         state.entries[ei] = new_entry;
@@ -2378,9 +2511,16 @@ fn show_right_live_preview_card(
             paint_image_contain(ui, tex, i_rect.shrink(3.0), 4.0);
         }
         ui.vertical(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut state.name)
-                    .desired_width(ui.available_width() - 4.0),
+            let display_name = if state.name.trim().is_empty() {
+                format!("未命名{}", slot.label_zh())
+            } else {
+                state.name.clone()
+            };
+            ui.colored_label(
+                rarity_col,
+                egui::RichText::new(display_name)
+                    .strong()
+                    .size(scaled_size(ui, 14.5)),
             );
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(
@@ -2726,7 +2866,15 @@ fn show_ocr_view(
     ui.separator();
     ui.horizontal(|ui| {
         ui.label("裝備名稱:");
-        ui.text_edit_singleline(&mut state.name);
+        ui.colored_label(
+            TEXT_LIGHT,
+            egui::RichText::new(if state.name.trim().is_empty() {
+                "（由所選底材／傳奇自動帶入）".to_string()
+            } else {
+                state.name.clone()
+            })
+            .strong(),
+        );
         ui.checkbox(&mut state.corroded, "標記為已侵蝕");
     });
     ui.add_space(4.0);

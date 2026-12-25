@@ -13,7 +13,8 @@
 |---|---|---|
 | `models.rs` | 核心資料模型：`DamageBucket`、`SkillSetup`、`GearItem`、`BuildContext`、`ParsedAffix` | 新增詞條桶、技能設定欄位（如 `hit_count_per_cast`） |
 | `ocr.rs` | 詞條正規化、多段拆行（`expand_affix_lines`）、靜態詞條解析（`parse_affix_line`）與動態縮放辨識（`is_scaling_affix_line`） | 新增靜態詞條規則、錯別字正規化、防護「同樣作用於」誤判 |
-| `calculator.rs` | 主計算管線（`calculate_build_dps`）、`CharacterSheet`、`DamageBreakdown`、`SurvivalBreakdown` 與所有動態連動／子引擎 | 新增乘區公式、祝福/戰意/激進/詛咒、跨屬性連動、DoT/召喚子引擎 |
+| `calculator.rs` | 主計算管線（`calculate_build_dps`）、`CharacterSheet`、`DamageBreakdown`、`SurvivalBreakdown`（**0 個 `Regex::new`**，全數由 `src/effects/` 驅動） | 新增乘區公式或調整管線結算順序 |
+| `effects/` | 結構化領域模型：`status`/`catalog`、`blessing`/`fervor`、`conditions`、`buffs`/`curses`、`scaling`/`linkage`、`weapon`/`aura`/`frostbite`/`spell_burst`/`phantom`/`subengines`/`parse_helpers` | 新增或校準任何遊戲機制與詞條語意 |
 | `slates.rs` | 6×6 神格石板棋盤求值（`evaluate_slate_board`）、冥王三板（審判／浸染／放逐）與 `display_text` 後備解析 | 修改石板幾何、冥王增幅/投影/激活門檻、限 1 去重 |
 | `talents.rs` / `pacts.rs` | 天賦樹、英雄特性/追憶、契靈與天命盤求值 | 調整天賦節點、追憶解鎖規則、星盤上限 |
 | `tlidb_*.rs` | 全量編年史靜態資料目錄（技能、裝備、石板、天賦、契靈、特性、侵蝕、高塔序列） | 更新賽季數值或修正 `calc_mod` 異常 |
@@ -79,9 +80,11 @@
    - **攻擊激進**（`Attack_Aggression`）：攻擊速度和攻擊傷害**額外提高 5%**（More），移動速度提高 `10%`（Inc），乘以 `(1 + 攻擊激進效果%)`（含冥王至臻烙印 `pluto_brand_sup_1188` `+30%`）。
    - **法術激進**（`Spell_Aggression`）：施法速度和法術傷害**額外提高 7%**（More），位移技能冷卻恢復速度提高 `7%`，乘以 `(1 + 法術激進效果%)`（含冥王至臻烙印 `pluto_brand_sup_1189` `+30%`）。
    - **迅捷**（`Quickness`）：**額外提高 8%** 攻擊、施法和移動速度、位移技能冷卻恢復時間（皆為 More，乘以 `1 + 迅捷效果%`）。
-4. **自動觸發詛咒（含冥王至臻烙印 `1184` / `1185`）**：
-   - `觸發 N 級膽怯詛咒`：`taken_pct += 10.0 + (N - 1) * 0.5`，寫入 `enemy_debuffs`。
-   - `觸發 N 級苦痛糾纏詛咒`：`dot_curse_taken_pct += 10.0 + (N - 1) * 0.5`，供 DoT 子引擎使用並寫入 `enemy_debuffs`。
+4. **自動與光環詛咒（`effects/curses.rs` — 含冥王至臻烙印 `1184` / `1185`、五元素詛咒與詛咒上限）**：
+   - 支援 TLIDB 全部 7 種基礎詛咒：**膽怯**（擊中）、**苦痛糾纏**（持續）、**易傷**（物理）、**熾熱**（火焰）、**蝕骨之寒**（冰冷）、**感電**（閃電）、**邪惡侵蝕**（腐蝕）。
+   - 官方基礎承受傷害公式：`20.0 + (Lv - 1) × 1.0`（Lv.1 = `+20%`、Lv.20 = `+39%`）。
+   - 實施官方詛咒上限（預設 `1`，可由 `你可以施加 N 個額外詛咒` / `+N 詛咒上限` 擴充）；超上限時依對主技能收益優先序保留前 N 種，其餘記錄於 `dropped_curses`。
+   - 觸發類吃符合標籤（全部/主動/法術）的技能等級加成；光環型（`周圍 X 公尺/米`）不吃觸發等級加成；隔離召喚物專屬觸發並註記 `且免疫詛咒`（如猛襲者的悼言）。
 5. **特殊連動**：
    - **督軍的悼言**：火焰抗性上限加減 `100%` 同步至冰冷與閃電抗性上限。
    - **過激進化論**：魔靈之源效果最終加成的 `40%` 同步至 `aura_effect_pct`。
