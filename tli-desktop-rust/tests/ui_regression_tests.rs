@@ -414,9 +414,28 @@ fn test_ui_regression_docked_dummy_panel_keeps_right_panel_and_no_overflow() {
                     "「實戰狀態與疊加監控」區塊必須存在 at {}x{} scale={}",
                     w, h, scale
                 );
+
+                assert!(
+                    texts.iter().any(|(t, _)| t.contains("關閉打樁")),
+                    "打樁開啟時頂部切換按鈕必須明確顯示「關閉打樁」 at {}x{} scale={}",
+                    w, h, scale
+                );
             }
         }
     }
+
+    app.set_dummy_dock_open(false);
+    let (_, out_closed) = run_headless_frame(&ctx, &mut app, 1480.0, 880.0);
+    let mut closed_texts = Vec::new();
+    collect_text_shapes(&out_closed.shapes, &mut closed_texts);
+    assert!(
+        !closed_texts.iter().any(|(t, _)| t.contains("關閉打樁")),
+        "關閉打樁後頂部按鈕不可再顯示「關閉打樁」"
+    );
+    assert!(
+        closed_texts.iter().any(|(t, _)| t == "打樁" || t == "打樁 ●"),
+        "關閉打樁後頂部按鈕應顯示「打樁」"
+    );
 }
 
 #[test]

@@ -26,6 +26,7 @@ use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::time::Instant;
 use crate::pact_ui::{show_pact_board_editor, PactUiState};
 use crate::slate_ui::{SlateEditorUiState, SLATE_MODAL_FIXED_H, SLATE_MODAL_FIXED_W};
@@ -886,6 +887,19 @@ fn compute_build_hash(baseline: &BuildContext, sandbox: &BuildContext, include_u
     h.finish()
 }
 
+pub enum BgCalcMsg {
+    Diff {
+        seq: u64,
+        calc_hash: u64,
+        diff: BuildDiff,
+        reset_dummy: bool,
+    },
+    Gains {
+        seq: u64,
+        gains: Vec<MarginalGainEntry>,
+    },
+}
+
 pub struct TliDesktopApp {
     baseline_bd: BuildContext,
     sandbox_bd: BuildContext,
@@ -900,9 +914,17 @@ pub struct TliDesktopApp {
     // Cached DPS & Marginal Gains (ONLY recomputed when user clicks「計算面板傷害」or presses F5!)
     last_calc_hash: u64,
     calc_pending: bool,
-    cached_diff: BuildDiff,
+    cached_diff: Arc<BuildDiff>,
     cached_gains: Vec<MarginalGainEntry>,
     last_applied_font_scale: f32,
+
+    // Background async DPS recalculation (prevents UI freeze when toggling dummy / changing dummy level)
+    bg_calc_seq: u64,
+    bg_calc_running: bool,
+    bg_calc_tx: Sender<BgCalcMsg>,
+    bg_calc_rx: Receiver<BgCalcMsg>,
+    // Cached prompt summary so Analysis tab does not rebuild long text every frame
+    cached_prompt_summary: Option<(u64, AnalysisPromptFocus, String)>,
 
     // Debounced auto-save state
     has_user_session: bool,
@@ -1059,8 +1081,9 @@ impl TliDesktopApp {
         apply_font_scale(ctx, font_scale);
 
         let calc_hash = compute_build_hash(&baseline_bd, &sandbox_bd, include_unverified);
-        let cached_diff = compare_builds(&baseline_bd, &sandbox_bd, include_unverified);
+        let cached_diff = Arc::new(compare_builds(&baseline_bd, &sandbox_bd, include_unverified));
         let cached_gains = calculate_marginal_gains(&sandbox_bd, include_unverified);
+        let (bg_calc_tx, bg_calc_rx) = mpsc::channel();
         let (ai_analysis_tx, ai_analysis_rx) = mpsc::channel();
         let (llm_test_tx, llm_test_rx) = mpsc::channel();
         let (live_models_tx, live_models_rx) = mpsc::channel();
@@ -1082,6 +1105,11 @@ impl TliDesktopApp {
             cached_diff,
             cached_gains,
             last_applied_font_scale: font_scale,
+            bg_calc_seq: 0,
+            bg_calc_running: false,
+            bg_calc_tx,
+            bg_calc_rx,
+            cached_prompt_summary: None,
             has_user_session: restored,
             last_seen_hash: calc_hash,
             last_saved_hash: calc_hash,
@@ -1142,10 +1170,14 @@ impl TliDesktopApp {
         self.baseline_bd = init.clone();
         self.sandbox_bd = init;
         let h = compute_build_hash(&self.baseline_bd, &self.sandbox_bd, self.include_unverified);
-        self.cached_diff =
-            compare_builds(&self.baseline_bd, &self.sandbox_bd, self.include_unverified);
+        self.cached_diff = Arc::new(compare_builds(
+            &self.baseline_bd,
+            &self.sandbox_bd,
+            self.include_unverified,
+        ));
         self.cached_gains =
             calculate_marginal_gains(&self.sandbox_bd, self.include_unverified);
+        self.cached_prompt_summary = None;
         self.last_calc_hash = h;
         self.last_seen_hash = h;
         self.last_saved_hash = h;
@@ -1539,10 +1571,16 @@ impl TliDesktopApp {
     fn trigger_recalculate_now(&mut self) {
         self.sandbox_bd.sync_main_skill_from_active_slot0();
         let h = compute_build_hash(&self.baseline_bd, &self.sandbox_bd, self.include_unverified);
-        self.cached_diff =
-            compare_builds(&self.baseline_bd, &self.sandbox_bd, self.include_unverified);
+        self.bg_calc_seq = self.bg_calc_seq.wrapping_add(1);
+        self.bg_calc_running = false;
+        self.cached_diff = Arc::new(compare_builds(
+            &self.baseline_bd,
+            &self.sandbox_bd,
+            self.include_unverified,
+        ));
         self.cached_gains =
             calculate_marginal_gains(&self.sandbox_bd, self.include_unverified);
+        self.cached_prompt_summary = None;
         self.last_calc_hash = h;
         self.last_seen_hash = h;
         self.calc_pending = false;
@@ -1553,7 +1591,108 @@ impl TliDesktopApp {
         );
     }
 
+    /// 於背景執行緒非同步重算（不阻塞 UI 主執行緒，先快速回傳主 DPS 結果，再補算邊際收益）
+    fn trigger_recalculate_async(&mut self, ctx: &egui::Context, reset_dummy: bool) {
+        self.sandbox_bd.sync_main_skill_from_active_slot0();
+        let baseline = self.baseline_bd.clone();
+        let sandbox = self.sandbox_bd.clone();
+        let include_unverified = self.include_unverified;
+        let calc_hash = compute_build_hash(&baseline, &sandbox, include_unverified);
+        self.bg_calc_seq = self.bg_calc_seq.wrapping_add(1);
+        let seq = self.bg_calc_seq;
+        self.bg_calc_running = true;
+        self.status_message = "正在背景同步最新 DPS...".to_string();
+        let tx = self.bg_calc_tx.clone();
+        let ctx_clone = ctx.clone();
+        std::thread::spawn(move || {
+            let diff = compare_builds(&baseline, &sandbox, include_unverified);
+            if tx
+                .send(BgCalcMsg::Diff {
+                    seq,
+                    calc_hash,
+                    diff,
+                    reset_dummy,
+                })
+                .is_err()
+            {
+                return;
+            }
+            ctx_clone.request_repaint();
+
+            let gains = calculate_marginal_gains(&sandbox, include_unverified);
+            if tx.send(BgCalcMsg::Gains { seq, gains }).is_ok() {
+                ctx_clone.request_repaint();
+            }
+        });
+    }
+
+    fn open_dummy_dock(&mut self, ctx: &egui::Context) {
+        if let Some(&(lv, _, _, _)) = DUMMY_LEVEL_PRESETS.iter().find(|&&(_, _, r, a)| {
+            (self.sandbox_bd.baseline.enemy_resistance_pct - r).abs() < 0.5
+                && (self.sandbox_bd.baseline.enemy_armor_mit_pct - a).abs() < 0.5
+        }) {
+            self.dummy_sim.dummy_level = lv;
+        }
+        self.active_modal = ActiveModal::None;
+        self.dummy_sim.dock_open = true;
+        self.dummy_sim.running = true;
+        self.dummy_sim.reset();
+        if self.calc_pending {
+            self.trigger_recalculate_async(ctx, true);
+        }
+    }
+
+    fn close_dummy_dock(&mut self) {
+        self.dummy_sim.dock_open = false;
+        self.dummy_sim.running = false;
+        self.dummy_sim.reset();
+    }
+
     fn refresh_cache_and_autosave(&mut self) {
+        // 0. Poll background non-blocking DPS recalculation
+        while let Ok(msg) = self.bg_calc_rx.try_recv() {
+            match msg {
+                BgCalcMsg::Diff {
+                    seq,
+                    calc_hash,
+                    diff,
+                    reset_dummy,
+                } => {
+                    if seq != self.bg_calc_seq {
+                        continue;
+                    }
+                    self.cached_diff = Arc::new(diff);
+                    self.last_calc_hash = calc_hash;
+                    self.last_seen_hash = calc_hash;
+                    self.cached_prompt_summary = None;
+                    let cur_hash = compute_build_hash(
+                        &self.baseline_bd,
+                        &self.sandbox_bd,
+                        self.include_unverified,
+                    );
+                    self.calc_pending = cur_hash != self.last_calc_hash;
+                    if reset_dummy && self.dummy_sim.dock_open {
+                        self.dummy_sim.reset();
+                    }
+                    if self.last_saved_hash != calc_hash {
+                        self.dirty_since.get_or_insert_with(Instant::now);
+                    }
+                    self.status_message = format!(
+                        "計算完成！當前估算 DPS：{}（已自動暫存）",
+                        format_dps_human(self.cached_diff.sandbox_dps)
+                    );
+                }
+                BgCalcMsg::Gains { seq, gains } => {
+                    if seq != self.bg_calc_seq {
+                        continue;
+                    }
+                    self.cached_gains = gains;
+                    self.cached_prompt_summary = None;
+                    self.bg_calc_running = false;
+                }
+            }
+        }
+
         // 1. Poll async AI analysis response
         while let Ok(res) = self.ai_analysis_rx.try_recv() {
             self.ai_analysis_running = false;
@@ -1665,10 +1804,12 @@ impl TliDesktopApp {
 
     /// 供自動化測試切換停靠式打樁面板
     pub fn set_dummy_dock_open(&mut self, open: bool) {
-        self.dummy_sim.dock_open = open;
-        if !open {
-            self.dummy_sim.running = false;
-            self.dummy_sim.last_frame_time = None;
+        if open {
+            self.dummy_sim.dock_open = true;
+            self.dummy_sim.running = true;
+            self.dummy_sim.reset();
+        } else {
+            self.close_dummy_dock();
         }
     }
 
@@ -1721,7 +1862,11 @@ impl TliDesktopApp {
             self.last_applied_font_scale = self.font_scale;
         }
         if ctx.input(|i| i.key_pressed(egui::Key::F5)) {
-            self.trigger_recalculate_now();
+            if self.dummy_sim.dock_open {
+                self.trigger_recalculate_async(ctx, true);
+            } else {
+                self.trigger_recalculate_now();
+            }
         }
         self.refresh_cache_and_autosave();
         self.render_all_panels(ctx);
@@ -1813,6 +1958,18 @@ impl TliDesktopApp {
             base_summary
         }
     }
+
+    fn get_or_build_analysis_summary(&mut self, diff: &BuildDiff) -> String {
+        let key = (self.last_calc_hash, self.analysis_prompt_focus);
+        if let Some((h, f, ref cached)) = self.cached_prompt_summary {
+            if h == key.0 && f == key.1 {
+                return cached.clone();
+            }
+        }
+        let s = self.build_full_analysis_summary_for_focus(diff, self.analysis_prompt_focus);
+        self.cached_prompt_summary = Some((key.0, key.1, s.clone()));
+        s
+    }
 }
 fn item_rarity_color(item: Option<&EquipmentItem>) -> egui::Color32 {
     let Some(it) = item else {
@@ -1875,7 +2032,7 @@ impl eframe::App for TliDesktopApp {
 
 impl TliDesktopApp {
     fn render_all_panels(&mut self, ctx: &egui::Context) {
-        let diff = self.cached_diff.clone();
+        let diff = Arc::clone(&self.cached_diff);
 
         // 1. Top HUD Bar: 1:1 Hero Portrait + Up to 3 Selectable Hero Traits + Live DPS + OCR
         egui::TopBottomPanel::top("style_c_top_hud")
@@ -2067,53 +2224,44 @@ impl TliDesktopApp {
                             }
 
                             ui.add_space(8.0);
-                            let dummy_text = if self.dummy_sim.dock_open {
-                                if self.calc_pending { "打樁中 ●" } else { "打樁中" }
-                            } else if self.calc_pending {
-                                "打樁 ●"
-                            } else {
-                                "打樁"
-                            };
-                            let (dummy_fill, dummy_stroke) = if self.dummy_sim.dock_open {
-                                (egui::Color32::from_rgb(198, 86, 22), egui::Color32::from_rgb(255, 214, 120))
-                            } else {
-                                (egui::Color32::from_rgb(164, 62, 20), EMBER_GOLD)
-                            };
+                            let (dummy_icon, dummy_text, dummy_fill, dummy_stroke, dummy_tip) =
+                                if self.dummy_sim.dock_open {
+                                    (
+                                        crate::ui_icons::IconKind::Cross,
+                                        "關閉打樁",
+                                        egui::Color32::from_rgb(172, 34, 44),
+                                        egui::Color32::from_rgb(255, 118, 124),
+                                        "點擊關閉「無敵二號 · 模擬打樁」並清空紀錄，返回目前分頁 (Esc 亦可)",
+                                    )
+                                } else {
+                                    (
+                                        crate::ui_icons::IconKind::Flame,
+                                        if self.calc_pending { "打樁 ●" } else { "打樁" },
+                                        egui::Color32::from_rgb(164, 62, 20),
+                                        EMBER_GOLD,
+                                        "於左側＋中間欄開啟「無敵二號 · 模擬打樁」（0 秒自動開打），右側全程保留數值與計算面板（F5 亦可快速重算）",
+                                    )
+                                };
                             if crate::ui_icons::button(
                                 ui,
-                                crate::ui_icons::IconKind::Flame,
+                                dummy_icon,
                                 dummy_text,
                                 14.5,
                                 scaled_size(ui, 13.0),
-                                egui::Color32::from_rgb(255, 248, 236),
+                                egui::Color32::from_rgb(255, 248, 248),
                                 dummy_fill,
                                 egui::Stroke::new(1.5_f32, dummy_stroke),
                                 egui::Rounding::same(6.0),
                                 egui::vec2(10.0, 5.0),
                                 true,
                             )
-                            .on_hover_text("於左側＋中間欄開啟／收合「無敵二號 · 模擬打樁」，右側全程保留數值與計算面板（F5 亦可快速重算）")
+                            .on_hover_text(dummy_tip)
                             .clicked()
                             {
                                 if self.dummy_sim.dock_open {
-                                    self.dummy_sim.dock_open = false;
-                                    self.dummy_sim.running = false;
-                                    self.dummy_sim.last_frame_time = None;
+                                    self.close_dummy_dock();
                                 } else {
-                                    self.trigger_recalculate_now();
-                                    // Sync dummy level to current enemy resistance & armor if it matches a preset
-                                    if let Some(&(lv, _, _, _)) = DUMMY_LEVEL_PRESETS.iter().find(|&&(_, _, r, a)| {
-                                        (self.sandbox_bd.baseline.enemy_resistance_pct - r).abs() < 0.5
-                                            && (self.sandbox_bd.baseline.enemy_armor_mit_pct - a).abs() < 0.5
-                                    }) {
-                                        self.dummy_sim.dummy_level = lv;
-                                    }
-                                    if self.dummy_sim.elapsed_sec == 0.0 {
-                                        self.dummy_sim.running = true;
-                                        self.dummy_sim.last_frame_time = Some(Instant::now());
-                                    }
-                                    self.active_modal = ActiveModal::None;
-                                    self.dummy_sim.dock_open = true;
+                                    self.open_dummy_dock(ctx);
                                 }
                             }
 
@@ -2320,7 +2468,7 @@ impl TliDesktopApp {
                     let mut target_ind_y: Option<f32> = None;
                     let mut active_accent = EMBER_ORANGE;
                     for (idx, (page, icon, label)) in NavPage::all().iter().enumerate() {
-                        let active = self.nav_page == *page;
+                        let active = !self.dummy_sim.dock_open && self.nav_page == *page;
                         let (rect, resp) = ui.allocate_exact_size(
                             egui::vec2(62.0, 56.0),
                             egui::Sense::click(),
@@ -2398,9 +2546,7 @@ impl TliDesktopApp {
                         }
                         if resp.clicked() {
                             if self.dummy_sim.dock_open {
-                                self.dummy_sim.dock_open = false;
-                                self.dummy_sim.running = false;
-                                self.dummy_sim.last_frame_time = None;
+                                self.close_dummy_dock();
                             }
                             self.nav_page = *page;
                         }
@@ -4206,7 +4352,11 @@ impl TliDesktopApp {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         if btn_resp.clicked() {
-            self.trigger_recalculate_now();
+            if self.dummy_sim.dock_open {
+                self.trigger_recalculate_async(ui.ctx(), true);
+            } else {
+                self.trigger_recalculate_now();
+            }
         }
 
         ui.add_space(6.0);
@@ -5976,8 +6126,9 @@ impl TliDesktopApp {
 
         // 三大祝福與戰意狀態滑桿（無產出手段時停用鎖定為 0；固定戰意時鎖定於固定值）
         {
-            let bs = self.cached_diff.sandbox_result.sheet.blessing_system.clone();
-            let fs = self.cached_diff.sandbox_result.sheet.fervor_system.clone();
+            let diff_arc = Arc::clone(&self.cached_diff);
+            let bs = &diff_arc.sandbox_result.sheet.blessing_system;
+            let fs = &diff_arc.sandbox_result.sheet.fervor_system;
             egui::Frame::none()
                 .fill(BG_INNER_CARD)
                 .stroke(egui::Stroke::new(1.0_f32, BRONZE_BORDER))
@@ -6278,7 +6429,6 @@ impl TliDesktopApp {
     /// 2. 軟體內直連 AI 深度診斷（未連接時僅鎖定此卡片，不阻擋上方複製提示詞）
     fn ui_right_analysis_full(&mut self, ui: &mut egui::Ui, diff: &BuildDiff) {
         let ai_connected = self.llm_config.is_connected();
-        let summary = self.build_full_analysis_summary_for_focus(diff, self.analysis_prompt_focus);
 
         // ── 1. 免 Key 一鍵複製提示詞給外部 AI（Gemini / ChatGPT 等網頁版直接貼上） ──
         egui::Frame::none()
@@ -6380,6 +6530,7 @@ impl TliDesktopApp {
                     true,
                 );
                 if copy_main_btn.clicked() {
+                    let summary = self.get_or_build_analysis_summary(diff);
                     let prompt =
                         build_analysis_prompt_with_focus(&summary, self.analysis_prompt_focus);
                     let char_cnt = prompt.chars().count();
@@ -6419,6 +6570,7 @@ impl TliDesktopApp {
                         true,
                     );
                     if raw_btn.clicked() {
+                        let summary = self.get_or_build_analysis_summary(diff);
                         let char_cnt = summary.chars().count();
                         let tok_cnt = estimate_tokens(&summary);
                         match copy_text_to_clipboard(&summary) {
@@ -6489,6 +6641,7 @@ impl TliDesktopApp {
 
                 if self.analysis_copy_preview_open {
                     ui.add_space(6.0);
+                    let summary = self.get_or_build_analysis_summary(diff);
                     let preview_text =
                         build_analysis_prompt_with_focus(&summary, self.analysis_prompt_focus);
                     let preview_chars = preview_text.chars().count();
@@ -6601,6 +6754,9 @@ impl TliDesktopApp {
                         true,
                     );
                     if go_btn.clicked() {
+                        if self.dummy_sim.dock_open {
+                            self.close_dummy_dock();
+                        }
                         self.nav_page = NavPage::Settings;
                     }
                 } else {
@@ -6624,13 +6780,13 @@ impl TliDesktopApp {
                             !self.ai_analysis_running,
                         );
                         if run_btn.clicked() {
+                            let summary_owned = self.get_or_build_analysis_summary(diff);
                             self.ai_analysis_running = true;
                             self.ai_analysis_result =
                                 "正在向 AI 傳送當前構築數據並等待分析結果...".to_string();
                             let cfg = self.llm_config.clone();
                             let tx = self.ai_analysis_tx.clone();
                             let ctx_clone = ui.ctx().clone();
-                            let summary_owned = summary.clone();
                             let focus = self.analysis_prompt_focus;
                             std::thread::spawn(move || {
                                 let res = analyze_build_with_llm_focus(&cfg, &summary_owned, focus);
@@ -6654,6 +6810,9 @@ impl TliDesktopApp {
                         )
                         .clicked()
                         {
+                            if self.dummy_sim.dock_open {
+                                self.close_dummy_dock();
+                            }
                             self.nav_page = NavPage::Settings;
                         }
 
@@ -8663,21 +8822,23 @@ impl TliDesktopApp {
                                     &self.sandbox_bd,
                                     self.include_unverified,
                                 );
-                                self.cached_diff = compare_builds(
+                                self.bg_calc_seq = self.bg_calc_seq.wrapping_add(1);
+                                self.bg_calc_running = false;
+                                self.cached_diff = Arc::new(compare_builds(
                                     &self.baseline_bd,
                                     &self.sandbox_bd,
                                     self.include_unverified,
-                                );
+                                ));
                                 self.cached_gains =
                                     calculate_marginal_gains(&self.sandbox_bd, self.include_unverified);
+                                self.cached_prompt_summary = None;
                                 self.last_calc_hash = h;
                                 self.last_seen_hash = h;
                                 self.last_saved_hash = h;
                                 self.calc_pending = false;
                                 self.dirty_since = None;
                                 self.has_user_session = false;
-                                self.dummy_sim.running = false;
-                                self.dummy_sim.reset();
+                                self.close_dummy_dock();
                                 let _ = std::fs::remove_file(session_file_path());
                                 self.status_message =
                                     "已清空為全新空白構築，並清除本地暫存。".to_string();
@@ -9318,9 +9479,7 @@ impl TliDesktopApp {
         diff: &BuildDiff,
     ) {
         if self.active_modal == ActiveModal::None && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.dummy_sim.dock_open = false;
-            self.dummy_sim.running = false;
-            self.dummy_sim.last_frame_time = None;
+            self.close_dummy_dock();
             return;
         }
 
@@ -9383,8 +9542,9 @@ impl TliDesktopApp {
     ) {
         let mut close = false;
 
-        // Pull current calculated DPS stats & advance simulation
-        let res = self.cached_diff.sandbox_result.clone();
+        // Pull current calculated DPS stats via Arc (zero deep-clone per frame) & advance simulation
+        let diff_arc = Arc::clone(&self.cached_diff);
+        let res = &diff_arc.sandbox_result;
         let b = &res.buckets;
         let panel_dps = res.estimated_dps;
 
@@ -9511,10 +9671,10 @@ impl TliDesktopApp {
                             self.sandbox_bd.baseline.enemy_resistance_pct = res_pct;
                             self.sandbox_bd.baseline.enemy_armor_mit_pct = armor_pct;
                             self.sandbox_bd.baseline.enemy_non_phys_armor_eff = 0.6;
-                            self.trigger_recalculate_now();
+                            self.trigger_recalculate_async(ctx, true);
                             self.dummy_sim.reset();
                             self.status_message = format!(
-                                "已切換至 Lv.{} 木樁（抗性 {:.0}% · 護甲 {:.0}% · 非物理護甲減傷 {:.0}%）並同步重算 DPS。",
+                                "已切換至 Lv.{} 木樁（抗性 {:.0}% · 護甲 {:.0}% · 非物理護甲減傷 {:.0}%），背景同步重算 DPS 中…",
                                 lv,
                                 res_pct,
                                 armor_pct,
@@ -9555,7 +9715,7 @@ impl TliDesktopApp {
                                 )
                                 .clicked()
                             {
-                                self.trigger_recalculate_now();
+                                self.trigger_recalculate_async(ctx, true);
                                 self.dummy_sim.reset();
                             }
                         });
@@ -10193,9 +10353,7 @@ impl TliDesktopApp {
         });
 
         if close {
-            self.dummy_sim.dock_open = false;
-            self.dummy_sim.running = false;
-            self.dummy_sim.last_frame_time = None;
+            self.close_dummy_dock();
         }
     }
 
