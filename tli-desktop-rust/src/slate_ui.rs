@@ -5,7 +5,7 @@ use crate::slates::{
     TalentTier, BOARD_SIZE,
 };
 use crate::ui_widgets::{
-    scaled_font, ARCANE_CYAN, BG_INNER_CARD, BG_PANEL_DARK, BRONZE_BORDER, EMBER_GOLD,
+    scaled_font, scaled_size, ARCANE_CYAN, BG_INNER_CARD, BG_PANEL_DARK, BRONZE_BORDER, EMBER_GOLD,
     EMBER_ORANGE, GREEN_UP, RARITY_LEGENDARY, RARITY_PRECIOUS, RARITY_RARE, RED_DOWN, STEEL_BORDER,
     STEEL_DARK, TEXT_LIGHT, TEXT_MUTED,
 };
@@ -25,8 +25,16 @@ pub struct SlateEditorUiState {
     pub drag_hover_origin: Option<(i32, i32)>,
     pub show_tips_popover: bool,
     pub confirm_clear_all: bool,
-    /// 每個天賦槽下拉選單各自獨立的內建即時搜尋字串（最多 8 槽）
+    /// 每個天賦槽各自獨立的內建即時搜尋字串（最多 8 槽）
     pub slot_searches: [String; 8],
+    /// 目前開啟置中詞條挑選視窗的 (石板 uid, 槽位索引)
+    pub picking_slot: Option<(u64, usize)>,
+    /// 挑選視窗的稀有度／詞條階級快篩（藍魔法/紫稀有/橙傳奇/核心/冥王烙印）
+    pub picker_tier_filter: Option<TalentTier>,
+    /// 挑選視窗的天賦板快篩（如 秘術師 / 元素師 / 知識之神；空字串代表全部）
+    pub picker_board_filter: String,
+    /// 挑選視窗的額外分類快篩（神之譜系 / 冥王石板專用）
+    pub picker_cat_filter: String,
     pub toast_message: Option<String>,
 }
 
@@ -35,6 +43,55 @@ impl SlateEditorUiState {
         for s in &mut self.slot_searches {
             s.clear();
         }
+        self.picking_slot = None;
+        self.picker_tier_filter = None;
+        self.picker_board_filter.clear();
+        self.picker_cat_filter.clear();
+    }
+}
+
+/// 從石板詞條前綴擷取天賦板名稱（例如 `[秘術師] +4% 最大魔力` → `秘術師`、`【勇者·入靜】...` → `勇者`）
+fn extract_talent_board_tag(text: &str) -> Option<&str> {
+    let t = text.trim();
+    if let Some(rest) = t.strip_prefix('[') {
+        if let Some(end) = rest.find(']') {
+            let tag = rest[..end].trim();
+            if !tag.is_empty() {
+                return Some(tag);
+            }
+        }
+    }
+    if let Some(rest) = t.strip_prefix('【') {
+        if let Some(end) = rest.find('】') {
+            let inner = rest[..end].trim();
+            if let Some(dot) = inner.find('·') {
+                let tag = inner[..dot].trim();
+                if !tag.is_empty() {
+                    return Some(tag);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn tier_filter_label(tier: TalentTier) -> &'static str {
+    match tier {
+        TalentTier::Minor => "魔法 (藍·小型)",
+        TalentTier::Medium => "稀有 (紫·中型)",
+        TalentTier::LegendaryMedium => "傳奇 (橙·傳奇中型)",
+        TalentTier::Core => "核心天賦",
+        TalentTier::PlutoBrand => "至臻烙印",
+    }
+}
+
+fn tier_badge_short(tier: TalentTier) -> &'static str {
+    match tier {
+        TalentTier::Minor => "魔法",
+        TalentTier::Medium => "稀有",
+        TalentTier::LegendaryMedium => "傳奇",
+        TalentTier::Core => "核心",
+        TalentTier::PlutoBrand => "烙印",
     }
 }
 
@@ -1435,14 +1492,14 @@ impl SlateEditorUiState {
                         egui::Color32::from_rgb(255, 110, 110),
                         egui::RichText::new(format!("⚠ 偵測到 {} 項盤面違規（已停用不計入 DPS）", eval.warnings.len()))
                             .strong()
-                            .size(11.5),
+                            .size(scaled_size(ui, 11.5)),
                     );
                     for w in eval.warnings.iter().take(4) {
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(format!("• {}", w))
                                     .color(egui::Color32::from_rgb(248, 195, 195))
-                                    .size(10.5),
+                                    .size(scaled_size(ui, 10.5)),
                             )
                             .wrap(),
                         );
@@ -1450,7 +1507,8 @@ impl SlateEditorUiState {
                     if eval.warnings.len() > 4 {
                         ui.colored_label(
                             TEXT_MUTED,
-                            egui::RichText::new(format!("… 以及其餘 {} 項違規", eval.warnings.len() - 4)).size(10.0),
+                            egui::RichText::new(format!("… 以及其餘 {} 項違規", eval.warnings.len() - 4))
+                                .size(scaled_size(ui, 10.0)),
                         );
                     }
                 });
@@ -2129,16 +2187,15 @@ impl SlateEditorUiState {
                         );
 
                         let selected_label = if let Some(def) = current_def {
-                            format!("◆ {}", truncate_chars(def.text, 26))
+                            format!(
+                                "◆ [{}] {}",
+                                tier_badge_short(def.tier),
+                                truncate_chars(def.text, 24)
+                            )
                         } else {
-                            "◇ （點擊選擇並於下拉內搜尋詞條）".to_string()
+                            "◇ （點擊開啟詞條選擇器 · 支援天賦板與稀有度快篩）".to_string()
                         };
-
-                        let mut next_val = current_id.clone();
-                        let search_idx = slot_i.min(self.slot_searches.len() - 1);
-                        let popup_w = combo_w.max(360.0);
-
-                        let popup_id = ui.make_persistent_id(format!("slate_{}_slot_{}_popup", uid, slot_i));
+                        let is_picking_this = self.picking_slot == Some((uid, slot_i));
                         let btn_resp = ui.add(
                             egui::Button::new(
                                 egui::RichText::new(format!("{}  ▾", selected_label)).color(
@@ -2147,239 +2204,32 @@ impl SlateEditorUiState {
                                         .unwrap_or(TEXT_MUTED),
                                 ),
                             )
-                            .min_size(egui::vec2(combo_w, 24.0))
+                            .fill(if is_picking_this {
+                                egui::Color32::from_rgb(36, 46, 66)
+                            } else {
+                                egui::Color32::from_rgb(26, 30, 40)
+                            })
+                            .stroke(egui::Stroke::new(
+                                if is_picking_this { 1.4_f32 } else { 1.0_f32 },
+                                if is_picking_this {
+                                    EMBER_GOLD
+                                } else {
+                                    STEEL_BORDER
+                                },
+                            ))
+                            .min_size(egui::vec2(combo_w, 26.0))
                             .truncate(),
                         );
                         if btn_resp.clicked() {
-                            ui.memory_mut(|mem| mem.toggle_popup(popup_id));
+                            if is_picking_this {
+                                self.picking_slot = None;
+                            } else {
+                                self.picking_slot = Some((uid, slot_i));
+                                self.picker_tier_filter = None;
+                                self.picker_board_filter.clear();
+                                self.picker_cat_filter.clear();
+                            }
                         }
-
-                        egui::popup_below_widget(
-                            ui,
-                            popup_id,
-                            &btn_resp,
-                            egui::PopupCloseBehavior::CloseOnClickOutside,
-                            |ui| {
-                                ui.set_min_width(popup_w);
-                                ui.set_max_width(popup_w + 80.0);
-
-                                // 內建下拉即時搜尋列（固定在下拉清單最頂端，點擊不會收起）
-                                ui.horizontal(|ui| {
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut self.slot_searches[search_idx])
-                                            .hint_text("🔍 搜尋本槽位詞條（如：額外、暴擊、限1）...")
-                                            .desired_width((popup_w - 64.0).max(180.0)),
-                                    );
-                                    if !self.slot_searches[search_idx].is_empty()
-                                        && ui.small_button("清除").clicked()
-                                    {
-                                        self.slot_searches[search_idx].clear();
-                                    }
-                                });
-
-                                // 神之譜系後面兩條（槽位 #3 / #4）分類快選標籤
-                                let cat_id = ui.make_persistent_id(format!(
-                                    "slate_{}_slot_{}_cat",
-                                    uid, slot_i
-                                ));
-                                let mut cat_filter: String = ui
-                                    .data_mut(|d| d.get_temp::<String>(cat_id))
-                                    .unwrap_or_default();
-                                if slate_snap.kind == SlateKind::PedigreeOfGods && slot_i >= 2 {
-                                    ui.add_space(3.0);
-                                    let chips: &[(&str, &str)] = if slot_i == 2 {
-                                        &[
-                                            ("全部", ""),
-                                            ("核心天賦", "tier:core"),
-                                            ("傳奇中型", "tier:legendary"),
-                                            ("中型", "tier:medium"),
-                                            ("額外", "kw:額外"),
-                                            ("暴擊", "kw:暴擊"),
-                                            ("護甲", "kw:護甲"),
-                                            ("抗性", "kw:抗性"),
-                                            ("祝福", "kw:祝福"),
-                                            ("魔力", "kw:魔力"),
-                                            ("召喚", "kw:召喚"),
-                                        ]
-                                    } else {
-                                        &[
-                                            ("全部", ""),
-                                            ("巨力", "god:might"),
-                                            ("狩獵", "god:hunting"),
-                                            ("知識", "god:knowledge"),
-                                            ("征戰", "god:war"),
-                                            ("欺詐", "god:deception"),
-                                            ("機械", "god:machines"),
-                                            ("額外", "kw:額外"),
-                                            ("暴擊", "kw:暴擊"),
-                                            ("祝福", "kw:祝福"),
-                                            ("召喚", "kw:召喚"),
-                                            ("護盾", "kw:護盾"),
-                                            ("異常", "kw:異常"),
-                                        ]
-                                    };
-                                    ui.horizontal_wrapped(|ui| {
-                                        for (label, code) in chips {
-                                            let active = cat_filter == *code;
-                                            if ui.selectable_label(active, *label).clicked() {
-                                                cat_filter = (*code).to_string();
-                                                ui.data_mut(|d| {
-                                                    d.insert_temp(cat_id, cat_filter.clone());
-                                                });
-                                            }
-                                        }
-                                    });
-                                } else if matches!(
-                                    slate_snap.kind,
-                                    SlateKind::PlutoTrial
-                                        | SlateKind::PlutoTaint
-                                        | SlateKind::PlutoExile
-                                ) && !(slate_snap.kind == SlateKind::PlutoExile && slot_i == 0)
-                                {
-                                    ui.add_space(3.0);
-                                    let is_brand_slot = match slate_snap.kind {
-                                        SlateKind::PlutoExile => slot_i >= 4,
-                                        _ => slot_i >= 2,
-                                    };
-                                    let chips: &[(&str, &str)] = if is_brand_slot {
-                                        &[
-                                            ("全部", ""),
-                                            ("至臻冥王", "pluto:sup"),
-                                            ("冥王傳奇", "pluto:leg"),
-                                            ("冥王中/小", "pluto:medmin"),
-                                            ("六神天賦", "pluto:sixgod"),
-                                            ("審判", "kw:審判"),
-                                            ("侵染", "kw:侵染"),
-                                            ("放逐", "kw:放逐"),
-                                            ("激進", "kw:激進"),
-                                            ("詛咒", "kw:詛咒"),
-                                        ]
-                                    } else {
-                                        &[
-                                            ("全部", ""),
-                                            ("至臻冥王", "pluto:sup"),
-                                            ("冥王傳奇", "pluto:leg"),
-                                            ("冥王中型", "pluto:med"),
-                                            ("冥王小型", "pluto:min"),
-                                            ("審判", "kw:審判"),
-                                            ("侵染", "kw:侵染"),
-                                            ("放逐", "kw:放逐"),
-                                            ("激進", "kw:激進"),
-                                            ("詛咒", "kw:詛咒"),
-                                        ]
-                                    };
-                                    ui.horizontal_wrapped(|ui| {
-                                        for (label, code) in chips {
-                                            let active = cat_filter == *code;
-                                            if ui.selectable_label(active, *label).clicked() {
-                                                cat_filter = (*code).to_string();
-                                                ui.data_mut(|d| {
-                                                    d.insert_temp(cat_id, cat_filter.clone());
-                                                });
-                                            }
-                                        }
-                                    });
-                                }
-                                ui.separator();
-
-                                let q = self.slot_searches[search_idx].trim().to_lowercase();
-                                egui::ScrollArea::vertical()
-                                    .id_salt(format!("slate_{}_slot_{}_list", uid, slot_i))
-                                    .max_height(300.0)
-                                    .show(ui, |ui| {
-                                        if ui
-                                            .selectable_value(&mut next_val, None, "◇ （空置）")
-                                            .clicked()
-                                        {
-                                            *status_message = format!("已清空槽位 #{}", slot_i + 1);
-                                            ui.memory_mut(|mem| mem.close_popup());
-                                        }
-                                        let mut matched = 0usize;
-                                        for def in &options {
-                                            if !cat_filter.is_empty() {
-                                                let cat_ok = match cat_filter.as_str() {
-                                                    "pluto:sup" => def.id.starts_with("pluto_brand_"),
-                                                    "pluto:leg" => def.id.starts_with("pluto_fixed_leg_"),
-                                                    "pluto:med" => def.id.starts_with("pluto_fixed_med_"),
-                                                    "pluto:min" => def.id.starts_with("pluto_fixed_min_"),
-                                                    "pluto:medmin" => {
-                                                        def.id.starts_with("pluto_fixed_med_")
-                                                            || def.id.starts_with("pluto_fixed_min_")
-                                                    }
-                                                    "pluto:sixgod" => !def.id.starts_with("pluto_"),
-                                                    "tier:core" => def.tier == TalentTier::Core,
-                                                    "tier:legendary" => {
-                                                        def.tier == TalentTier::LegendaryMedium
-                                                    }
-                                                    "tier:medium" => def.tier == TalentTier::Medium,
-                                                    "god:might" => def.god == Some(GodKind::Might),
-                                                    "god:hunting" => {
-                                                        def.god == Some(GodKind::Hunting)
-                                                    }
-                                                    "god:knowledge" => {
-                                                        def.god == Some(GodKind::Knowledge)
-                                                    }
-                                                    "god:war" => def.god == Some(GodKind::War),
-                                                    "god:deception" => {
-                                                        def.god == Some(GodKind::Deception)
-                                                    }
-                                                    "god:machines" => {
-                                                        def.god == Some(GodKind::Machines)
-                                                    }
-                                                    other => {
-                                                        if let Some(kw) = other.strip_prefix("kw:")
-                                                        {
-                                                            def.text.contains(kw)
-                                                        } else {
-                                                            true
-                                                        }
-                                                    }
-                                                };
-                                                if !cat_ok {
-                                                    continue;
-                                                }
-                                            }
-                                            if !q.is_empty()
-                                                && !def.text.to_lowercase().contains(&q)
-                                            {
-                                                continue;
-                                            }
-                                            matched += 1;
-                                            let opt_val = Some(def.id.to_string());
-                                            let label_txt =
-                                                format!("◆ {}", truncate_chars(def.text, 48));
-                                            let text = egui::RichText::new(label_txt)
-                                                .color(tier_diamond_color(def.tier));
-                                            if ui
-                                                .selectable_value(&mut next_val, opt_val, text)
-                                                .on_hover_text(def.text)
-                                                .clicked()
-                                            {
-                                                *status_message = format!(
-                                                    "已設定詞綴：{}",
-                                                    truncate_chars(def.text, 36)
-                                                );
-                                                ui.memory_mut(|mem| mem.close_popup());
-                                            }
-                                            if q.is_empty() && cat_filter.is_empty() && matched >= 150
-                                            {
-                                                ui.colored_label(
-                                                    TEXT_MUTED,
-                                                    "（顯示前 150 筆，請在上方輸入關鍵字或點分類快選）",
-                                                );
-                                                break;
-                                            }
-                                        }
-                                        if (!q.is_empty() || !cat_filter.is_empty()) && matched == 0
-                                        {
-                                            ui.colored_label(
-                                                TEXT_MUTED,
-                                                format!("找不到符合條件的詞條（關鍵字：{}）", q),
-                                            );
-                                        }
-                                    });
-                            },
-                        );
 
                         if let Some(def) = current_def {
                             ui.add(
@@ -2388,15 +2238,6 @@ impl SlateEditorUiState {
                                 )
                                 .wrap(),
                             );
-                        }
-
-                        if next_val != current_id {
-                            if let Some(s) = board.get_mut(uid) {
-                                s.ensure_slot_len();
-                                if let Some(slot_ref) = s.talent_ids.get_mut(slot_i) {
-                                    *slot_ref = next_val;
-                                }
-                            }
                         }
                         ui.add_space(5.0);
                     }
@@ -2422,5 +2263,452 @@ impl SlateEditorUiState {
                     );
                 }
             });
+
+        // 6. 置中大視窗石板詞條挑選器（不再受限於右側底部下拉空間，支援天賦板快選與藍/紫/橙稀有度標籤）
+        if let Some((pick_uid, pick_slot)) = self.picking_slot {
+            if pick_uid != uid {
+                self.picking_slot = None;
+            } else {
+                let (slot_title, options) = allowed_talents_for_slot(
+                    slate_snap.kind,
+                    slate_snap.god,
+                    slate_snap.variant,
+                    pick_slot,
+                );
+                let current_id = slate_snap.talent_ids.get(pick_slot).and_then(|o| o.clone());
+                let search_idx = pick_slot.min(self.slot_searches.len() - 1);
+                let screen = ui.ctx().screen_rect();
+                let win_w = 780.0_f32.min((screen.width() - 48.0).max(460.0));
+                let win_h = 580.0_f32.min((screen.height() - 48.0).max(380.0));
+                let mut close_picker = ui.ctx().input(|i| i.key_pressed(egui::Key::Escape));
+                let mut chosen_val: Option<Option<String>> = None;
+
+                // 收集本槽位候選池中的稀有度計數與天賦板清單（維持原始出現順序）
+                let all_tiers = [
+                    TalentTier::Minor,
+                    TalentTier::Medium,
+                    TalentTier::LegendaryMedium,
+                    TalentTier::Core,
+                    TalentTier::PlutoBrand,
+                ];
+                let mut tier_counts: Vec<(TalentTier, usize)> = Vec::new();
+                for t in all_tiers {
+                    let cnt = options.iter().filter(|d| d.tier == t).count();
+                    if cnt > 0 {
+                        tier_counts.push((t, cnt));
+                    }
+                }
+                let mut board_tags: Vec<String> = Vec::new();
+                for def in &options {
+                    if let Some(tag) = extract_talent_board_tag(def.text) {
+                        if !board_tags.iter().any(|b| b == tag) {
+                            board_tags.push(tag.to_string());
+                        }
+                    }
+                }
+
+                egui::Window::new(format!(
+                    "💎 選擇石板詞條 · 槽位 #{} · {}",
+                    pick_slot + 1,
+                    slot_title
+                ))
+                .id(egui::Id::new("slate_affix_picker_modal"))
+                .order(egui::Order::Foreground)
+                .collapsible(false)
+                .resizable(true)
+                .default_size([win_w, win_h])
+                .min_size([460.0, 360.0])
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .frame(
+                    egui::Frame::none()
+                        .fill(egui::Color32::from_rgb(16, 20, 30))
+                        .stroke(egui::Stroke::new(1.8_f32, BRONZE_BORDER))
+                        .rounding(egui::Rounding::same(10.0))
+                        .inner_margin(egui::Margin::same(12.0)),
+                )
+                .show(ui.ctx(), |ui| {
+                    // Row 1: 搜尋欄 + 清空此槽 + 關閉
+                    ui.horizontal(|ui| {
+                        ui.label("🔍 搜尋:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.slot_searches[search_idx])
+                                .hint_text("輸入關鍵字（如：魔力、暴擊、額外、抗性、限1）...")
+                                .desired_width((ui.available_width() - 210.0).max(200.0)),
+                        );
+                        if !self.slot_searches[search_idx].is_empty() && ui.small_button("清除").clicked() {
+                            self.slot_searches[search_idx].clear();
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("✖ 關閉").clicked() {
+                                close_picker = true;
+                            }
+                            if ui.button("🗑 清空此槽").clicked() {
+                                chosen_val = Some(None);
+                                *status_message = format!("已清空槽位 #{}", pick_slot + 1);
+                                close_picker = true;
+                            }
+                        });
+                    });
+
+                    // Row 2: 稀有度快篩標籤（藍色魔法 / 紫色稀有 / 橙色傳奇 / 核心 / 冥王烙印）
+                    if tier_counts.len() >= 2 {
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                            ui.colored_label(TEXT_MUTED, "稀有度:");
+                            let all_active = self.picker_tier_filter.is_none();
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new(format!("全部 ({})", options.len()))
+                                            .size(scaled_size(ui, 12.0))
+                                            .color(if all_active { EMBER_GOLD } else { TEXT_LIGHT }),
+                                    )
+                                    .fill(if all_active {
+                                        egui::Color32::from_rgb(48, 40, 26)
+                                    } else {
+                                        egui::Color32::from_rgb(24, 28, 38)
+                                    })
+                                    .stroke(egui::Stroke::new(
+                                        1.1_f32,
+                                        if all_active { EMBER_GOLD } else { STEEL_BORDER },
+                                    ))
+                                    .rounding(egui::Rounding::same(5.0)),
+                                )
+                                .clicked()
+                            {
+                                self.picker_tier_filter = None;
+                            }
+                            for &(tier, cnt) in &tier_counts {
+                                let active = self.picker_tier_filter == Some(tier);
+                                let col = tier_diamond_color(tier);
+                                let fill = if active {
+                                    egui::Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 44)
+                                } else {
+                                    egui::Color32::from_rgb(24, 28, 38)
+                                };
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            egui::RichText::new(format!(
+                                                "◆ {} ({})",
+                                                tier_filter_label(tier),
+                                                cnt
+                                            ))
+                                            .size(scaled_size(ui, 12.0))
+                                            .color(col),
+                                        )
+                                        .fill(fill)
+                                        .stroke(egui::Stroke::new(
+                                            if active { 1.4_f32 } else { 1.0_f32 },
+                                            if active { col } else { STEEL_BORDER },
+                                        ))
+                                        .rounding(egui::Rounding::same(5.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    self.picker_tier_filter =
+                                        if active { None } else { Some(tier) };
+                                }
+                            }
+                        });
+                    }
+
+                    // Row 3: 天賦板快篩標籤（從該槽位候選池的 [天賦板名] 自動提取）
+                    if board_tags.len() >= 2 {
+                        ui.add_space(5.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(5.0, 4.0);
+                            ui.colored_label(TEXT_MUTED, "天賦板:");
+                            let all_b = self.picker_board_filter.is_empty();
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("全部天賦板")
+                                            .size(scaled_size(ui, 11.5))
+                                            .color(if all_b { EMBER_GOLD } else { TEXT_LIGHT }),
+                                    )
+                                    .fill(if all_b {
+                                        egui::Color32::from_rgb(48, 40, 26)
+                                    } else {
+                                        egui::Color32::from_rgb(24, 28, 38)
+                                    })
+                                    .stroke(egui::Stroke::new(
+                                        1.0_f32,
+                                        if all_b { EMBER_GOLD } else { STEEL_BORDER },
+                                    ))
+                                    .rounding(egui::Rounding::same(5.0)),
+                                )
+                                .clicked()
+                            {
+                                self.picker_board_filter.clear();
+                            }
+                            for tag in &board_tags {
+                                let active = self.picker_board_filter == *tag;
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            egui::RichText::new(tag)
+                                                .size(scaled_size(ui, 11.5))
+                                                .color(if active { ARCANE_CYAN } else { TEXT_LIGHT }),
+                                        )
+                                        .fill(if active {
+                                            egui::Color32::from_rgb(22, 46, 62)
+                                        } else {
+                                            egui::Color32::from_rgb(24, 28, 38)
+                                        })
+                                        .stroke(egui::Stroke::new(
+                                            1.0_f32,
+                                            if active { ARCANE_CYAN } else { STEEL_BORDER },
+                                        ))
+                                        .rounding(egui::Rounding::same(5.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    if active {
+                                        self.picker_board_filter.clear();
+                                    } else {
+                                        self.picker_board_filter = tag.clone();
+                                    }
+                                }
+                            }
+                        });
+                    }
+
+                    // Row 4: 神之譜系 / 冥王石板專屬分類標籤
+                    if slate_snap.kind == SlateKind::PedigreeOfGods && pick_slot >= 2 {
+                        ui.add_space(5.0);
+                        let chips: &[(&str, &str)] = if pick_slot == 2 {
+                            &[
+                                ("全部", ""),
+                                ("額外", "kw:額外"),
+                                ("暴擊", "kw:暴擊"),
+                                ("護甲", "kw:護甲"),
+                                ("抗性", "kw:抗性"),
+                                ("祝福", "kw:祝福"),
+                                ("魔力", "kw:魔力"),
+                                ("召喚", "kw:召喚"),
+                            ]
+                        } else {
+                            &[
+                                ("全部", ""),
+                                ("巨力", "god:might"),
+                                ("狩獵", "god:hunting"),
+                                ("知識", "god:knowledge"),
+                                ("征戰", "god:war"),
+                                ("欺詐", "god:deception"),
+                                ("機械", "god:machines"),
+                                ("額外", "kw:額外"),
+                                ("暴擊", "kw:暴擊"),
+                                ("祝福", "kw:祝福"),
+                                ("召喚", "kw:召喚"),
+                                ("護盾", "kw:護盾"),
+                                ("異常", "kw:異常"),
+                            ]
+                        };
+                        ui.horizontal_wrapped(|ui| {
+                            ui.colored_label(TEXT_MUTED, "快篩:");
+                            for (label, code) in chips {
+                                let active = self.picker_cat_filter == *code;
+                                if ui.selectable_label(active, *label).clicked() {
+                                    self.picker_cat_filter = (*code).to_string();
+                                }
+                            }
+                        });
+                    } else if matches!(
+                        slate_snap.kind,
+                        SlateKind::PlutoTrial | SlateKind::PlutoTaint | SlateKind::PlutoExile
+                    ) && !(slate_snap.kind == SlateKind::PlutoExile && pick_slot == 0)
+                    {
+                        ui.add_space(5.0);
+                        let is_brand_slot = match slate_snap.kind {
+                            SlateKind::PlutoExile => pick_slot >= 4,
+                            _ => pick_slot >= 2,
+                        };
+                        let chips: &[(&str, &str)] = if is_brand_slot {
+                            &[
+                                ("全部", ""),
+                                ("至臻冥王", "pluto:sup"),
+                                ("冥王傳奇", "pluto:leg"),
+                                ("冥王中/小", "pluto:medmin"),
+                                ("六神天賦", "pluto:sixgod"),
+                                ("審判", "kw:審判"),
+                                ("侵染", "kw:侵染"),
+                                ("放逐", "kw:放逐"),
+                                ("激進", "kw:激進"),
+                                ("詛咒", "kw:詛咒"),
+                            ]
+                        } else {
+                            &[
+                                ("全部", ""),
+                                ("至臻冥王", "pluto:sup"),
+                                ("冥王傳奇", "pluto:leg"),
+                                ("冥王中型", "pluto:med"),
+                                ("冥王小型", "pluto:min"),
+                                ("審判", "kw:審判"),
+                                ("侵染", "kw:侵染"),
+                                ("放逐", "kw:放逐"),
+                                ("激進", "kw:激進"),
+                                ("詛咒", "kw:詛咒"),
+                            ]
+                        };
+                        ui.horizontal_wrapped(|ui| {
+                            ui.colored_label(TEXT_MUTED, "冥王分類:");
+                            for (label, code) in chips {
+                                let active = self.picker_cat_filter == *code;
+                                if ui.selectable_label(active, *label).clicked() {
+                                    self.picker_cat_filter = (*code).to_string();
+                                }
+                            }
+                        });
+                    }
+
+                    ui.add_space(4.0);
+                    ui.separator();
+
+                    let q = self.slot_searches[search_idx].trim().to_lowercase();
+                    let filtered: Vec<_> = options
+                        .iter()
+                        .filter(|def| {
+                            if let Some(tf) = self.picker_tier_filter {
+                                if def.tier != tf {
+                                    return false;
+                                }
+                            }
+                            if !self.picker_board_filter.is_empty() {
+                                if extract_talent_board_tag(def.text)
+                                    != Some(self.picker_board_filter.as_str())
+                                {
+                                    return false;
+                                }
+                            }
+                            if !self.picker_cat_filter.is_empty() {
+                                let cat_ok = match self.picker_cat_filter.as_str() {
+                                    "pluto:sup" => def.id.starts_with("pluto_brand_"),
+                                    "pluto:leg" => def.id.starts_with("pluto_fixed_leg_"),
+                                    "pluto:med" => def.id.starts_with("pluto_fixed_med_"),
+                                    "pluto:min" => def.id.starts_with("pluto_fixed_min_"),
+                                    "pluto:medmin" => {
+                                        def.id.starts_with("pluto_fixed_med_")
+                                            || def.id.starts_with("pluto_fixed_min_")
+                                    }
+                                    "pluto:sixgod" => !def.id.starts_with("pluto_"),
+                                    "god:might" => def.god == Some(GodKind::Might),
+                                    "god:hunting" => def.god == Some(GodKind::Hunting),
+                                    "god:knowledge" => def.god == Some(GodKind::Knowledge),
+                                    "god:war" => def.god == Some(GodKind::War),
+                                    "god:deception" => def.god == Some(GodKind::Deception),
+                                    "god:machines" => def.god == Some(GodKind::Machines),
+                                    other => {
+                                        if let Some(kw) = other.strip_prefix("kw:") {
+                                            def.text.contains(kw)
+                                        } else {
+                                            true
+                                        }
+                                    }
+                                };
+                                if !cat_ok {
+                                    return false;
+                                }
+                            }
+                            if !q.is_empty() && !def.text.to_lowercase().contains(&q) {
+                                return false;
+                            }
+                            true
+                        })
+                        .copied()
+                        .collect();
+
+                    ui.horizontal(|ui| {
+                        ui.colored_label(
+                            TEXT_MUTED,
+                            egui::RichText::new(format!(
+                                "共符合 {} / {} 筆詞條（點擊任一條立即套用，Esc 關閉）",
+                                filtered.len(),
+                                options.len()
+                            ))
+                            .small(),
+                        );
+                    });
+                    ui.add_space(4.0);
+
+                    let list_h = (ui.available_height() - 4.0).max(180.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt(format!("slate_picker_scroll_{}_{}", uid, pick_slot))
+                        .max_height(list_h)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            let row_w = (ui.available_width() - 8.0).max(240.0);
+                            for def in &filtered {
+                                let is_cur = current_id.as_deref() == Some(def.id);
+                                let col = tier_diamond_color(def.tier);
+                                let bg = if is_cur {
+                                    egui::Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 36)
+                                } else {
+                                    egui::Color32::from_rgb(22, 26, 36)
+                                };
+                                let border = if is_cur { col } else { egui::Color32::from_rgb(42, 48, 62) };
+                                let resp = egui::Frame::none()
+                                    .fill(bg)
+                                    .stroke(egui::Stroke::new(if is_cur { 1.4_f32 } else { 1.0_f32 }, border))
+                                    .rounding(egui::Rounding::same(5.0))
+                                    .inner_margin(egui::Margin::symmetric(8.0, 5.0))
+                                    .show(ui, |ui| {
+                                        ui.set_width(row_w - 16.0);
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                            ui.colored_label(
+                                                col,
+                                                egui::RichText::new(format!(
+                                                    "◆ [{}]",
+                                                    tier_badge_short(def.tier)
+                                                ))
+                                                .size(scaled_size(ui, 12.0))
+                                                .strong(),
+                                            );
+                                            ui.colored_label(
+                                                col,
+                                                egui::RichText::new(def.text).size(scaled_size(ui, 12.5)),
+                                            );
+                                        });
+                                    })
+                                    .response
+                                    .interact(egui::Sense::click());
+                                if resp.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if resp.clicked() {
+                                    chosen_val = Some(Some(def.id.to_string()));
+                                    *status_message = format!(
+                                        "已設定詞綴：{}",
+                                        truncate_chars(def.text, 36)
+                                    );
+                                    close_picker = true;
+                                }
+                                ui.add_space(3.0);
+                            }
+                            if filtered.is_empty() {
+                                ui.add_space(16.0);
+                                ui.colored_label(
+                                    TEXT_MUTED,
+                                    "找不到符合目前篩選條件的詞條，請嘗試切換稀有度／天賦板或清除關鍵字。",
+                                );
+                            }
+                        });
+                });
+
+                if let Some(next_val) = chosen_val {
+                    if let Some(s) = board.get_mut(uid) {
+                        s.ensure_slot_len();
+                        if let Some(slot_ref) = s.talent_ids.get_mut(pick_slot) {
+                            *slot_ref = next_val;
+                        }
+                    }
+                }
+                if close_picker {
+                    self.picking_slot = None;
+                }
+            }
+        }
     }
 }

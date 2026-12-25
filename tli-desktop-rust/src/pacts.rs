@@ -645,24 +645,66 @@ pub fn evaluate_pact_board(board: &PactBoard) -> PactBoardEval {
             }
         }
 
+        // 計算本扇區各契約分支（3 條環分支 + 未定宿命分支）的「天命：星軌」小型宿命增幅倍率（每顆 +45%）
+        let mut branch_micro_mult = [1.0_f64; 3];
+        for b in 0..3 {
+            let med_idx = b * 3 + 2;
+            if allowed_destiny_slots.contains(&(s_idx, med_idx, false))
+                && sec.ring_overrides[med_idx].as_deref() == Some("kismet_star_trail")
+            {
+                branch_micro_mult[b] += 0.45;
+            }
+        }
+        let mut undetermined_micro_mult = 1.0_f64;
+        if sec.undetermined_enabled {
+            for (c_idx, ch) in sec
+                .undetermined_children
+                .iter()
+                .take(MAX_UNDETERMINED_CHILD_SLOTS)
+                .enumerate()
+            {
+                if allowed_destiny_slots.contains(&(s_idx, c_idx, true))
+                    && ch.destiny_id.as_deref() == Some("kismet_star_trail")
+                {
+                    undetermined_micro_mult += 0.45;
+                }
+            }
+        }
+
         // 2. 9 ring nodes
         for (r_idx, ov) in sec.ring_overrides.iter().enumerate() {
             if let Some(dest_id) = ov {
                 if let Some(def) = find_destiny(dest_id) {
                     let allowed = allowed_destiny_slots.contains(&(s_idx, r_idx, false));
                     let (dual_status, apply) = classify_dual(def, s_idx, r_idx, false, allowed);
-                    let clean_text = def
+                    let mut clean_text = def
                         .affix_text
                         .replace("如果契約板上存在兩個該天命，啟動以下效果：\n", "")
                         .replace("如果契約板上存在兩個該天命，啟動以下效果：", "");
+                    let micro_mult = if def.destiny_type == DestinyType::MicroFate {
+                        branch_micro_mult[r_idx / 3]
+                    } else {
+                        1.0
+                    };
+                    if allowed && micro_mult > 1.0 + 1e-6 {
+                        let norm = normalize_range_affix_to_max(&clean_text);
+                        clean_text = crate::talents::scale_affix_numbers(&norm, micro_mult);
+                    }
+                    let title = if !allowed {
+                        format!("{} [超限未生效]", def.name)
+                    } else if micro_mult > 1.0 + 1e-6 {
+                        format!("{} [星軌 +{:.0}%]", def.name, (micro_mult - 1.0) * 100.0)
+                    } else {
+                        def.name.to_string()
+                    };
                     eval.effects.push(PactActiveEffect {
                         sector_idx: s_idx,
-                        source_label: format!("命運:{}", def.name),
-                        title: if allowed {
-                            def.name.to_string()
+                        source_label: if allowed && micro_mult > 1.0 + 1e-6 {
+                            format!("命運:{}[星軌+{:.0}%]", def.name, (micro_mult - 1.0) * 100.0)
                         } else {
-                            format!("{} [超限未生效]", def.name)
+                            format!("命運:{}", def.name)
                         },
+                        title,
                         raw_text: clean_text,
                         is_overridden: true,
                         dual_status,
@@ -709,18 +751,34 @@ pub fn evaluate_pact_board(board: &PactBoard) -> PactBoardEval {
                     if let Some(def) = find_destiny(dest_id) {
                         let allowed = allowed_destiny_slots.contains(&(s_idx, c_idx, true));
                         let (dual_status, apply) = classify_dual(def, s_idx, c_idx, true, allowed);
-                        let clean_text = def
+                        let mut clean_text = def
                             .affix_text
                             .replace("如果契約板上存在兩個該天命，啟動以下效果：\n", "")
                             .replace("如果契約板上存在兩個該天命，啟動以下效果：", "");
+                        let micro_mult = if def.destiny_type == DestinyType::MicroFate {
+                            undetermined_micro_mult
+                        } else {
+                            1.0
+                        };
+                        if allowed && micro_mult > 1.0 + 1e-6 {
+                            let norm = normalize_range_affix_to_max(&clean_text);
+                            clean_text = crate::talents::scale_affix_numbers(&norm, micro_mult);
+                        }
+                        let title = if !allowed {
+                            format!("{} [擴充·超限未生效]", def.name)
+                        } else if micro_mult > 1.0 + 1e-6 {
+                            format!("{} [擴充·星軌 +{:.0}%]", def.name, (micro_mult - 1.0) * 100.0)
+                        } else {
+                            format!("{} [擴充]", def.name)
+                        };
                         eval.effects.push(PactActiveEffect {
                             sector_idx: s_idx,
-                            source_label: format!("未定擴充:{}", def.name),
-                            title: if allowed {
-                                format!("{} [擴充]", def.name)
+                            source_label: if allowed && micro_mult > 1.0 + 1e-6 {
+                                format!("未定擴充:{}[星軌+{:.0}%]", def.name, (micro_mult - 1.0) * 100.0)
                             } else {
-                                format!("{} [擴充·超限未生效]", def.name)
+                                format!("未定擴充:{}", def.name)
                             },
+                            title,
                             raw_text: clean_text,
                             is_overridden: true,
                             dual_status,
@@ -766,4 +824,66 @@ pub fn evaluate_pact_board(board: &PactBoard) -> PactBoardEval {
     }
 
     eval
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn star_trail_boosts_micro_fates_in_same_branch_and_undetermined() {
+        let micro = DESTINY_DEFS
+            .iter()
+            .find(|d| d.destiny_type == DestinyType::MicroFate && d.affix_text.contains('%'))
+            .expect("should have at least one percentage MicroFate");
+
+        let mut base_board = PactBoard::default();
+        base_board
+            .try_set_ring_destiny(0, 0, Some(micro.id.to_string()))
+            .unwrap();
+        base_board
+            .try_set_ring_destiny(0, 3, Some(micro.id.to_string()))
+            .unwrap();
+        let base_eval = evaluate_pact_board(&base_board);
+        let base_text = normalize_range_affix_to_max(micro.affix_text);
+        let expected_boosted = crate::talents::scale_affix_numbers(&base_text, 1.45);
+
+        let mut star_board = base_board.clone();
+        // 在 Branch 0 的中型槽位 (idx=2) 安裝「天命：星軌」
+        star_board
+            .try_set_ring_destiny(0, 2, Some("kismet_star_trail".to_string()))
+            .unwrap();
+        // 同時在未定宿命分支安裝 1 顆小型宿命 + 1 顆天命：星軌
+        star_board.sectors[0].apply_undetermined_layout(&[
+            UndeterminedChildKind::Micro,
+            UndeterminedChildKind::Medium,
+        ]);
+        star_board
+            .try_set_undetermined_child_destiny(0, 0, Some(micro.id.to_string()))
+            .unwrap();
+        star_board
+            .try_set_undetermined_child_destiny(0, 1, Some("kismet_star_trail".to_string()))
+            .unwrap();
+
+        let star_eval = evaluate_pact_board(&star_board);
+        let boosted_count = star_eval
+            .effects
+            .iter()
+            .filter(|e| e.active && e.title.contains("星軌 +45%") && e.raw_text == expected_boosted)
+            .count();
+        assert_eq!(
+            boosted_count, 2,
+            "Branch 0 與未定宿命分支的各 1 顆小型宿命都應受到星軌 +45% 增幅"
+        );
+        // Branch 1 (idx=3) 不受 Branch 0 星軌影響
+        let unboosted_in_branch1 = star_eval
+            .effects
+            .iter()
+            .any(|e| e.active && e.title == micro.name && e.raw_text == micro.affix_text);
+        assert!(
+            unboosted_in_branch1,
+            "不同分支 (Branch 1) 的小型宿命不應受到 Branch 0 星軌影響（base_eval len = {}）",
+            base_eval.effects.len()
+        );
+    }
 }

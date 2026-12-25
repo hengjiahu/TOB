@@ -870,14 +870,14 @@ fn paint_craft_base_card(
         egui::pos2(icon_r.right() + 8.0, rect.top() + 17.0),
         egui::Align2::LEFT_CENTER,
         format!("{}{}", hand_tag, base.name),
-        egui::FontId::proportional(11.8),
+        egui::FontId::proportional(scaled_size(ui, 11.8)),
         accent,
     );
     clip.text(
         egui::pos2(icon_r.right() + 8.0, rect.top() + 34.0),
         egui::Align2::LEFT_CENTER,
         format!("{} · {}", base.base_type, lv_badge),
-        egui::FontId::proportional(10.0),
+        egui::FontId::proportional(scaled_size(ui, 10.0)),
         TEXT_MUTED,
     );
     if let Some(first_stat) = base.base_stats.lines().next() {
@@ -886,7 +886,7 @@ fn paint_craft_base_card(
             egui::pos2(icon_r.right() + 8.0, rect.top() + 54.0),
             egui::Align2::LEFT_CENTER,
             short_s,
-            egui::FontId::proportional(10.0),
+            egui::FontId::proportional(scaled_size(ui, 10.0)),
             TEXT_LIGHT,
         );
     }
@@ -939,7 +939,7 @@ fn paint_legendary_card(
         egui::pos2(icon_r.right() + 8.0, rect.top() + 16.0),
         egui::Align2::LEFT_CENTER,
         format!("{}{} ({})", hand_tag, preset.name, preset.base_type),
-        egui::FontId::proportional(11.6),
+        egui::FontId::proportional(scaled_size(ui, 11.6)),
         if preset.is_two_handed { EMBER_ORANGE } else { RARITY_LEGENDARY },
     );
     for (li, aff) in preset.raw_affixes.lines().take(3).enumerate() {
@@ -948,7 +948,7 @@ fn paint_legendary_card(
             egui::pos2(icon_r.right() + 8.0, rect.top() + 34.0 + (li as f32) * 14.5),
             egui::Align2::LEFT_CENTER,
             short_aff,
-            egui::FontId::proportional(9.8),
+            egui::FontId::proportional(scaled_size(ui, 9.8)),
             TEXT_LIGHT,
         );
     }
@@ -1810,35 +1810,61 @@ fn show_prefix_or_suffix_section(
 
                                 // Quick 侵蝕升階 T0+ Toggle (matching 91TOB's 未侵蝕 switch!)
                                 if fam.has_t0_plus() {
-                                    let btn = egui::Button::new(
-                                        egui::RichText::new(if entry.is_corroded {
-                                            "🔥 已侵蝕 T0+"
-                                        } else {
-                                            "未侵蝕"
-                                        })
-                                        .size(scaled_size(ui, 10.5))
-                                        .color(if entry.is_corroded {
-                                            egui::Color32::WHITE
-                                        } else {
-                                            TEXT_MUTED
-                                        }),
-                                    )
-                                    .fill(if entry.is_corroded {
-                                        egui::Color32::from_rgb(165, 32, 52)
+                                    let normal_fallback = if !fam.t0.is_empty() {
+                                        Some("T0")
+                                    } else if !fam.t1.is_empty() {
+                                        Some("T1")
+                                    } else if !fam.t2.is_empty() {
+                                        Some("T2")
+                                    } else if !fam.t3.is_empty() {
+                                        Some("T3")
                                     } else {
-                                        BG_PANEL_DARK
-                                    });
-                                    if ui.add(btn).clicked() {
-                                        entry.is_corroded = !entry.is_corroded;
-                                        if entry.is_corroded {
+                                        None
+                                    };
+                                    if let Some(fallback_tier) = normal_fallback {
+                                        let btn = egui::Button::new(
+                                            egui::RichText::new(if entry.is_corroded {
+                                                "🔥 已侵蝕 T0+"
+                                            } else {
+                                                "未侵蝕"
+                                            })
+                                            .size(scaled_size(ui, 10.5))
+                                            .color(if entry.is_corroded {
+                                                egui::Color32::WHITE
+                                            } else {
+                                                TEXT_MUTED
+                                            }),
+                                        )
+                                        .fill(if entry.is_corroded {
+                                            egui::Color32::from_rgb(165, 32, 52)
+                                        } else {
+                                            BG_PANEL_DARK
+                                        });
+                                        if ui.add(btn).clicked() {
+                                            entry.is_corroded = !entry.is_corroded;
+                                            if entry.is_corroded {
+                                                entry.tier = "T0+".to_string();
+                                                entry.corroded_template = fam.t0_plus.to_string();
+                                                any_corroded_on = true;
+                                            } else {
+                                                entry.tier = fallback_tier.to_string();
+                                                entry.normal_template = fam.text_for_tier(&entry.tier).to_string();
+                                            }
+                                            entry.sync_values_to_active_template();
+                                        }
+                                    } else {
+                                        // 僅限侵蝕 T0+ 的詞綴（如 +13 輔助技能等級），強制維持 T0+ 避免文案空白
+                                        if !entry.is_corroded || entry.corroded_template.is_empty() {
+                                            entry.is_corroded = true;
                                             entry.tier = "T0+".to_string();
                                             entry.corroded_template = fam.t0_plus.to_string();
+                                            entry.sync_values_to_active_template();
                                             any_corroded_on = true;
-                                        } else {
-                                            entry.tier = if !fam.t0.is_empty() { "T0" } else { "T1" }.to_string();
-                                            entry.normal_template = fam.text_for_tier(&entry.tier).to_string();
                                         }
-                                        entry.sync_values_to_active_template();
+                                        ui.colored_label(
+                                            egui::Color32::from_rgb(248, 113, 113),
+                                            egui::RichText::new("🔥 僅限侵蝕 T0+").size(scaled_size(ui, 10.5)),
+                                        );
                                     }
                                 }
                             }
@@ -2339,7 +2365,24 @@ fn show_inline_affix_picker(
                                 .fill(BG_PANEL_DARK)
                                 .min_size(egui::vec2(ui.available_width() - 8.0, 26.0));
                             if ui.add(btn).clicked() {
-                                let default_tier = if !fam.t0.is_empty() { "T0" } else { "T1" };
+                                let (default_tier, default_corroded) = if !fam.t0.is_empty() {
+                                    ("T0", false)
+                                } else if !fam.t1.is_empty() {
+                                    ("T1", false)
+                                } else if !fam.t2.is_empty() {
+                                    ("T2", false)
+                                } else if !fam.t3.is_empty() {
+                                    ("T3", false)
+                                } else if fam.has_t0_plus() {
+                                    ("T0+", true)
+                                } else {
+                                    ("T0", false)
+                                };
+                                let normal_tpl = if default_corroded {
+                                    fam.t0_plus
+                                } else {
+                                    fam.text_for_tier(default_tier)
+                                };
                                 let new_entry = GearAffixEntry::from_template(
                                     if is_prefix {
                                         GearAffixSection::Prefix
@@ -2348,11 +2391,14 @@ fn show_inline_affix_picker(
                                     },
                                     default_tier,
                                     fam.lib,
-                                    fam.text_for_tier(default_tier),
+                                    normal_tpl,
                                     fam.t0_plus,
-                                    false,
+                                    default_corroded,
                                     Some(fi),
                                 );
+                                if default_corroded {
+                                    state.corroded = true;
+                                }
                                 if let Some(ei) = edit_idx {
                                     if ei < state.entries.len() {
                                         state.entries[ei] = new_entry;

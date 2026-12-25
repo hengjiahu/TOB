@@ -2054,10 +2054,346 @@ mod rule_validation_tests {
     }
 
     #[test]
+    fn resource_sustain_blood_magic_and_mana_stacking() {
+        // 1. 耗血流派（秘法：魔力消耗的 100% 轉換為生命消耗）
+        let mut bm = BuildContext::default();
+        bm.custom_mods_text = "魔力消耗的 100% 轉換為生命消耗\n+20% 生命返還".to_string();
+        let bm_res = crate::calculator::calculate_build_dps(&bm, true);
+        let sus = &bm_res.sheet.sustain;
+        assert!(sus.uses_life_cost, "秘法應啟用生命消耗");
+        assert!((sus.life_cost_conv_pct - 100.0).abs() < 1e-6);
+        assert!(sus.mana_cost_per_cast < 1e-6);
+        assert!(sus.life_cost_per_cast > 0.0);
+        assert!(sus.life_leech_per_sec > 0.0, "生命返還應計入每秒生命回復");
+
+        // 2. 萬藍流派（複合詞綴 +18% 最大魔力， +140 技能消耗 + 魔力自然恢復速度 + 額外消耗魔力）
+        let mut ms = BuildContext::default();
+        ms.custom_mods_text =
+            "+5000 最大魔力\n+18% 最大魔力， +140 技能消耗\n+150% 魔力自然恢復速度\n施放時消耗 5% 最大魔力"
+                .to_string();
+        let ms_res = crate::calculator::calculate_build_dps(&ms, true);
+        let ms_sus = &ms_res.sheet.sustain;
+        let expected_ms_regen = (7.0 + ms_res.sheet.max_mana * 0.0175) * 2.5;
+        assert!(
+            (ms_sus.mana_regen_per_sec - expected_ms_regen).abs() < 0.5,
+            "應符合編年史官方魔力自然恢復公式 (7 + 1.75% 最大魔力) × (1 + 150%) = {:.1}，實際為 {}",
+            expected_ms_regen,
+            ms_sus.mana_regen_per_sec
+        );
+        assert!(
+            ms_sus.mana_cost_per_cast > 350.0,
+            "複合詞綴 +140 技能消耗與 5% 最大魔力耗藍應正確疊加，實際為 {}",
+            ms_sus.mana_cost_per_cast
+        );
+
+        // 3. -X 技能消耗壓低耗藍至接近 0，即使魔力封印高仍可 100% 永續
+        let mut reduced = BuildContext::default();
+        reduced.custom_mods_text = "-12 技能消耗\n-12 技能消耗".to_string();
+        let red_res = crate::calculator::calculate_build_dps(&reduced, true);
+        assert!(
+            red_res.sheet.sustain.mana_cost_per_cast < 1e-6,
+            "-24 技能消耗應將一般技能耗藍壓至 0，實際為 {}",
+            red_res.sheet.sustain.mana_cost_per_cast
+        );
+        assert!(
+            (red_res.sheet.sustain.sustainable_uptime_pct - 100.0).abs() < 1e-6,
+            "耗藍壓至 0 時應為 100% 永續"
+        );
+
+        // 4. 萬藍核心傳奇（冰川魔盾 + 暴君的鐵腕 + 生息代償）最近 4 秒消耗魔力動態堆傷
+        let mut ms_stacked = ms.clone();
+        ms_stacked.custom_mods_text.push_str(
+            "\n最近每消耗 1000 魔力，攻擊和法術附加 15 - 26 點物理傷害，最多疊加 200 層\
+             \n最近每消耗 880 魔力， +5% 暴擊值和暴擊傷害\
+             \n最近每消耗 100 魔力， +6% 法術傷害，最高 216%",
+        );
+        let ms_stacked_res = crate::calculator::calculate_build_dps(&ms_stacked, true);
+        assert!(
+            ms_stacked_res.estimated_dps > ms_res.estimated_dps * 1.25,
+            "冰川魔盾 + 暴君的鐵腕 + 生息代償應透過最近 4 秒實戰耗藍顯著堆高 DPS（原 {:.1} -> 疊加 {:.1}）",
+            ms_res.estimated_dps,
+            ms_stacked_res.estimated_dps
+        );
+
+        // 5. 大法師之手（技能消耗固定為 X + 每有 75 最大魔力額外 +1% 法術傷害，至多 70%）
+        let mut archmage_base = BuildContext::default();
+        archmage_base.custom_mods_text = "+8000 最大魔力\n+200% 魔力自然恢復速度".to_string();
+        let arch_base_res = crate::calculator::calculate_build_dps(&archmage_base, true);
+        let mut archmage = archmage_base.clone();
+        archmage.custom_mods_text.push_str(
+            "\n額外 +25% 最大魔力\
+             \n技能消耗固定為 100\
+             \n每有 75 最大魔力，額外 +1% 法術傷害，至多 70%",
+        );
+        let arch_res = crate::calculator::calculate_build_dps(&archmage, true);
+        assert!(
+            (arch_res.sheet.sustain.mana_cost_per_cast - 100.0).abs() < 1.0,
+            "大法師之手應將技能消耗固定為 100，實際為 {}",
+            arch_res.sheet.sustain.mana_cost_per_cast
+        );
+        assert!(
+            arch_res.estimated_dps > arch_base_res.estimated_dps * 1.5,
+            "大法師之手應依最大魔力提供最高 70% 額外法術傷害（原 {:.1} -> 裝備後 {:.1}）",
+            arch_base_res.estimated_dps,
+            arch_res.estimated_dps
+        );
+
+        // 6. 舞鋒者的雙指（「使用技能時，消耗 10% 當前生命」含全形逗號）+ 觸媒：靜止攻擊（持續「使用」，非觸發）
+        let mut bm_finger = bm.clone();
+        bm_finger.custom_mods_text.push_str(
+            "\n+3000 最大生命\
+             \n使用技能時，消耗 10% 當前生命\
+             \n最近每消耗 3300 生命，攻擊附加 21 - 27 點物理傷害，最多疊加 170 層",
+        );
+        if let Some(slot0) = bm_finger.active_skills.first_mut() {
+            slot0.supports[0] = Some(SupportGem {
+                name: "觸媒：靜止攻擊".to_string(),
+                icon_url: String::new(),
+                level: 20,
+                more_pct: 41.9,
+                category: SupportCategory::ActivationMedium,
+                desc: "靜止時，自動使用被輔助攻擊技能持續攻擊 25 米內最近的敵人；被輔助技能被 (16–20) 級定力輔助".to_string(),
+            });
+        }
+        bm_finger.sync_main_skill_from_active_slot0();
+        let bm_finger_res = crate::calculator::calculate_build_dps(&bm_finger, true);
+        assert!(
+            !bm_finger_res.sheet.sustain.is_auto_triggered,
+            "觸媒：靜止攻擊為「持續使用」而非觸發，應正常計入資源消耗"
+        );
+        assert!(
+            bm_finger_res.sheet.sustain.life_cost_per_cast > bm_finger_res.sheet.max_life * 0.09,
+            "舞鋒者的雙指「使用技能時，消耗 10% 當前生命」應正確計入單次耗血，實際為 {}",
+            bm_finger_res.sheet.sustain.life_cost_per_cast
+        );
+
+        // 7. 攻擊技能（碎冰刺擊）裝備傳奇單手劍（臨別索求，無內建 base_stats）應自動回退 Lv.86 單手劍底材並產出正常 DPS
+        let mut atk = BuildContext::default();
+        atk.main_skill.name = "碎冰刺擊".to_string();
+        atk.main_skill.is_spell = false;
+        atk.main_skill.base_flat_min = 0.0;
+        atk.main_skill.base_flat_max = 0.0;
+        atk.main_skill.added_damage_effectiveness = 3.23;
+        if let Some(slot0) = atk.active_skills.first_mut() {
+            slot0.name = "碎冰刺擊".to_string();
+            slot0.supports[0] = Some(SupportGem {
+                name: "觸媒：靜止攻擊".to_string(),
+                icon_url: String::new(),
+                level: 20,
+                more_pct: 41.9,
+                category: SupportCategory::ActivationMedium,
+                desc: "靜止時，自動使用被輔助攻擊技能持續攻擊 25 米內最近的敵人；被輔助技能被 (16–20) 級定力輔助".to_string(),
+            });
+        }
+        atk.sync_main_skill_from_active_slot0();
+        atk.equipped.insert(
+            GearSlot::WeaponMain,
+            EquipmentItem {
+                id: "item_WeaponMain".to_string(),
+                name: "臨別索求".to_string(),
+                slot: GearSlot::WeaponMain,
+                icon_url: String::new(),
+                kind: GearKind::Legendary,
+                is_two_handed: false,
+                base_type: "單手劍".to_string(),
+                corroded: false,
+                req_level: 86,
+                base_stats: String::new(),
+                structured_affixes: vec![],
+                affixes: crate::ocr::parse_affix_block(
+                    "+130% 該裝備物理傷害\n+35% 該裝備攻擊暴擊值\n+25% 該裝備攻擊速度",
+                    0.95,
+                    0.85,
+                ),
+            },
+        );
+        let atk_res = crate::calculator::calculate_build_dps(&atk, true);
+        assert!(
+            atk_res.estimated_dps > 1000.0,
+            "攻擊技能裝備傳奇單手劍臨別索求應套用武器基礎傷害並產出正常 DPS，實際為 {}",
+            atk_res.estimated_dps
+        );
+
+        // 8. 實際穿戴於裝備欄的冰川魔盾（非自訂文字）不可被 is_conditional_affix_line 攔截：
+        // 未達 1000 耗藍門檻時應顯示 0 層提示；達門檻時應實質增加點傷與 DPS
+        let mut shield_low = atk.clone();
+        shield_low.equipped.insert(
+            GearSlot::WeaponOff,
+            EquipmentItem {
+                id: "item_WeaponOff".to_string(),
+                name: "冰川魔盾".to_string(),
+                slot: GearSlot::WeaponOff,
+                icon_url: String::new(),
+                kind: GearKind::Legendary,
+                is_two_handed: false,
+                base_type: "智慧盾牌".to_string(),
+                corroded: true,
+                req_level: 82,
+                base_stats: String::new(),
+                structured_affixes: vec![],
+                affixes: crate::ocr::parse_affix_block(
+                    "+420 最大魔力\n每秒自然恢復 360 魔力\n最近每消耗 1000 魔力，攻擊和法術附加 23 - 28 點物理傷害，最多疊加 200 層",
+                    0.95,
+                    0.85,
+                ),
+            },
+        );
+        let shield_low_res = crate::calculator::calculate_build_dps(&shield_low, true);
+        assert!(
+            shield_low_res
+                .sources
+                .flat
+                .iter()
+                .any(|s| s.detail.contains("最近每消耗") && s.value_text.contains("0 層")),
+            "穿戴冰川魔盾但 4 秒耗藍未達 1000 時，點傷面板應顯示 0 層門檻提示，實際 sources.flat = {:?}",
+            shield_low_res.sources.flat
+        );
+        let mut shield_high = shield_low.clone();
+        shield_high.custom_mods_text = "+4000 最大魔力\n+200% 魔力自然恢復速度\n技能消耗固定為 400".to_string();
+        let shield_high_res = crate::calculator::calculate_build_dps(&shield_high, true);
+        assert!(
+            shield_high_res.estimated_dps > shield_low_res.estimated_dps * 1.15,
+            "穿戴冰川魔盾且 4 秒耗藍超過 1000 時，點傷應實際疊層並顯著提升 DPS（原 {:.1} -> 疊層後 {:.1}）",
+            shield_low_res.estimated_dps,
+            shield_high_res.estimated_dps
+        );
+
+        // 9. 冰結 (Frostbite) 與 冰封 (Freeze) 驗證：
+        // 基礎 10 + 90 冰結值上限 = 100 → 應觸發冰結（+100% 冰冷承傷）與冰封，並顯著提升碎冰刺擊 DPS
+        let mut fb_bd = atk.clone();
+        fb_bd.custom_mods_text =
+            "[凍傷] 造成擊中冰冷傷害時，施加冰結\n+50 冰結值上限\n+40 冰結值上限".to_string();
+        let fb_res = crate::calculator::calculate_build_dps(&fb_bd, true);
+        assert!(fb_res.sheet.frostbite_active, "應觸發冰結狀態");
+        assert!(fb_res.sheet.freeze_active, "冰結值達 100 應觸發冰封狀態");
+        assert!(
+            (fb_res.sheet.frostbite_rating - 100.0).abs() < 1e-6,
+            "冰結值應為 100，實際為 {}",
+            fb_res.sheet.frostbite_rating
+        );
+        assert!(
+            (fb_res.sheet.frostbite_cold_taken_pct - 100.0).abs() < 1e-6,
+            "100 冰結值（0% 冰結效果）應提供 +100% 冰冷承傷，實際為 {}",
+            fb_res.sheet.frostbite_cold_taken_pct
+        );
+        assert!(
+            fb_res.estimated_dps > atk_res.estimated_dps * 2.2,
+            "100 冰結值（+100% 冰冷承傷）+ 碎冰刺擊內建冰結連動應使 DPS 超過 2.2 倍（無冰結 {:.1} -> 100 冰結 {:.1}）",
+            atk_res.estimated_dps,
+            fb_res.estimated_dps
+        );
+
+        // 10. 傳奇項鍊【幻影】「滿魔時，每封印 13% 生命，+1 核心技能等級」驗證：
+        // 透過精密封印轉化使生命封印 >= 26%（且魔力封印 0%），主技能有效等級應增加且 DPS 顯著上升
+        let mut phantasm_bd = atk.clone();
+        let mut aura_slot = SkillLinkSlot::empty(true);
+        aura_slot.name = "狂猛".to_string();
+        aura_slot.supports[0] = Some(SupportGem {
+            name: "精密 封印轉化".to_string(),
+            icon_url: String::new(),
+            level: 20,
+            more_pct: 0.0,
+            category: SupportCategory::PassiveOnly,
+            desc: String::new(),
+        });
+        aura_slot.supports[1] = Some(SupportGem {
+            name: "精密 節流".to_string(),
+            icon_url: String::new(),
+            level: 20,
+            more_pct: 0.0,
+            category: SupportCategory::PassiveOnly,
+            desc: String::new(),
+        });
+        phantasm_bd.passive_skills = vec![aura_slot];
+        let phantasm_base_res = crate::calculator::calculate_build_dps(&phantasm_bd, true);
+        phantasm_bd.equipped.insert(
+            GearSlot::Necklace,
+            EquipmentItem {
+                id: "item_Necklace".to_string(),
+                name: "幻影".to_string(),
+                slot: GearSlot::Necklace,
+                icon_url: String::new(),
+                kind: GearKind::Legendary,
+                is_two_handed: false,
+                base_type: "項鍊".to_string(),
+                corroded: true,
+                req_level: 86,
+                base_stats: String::new(),
+                structured_affixes: vec![],
+                affixes: crate::ocr::parse_affix_block(
+                    "+150 最大魔力\n滿魔時，每封印 13% 生命，+1 核心技能等級\n滿魔時，你擁有 20 級法術增幅\n+100% 最大魔力",
+                    0.95,
+                    0.85,
+                ),
+            },
+        );
+        let phantasm_res = crate::calculator::calculate_build_dps(&phantasm_bd, true);
+        let expected_bonus = (phantasm_res.sheet.sealed_life_pct / 13.0).floor() as u32;
+        assert!(expected_bonus >= 1, "測試前提應至少封印 13% 生命，實際為 {:.1}%", phantasm_res.sheet.sealed_life_pct);
+        assert_eq!(
+            phantasm_res.sheet.main_skill_effective_level,
+            phantasm_base_res.sheet.main_skill_effective_level + expected_bonus,
+            "幻影每封印 13% 生命應增加 {} 級核心技能等級（基礎 {} -> 應為 {}，實際 {}）",
+            expected_bonus,
+            phantasm_base_res.sheet.main_skill_effective_level,
+            phantasm_base_res.sheet.main_skill_effective_level + expected_bonus,
+            phantasm_res.sheet.main_skill_effective_level
+        );
+
+        // 11. 自製戒指底材「+4% 元素抗性」+ 相連複合詞綴「+16% 元素抗性+16% 腐蝕抗性」驗證：
+        // 應同時提供 +20% 火焰/冰冷/閃電抗性 與 +16% 腐蝕抗性
+        let mut ring_bd = atk.clone();
+        ring_bd.equipped.insert(
+            GearSlot::RingLeft,
+            EquipmentItem {
+                id: "item_RingLeft".to_string(),
+                name: "千虹輝映之佑戒".to_string(),
+                slot: GearSlot::RingLeft,
+                icon_url: String::new(),
+                kind: GearKind::Crafted,
+                is_two_handed: false,
+                base_type: "戒指".to_string(),
+                corroded: false,
+                req_level: 82,
+                base_stats: "+4% 元素抗性".to_string(),
+                structured_affixes: vec![],
+                affixes: crate::ocr::parse_affix_block(
+                    "+16% 元素抗性+16% 腐蝕抗性",
+                    0.95,
+                    0.85,
+                ),
+            },
+        );
+        let ring_res = crate::calculator::calculate_build_dps(&ring_bd, true);
+        let d_fire = ring_res.sheet.fire_res_uncapped_pct - atk_res.sheet.fire_res_uncapped_pct;
+        let d_cold = ring_res.sheet.cold_res_uncapped_pct - atk_res.sheet.cold_res_uncapped_pct;
+        let d_light =
+            ring_res.sheet.lightning_res_uncapped_pct - atk_res.sheet.lightning_res_uncapped_pct;
+        let d_ero = ring_res.sheet.erosion_res_uncapped_pct - atk_res.sheet.erosion_res_uncapped_pct;
+        assert!(
+            (d_fire - 20.0).abs() < 1e-6
+                && (d_cold - 20.0).abs() < 1e-6
+                && (d_light - 20.0).abs() < 1e-6,
+            "千虹輝映之佑戒應淨增 +20% 火/冰/電抗性，實際淨增 火={:.1}% 冰={:.1}% 電={:.1}%",
+            d_fire,
+            d_cold,
+            d_light
+        );
+        assert!(
+            (d_ero - 16.0).abs() < 1e-6,
+            "千虹輝映之佑戒應淨增 +16% 腐蝕抗性，實際淨增 {:.1}%",
+            d_ero
+        );
+    }
+
+    #[test]
     fn verify_exported_bds() {
         let paths = [
             r"C:\Users\JC\Downloads\exports\bd3_youga1_fifth_vel_mana.json",
             r"C:\Users\JC\Downloads\exports\bd3_youga1_fifth_vel_mana (1).json",
+            r"C:\Users\JC\Downloads\exports\test_blood_magic_sustain.json",
+            r"C:\Users\JC\Downloads\exports\test_mana_stacking_sustain.json",
+            r"C:\Users\JC\Downloads\exports\test_mana.json",
         ];
         for p in paths {
             let Ok(content) = std::fs::read_to_string(p) else {
@@ -2100,11 +2436,30 @@ mod rule_validation_tests {
                 .count();
             println!("• 英雄追憶：清洗後含復甦追憶數 = {}（上限 1）", rev_cnt);
             println!(
-                "• 清洗後理論 DPS：{:.2}（單擊 {:.2} · hit_count_per_cast={} · 舊版 slates 殘留 {} 塊）",
+                "• 清洗後理論 DPS：{:.2}（單擊 {:.2} · 攻施速 {:.2}/s · hit_count_per_cast={} · 核心Lv={}）",
                 dps_res.estimated_dps,
                 dps_res.avg_hit,
+                dps_res.buckets.effective_speed,
                 bd.main_skill.hit_count_per_cast,
-                bd.slates.len()
+                dps_res.sheet.main_skill_effective_level
+            );
+            let sh = &dps_res.sheet;
+            let su = &sh.sustain;
+            println!(
+                "• 面板：力={:.0} 敏={:.0} 智={:.0} | 血={:.0} 盾={:.0} 魔={:.0} (inc={:.1}% more={:.1}%) | 封印 魔={:.1}% 血={:.1}% 補償={:.1}%",
+                sh.strength, sh.dexterity, sh.intelligence,
+                sh.max_life, sh.max_energy_shield, sh.max_mana, sh.mana_inc_pct, sh.mana_more_pct,
+                sh.sealed_mana_pct, sh.sealed_life_pct, sh.sealed_mana_comp_pct
+            );
+            println!(
+                "• 抗性(未限)：火={:.1}% 冰={:.1}% 電={:.1}% 腐={:.1}% | 冰結={:.0} 冰封={}",
+                sh.fire_res_uncapped_pct, sh.cold_res_uncapped_pct, sh.lightning_res_uncapped_pct, sh.erosion_res_uncapped_pct,
+                sh.frostbite_rating, sh.freeze_active
+            );
+            println!(
+                "• 資源續航：單次耗魔={:.1} 每秒耗魔={:.1} 每秒回魔={:.1} 淨回魔={:+.1} | 淨回血={:+.1} | 狀態={}",
+                su.mana_cost_per_cast, su.mana_cost_per_sec, su.mana_recovery_per_sec, su.mana_net_per_sec,
+                su.life_net_per_sec, su.status_label
             );
 
             assert!(rev_cnt <= 1, "復甦追憶不得超過 1 顆");

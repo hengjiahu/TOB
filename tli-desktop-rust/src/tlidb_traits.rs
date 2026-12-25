@@ -405,12 +405,12 @@ pub const HERO_TRAIT_SPECS: &[HeroTraitSpec] = &[
     HeroTraitSpec {
         hero_name: "光曜 羅莎",
         trait_name: "無垢之刃",
-        lv1: TraitNodeEntry { name: "無垢之刃", desc: "獲秘銀姿態（非引導攻擊獲秘銀值，滿值轉秘銀淨土並每秒耗 30 點）；僅能通過姿態耗魔、僅能通過淨土回魔；法傷加成作用於攻擊傷害；額外 +20% 法術傷害（人造月亮：淨土期間每次秘銀洗禮額外 +2% 攻速 8 秒，上限 4 層疊乘）", calc_mod_text: "", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/HeroTraits/Rosa/UI_Rosa201.webp" },
+        lv1: TraitNodeEntry { name: "無垢之刃", desc: "獲秘銀姿態（非引導攻擊獲秘銀值，滿值轉秘銀淨土並每秒耗 30 點）；僅能通過姿態耗魔、僅能通過淨土回魔；法傷加成作用於攻擊傷害；額外 +20% 法術傷害（人造月亮：淨土期間每次秘銀洗禮額外 +2% 攻速 8 秒，上限 4 層疊乘）", calc_mod_text: "額外 +20% 法術傷害", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/HeroTraits/Rosa/UI_Rosa201.webp" },
         lv45: &[
-            TraitNodeEntry { name: "純淨施洗", desc: "額外 +20% 最大魔力；淨土內記錄最高稀有度敵人 44% 非引導元素擊中傷害，每 0.5 秒全淨土秘銀洗禮並獲 7 秘銀值，依最高傷害類型施加對應元素滲透", calc_mod_text: "", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/HeroTraits/Rosa/UI_Rosa232.webp" },
+            TraitNodeEntry { name: "純淨施洗", desc: "額外 +20% 最大魔力；淨土內記錄最高稀有度敵人 44% 非引導元素擊中傷害，每 0.5 秒全淨土秘銀洗禮並獲 7 秘銀值，依最高傷害類型施加對應元素滲透", calc_mod_text: "額外 +20% 最大魔力", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/HeroTraits/Rosa/UI_Rosa232.webp" },
         ],
         lv60: &[
-            TraitNodeEntry { name: "滌瑕蕩穢", desc: "淨土期間 25% 傷害優先抵扣魔力；每 1000 最大魔力額外 +4% 元素傷害（最多 +80%）", calc_mod_text: "", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/HeroTraits/Rosa/UI_Rosa221.webp" },
+            TraitNodeEntry { name: "滌瑕蕩穢", desc: "淨土期間 25% 傷害優先抵扣魔力；每 1000 最大魔力額外 +4% 元素傷害（最多 +80%）", calc_mod_text: "每擁有 1000 點最大魔力，額外 +4% 元素傷害，最多 +80%", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/HeroTraits/Rosa/UI_Rosa221.webp" },
             TraitNodeEntry { name: "無疆淨土", desc: "每 90 最大魔力 +10% 淨土範圍（最多 +100%）；淨土每有 1 敵人額外 +8% 元素傷害（最多 +80%）；擊敗淨土敵人獲 4 點秘銀值", calc_mod_text: "", icon_url: "https://cdn.tlidb.com/UI/Textures/Common/Icon/Skill/HeroTraits/Rosa/UI_Rosa222.webp" },
         ],
         lv75: &[
