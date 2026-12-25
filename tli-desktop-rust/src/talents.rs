@@ -1153,7 +1153,44 @@ fn parse_prism_extra_points_affix(modifier_id: &str) -> (Option<TalentNodeKind>,
     (target, pts)
 }
 
-/// 將詞條文字中的所有數值依倍率 `factor` 縮放（用於多點投入或逆像百分比倍率）
+/// 判斷位於 `chars[num_start..num_end]` 的數字是否屬於條件、門檻或冷卻間隔（不應隨天賦點數或逆像縮放）
+fn should_skip_scaling_number(chars: &[char], num_start: usize, num_end: usize) -> bool {
+    let mut after_idx = num_end;
+    while after_idx < chars.len() && chars[after_idx].is_whitespace() {
+        after_idx += 1;
+    }
+    if let Some(&next_c) = chars.get(after_idx) {
+        if matches!(next_c, '秒' | '米' | '層' | '层' | '個' | '个') {
+            return true;
+        }
+    }
+
+    let mut clause_start = num_start;
+    while clause_start > 0 {
+        let prev = chars[clause_start - 1];
+        if matches!(prev, '\n' | '，' | ',' | '；' | ';' | '。') {
+            break;
+        }
+        clause_start -= 1;
+    }
+    let clause_prefix: String = chars[clause_start..num_start].iter().collect();
+    if clause_prefix.contains("每") && !clause_prefix.contains("每秒") {
+        return true;
+    }
+    let skip_prefixes = [
+        "間隔", "间隔", "冷卻", "冷却", "持續", "持续", "最近", "最多疊加", "最多叠加",
+        "固定為", "固定为", "至少",
+    ];
+    if skip_prefixes.iter().any(|kw| clause_prefix.contains(kw)) {
+        return true;
+    }
+    if clause_prefix.ends_with("近 ") || clause_prefix.ends_with('近') {
+        return true;
+    }
+    false
+}
+
+/// 將詞條文字中的成效數值依倍率 `factor` 縮放（條件門檻、距離、層數上限與冷卻秒數保持原值）
 pub fn scale_affix_numbers(text: &str, factor: f64) -> String {
     if (factor - 1.0).abs() < 1e-6 {
         return text.to_string();
@@ -1182,7 +1219,9 @@ pub fn scale_affix_numbers(text: &str, factor: f64) -> String {
                 i += 1;
             }
             let num_slice: String = chars[start..i].iter().collect();
-            if let Ok(val) = num_slice.parse::<f64>() {
+            if should_skip_scaling_number(&chars, start, i) {
+                out.push_str(&num_slice);
+            } else if let Ok(val) = num_slice.parse::<f64>() {
                 let scaled = val * factor;
                 if sign == Some('+') && scaled >= 0.0 {
                     out.push('+');
@@ -1425,6 +1464,19 @@ mod tests {
         assert_eq!(scale_affix_numbers("+9% 傷害", 3.0), "+27% 傷害");
         assert_eq!(scale_affix_numbers("+6% 攻擊速度\n-4 攻擊技能消耗", 2.0), "+12% 攻擊速度\n-8 攻擊技能消耗");
         assert_eq!(scale_affix_numbers("+9% 傷害", 1.5), "+13.5% 傷害");
+        // 條件門檻（每 X 點）與冷卻秒數（間隔 X 秒）不應隨天賦點數或逆像倍率縮放
+        assert_eq!(
+            scale_affix_numbers("每 6 點智慧， +1 點魔力", 1.4),
+            "每 6 點智慧， +1.4 點魔力"
+        );
+        assert_eq!(
+            scale_affix_numbers("施放核心技能時，消耗 4% 當前魔力，間隔 0.03 秒\n額外 +8% 法術傷害", 1.4),
+            "施放核心技能時，消耗 5.6% 當前魔力，間隔 0.03 秒\n額外 +11.2% 法術傷害"
+        );
+        assert_eq!(
+            scale_affix_numbers("+30 最大魔力\n擊中時，恢復 6 魔力，間隔0.1秒", 3.0),
+            "+90 最大魔力\n擊中時，恢復 18 魔力，間隔0.1秒"
+        );
     }
 
     #[test]

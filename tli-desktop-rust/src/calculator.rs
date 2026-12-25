@@ -1170,6 +1170,12 @@ pub struct ResourceSustainSummary {
     pub casts_per_sec: f64,
     pub mana_cost_per_sec: f64,
     pub life_cost_per_sec: f64,
+    /// 純每秒持續固定扣藍（如魔力沸騰，不含單次施放固定耗藍與百分比當前魔力消耗）
+    #[serde(default)]
+    pub mana_drain_per_sec: f64,
+    /// 「施放/使用...消耗 X% 當前魔力（可選間隔秒數）」條目，供打樁機按當時剩餘魔力逐次扣除
+    #[serde(default)]
+    pub cur_mana_cost_entries: Vec<(f64, Option<f64>)>,
     pub mana_regen_speed_inc_pct: f64,
     pub mana_regen_per_sec: f64,
     pub mana_on_hit_per_sec: f64,
@@ -1592,8 +1598,9 @@ struct AggregatedStats {
     mana_cost_fixed_override: Option<f64>,
     mana_cost_to_life_pct: f64,
     extra_mana_cost_pct_max: f64,
-    /// 施放核心技能時額外消耗當前魔力%（如秘術師「施放核心技能時，消耗 4% 當前魔力」；不導致卡招，但會把穩態耗魔拉滿至回魔上限）
+    /// 施放核心技能時額外消耗當前魔力%（如秘術師「施放核心技能時，消耗 4% 當前魔力」；不導致卡招，穩態耗藍收斂至回魔空間）
     extra_mana_cost_pct_cur: f64,
+    cur_mana_cost_sources: Vec<(f64, Option<f64>)>,
     extra_life_cost_pct_max: f64,
     extra_mana_drain_pct_sec: f64,
     extra_life_drain_pct_sec: f64,
@@ -2035,8 +2042,19 @@ fn collect_sustain_affix_line(
         if let Some(v) = parse_first_num(&norm) {
             if norm.contains("魔力") {
                 if norm.contains("當前魔力") || norm.contains("当前魔力") {
+                    let icd_sec = norm
+                        .find("間隔")
+                        .or_else(|| norm.find("间隔"))
+                        .and_then(|pos| parse_first_num(&norm[pos..]))
+                        .filter(|&s| s > 0.0);
                     acc.extra_mana_cost_pct_cur += v.abs();
-                    push_stat_src(acc, "施放消耗當前魔力", source_label, t, format!("{:.1}% 當前魔力", v.abs()));
+                    acc.cur_mana_cost_sources.push((v.abs(), icd_sec));
+                    let detail = if let Some(s) = icd_sec {
+                        format!("{:.1}% 當前魔力 (間隔 {:.2}s)", v.abs(), s)
+                    } else {
+                        format!("{:.1}% 當前魔力", v.abs())
+                    };
+                    push_stat_src(acc, "施放消耗當前魔力", source_label, t, detail);
                 } else {
                     acc.extra_mana_cost_pct_max += v.abs();
                     push_stat_src(acc, "額外百分比耗藍", source_label, t, format!("{:.1}%", v.abs()));
@@ -8679,17 +8697,23 @@ fn apply_phase_c3_c4_linkage_and_affliction(
             .max(0.0);
             let pre_unsealed_mana = (pre_mana * (1.0 - total_sealed_mana_pct / 100.0).max(0.0)).max(0.0);
             let pre_unsealed_life = (pre_life * (1.0 - total_sealed_life_pct / 100.0).max(0.0)).max(0.0);
-            // 若帶有「施放核心技能時，消耗 X% 當前魔力」，不會導致卡招，但會把穩態每秒實際耗魔推升至每秒回魔上限（受滿藍單次上限約束）
-            let pre_cur_mana_burn_sec = if agg.extra_mana_cost_pct_cur > 1e-4 && pre_casts_sec > 0.0 {
-                pre_unsealed_mana * (agg.extra_mana_cost_pct_cur / 100.0) * pre_casts_sec
-            } else {
-                0.0
-            };
+            let pre_base_unaffordable =
+                !pre_is_trig && pre_mana_cast > pre_unsealed_mana + 1e-6 && pre_mana_cast > 0.0;
+            // 「消耗 X% 當前魔力」不導致卡招，且每次按當下剩餘藍量扣除，穩態每秒實際扣藍不超過回魔淨空間
+            let pre_cur_mana_burn_sec = compute_cur_mana_burn_sec(
+                &agg.cur_mana_cost_sources,
+                agg.extra_mana_cost_pct_cur,
+                pre_unsealed_mana,
+                pre_casts_sec,
+                pre_mana_rec,
+                pre_mana_sec,
+                pre_base_unaffordable,
+            );
             let pre_total_mana_demand_sec = pre_mana_sec + pre_cur_mana_burn_sec;
-            let eff_mana_sec = if pre_is_trig {
-                pre_total_mana_demand_sec
-            } else if pre_mana_cast > pre_unsealed_mana + 1e-6 && pre_mana_cast > 0.0 {
+            let eff_mana_sec = if pre_base_unaffordable {
                 0.0
+            } else if pre_is_trig {
+                pre_total_mana_demand_sec.min(pre_mana_rec)
             } else if pre_total_mana_demand_sec > pre_mana_rec {
                 pre_mana_rec
             } else {
@@ -10030,6 +10054,7 @@ fn compute_phase_e_survival_and_status(
     let uses_life_cost = life_cost_per_cast > 1e-4 || agg.extra_life_drain_pct_sec > 1e-4;
     let is_resource_spender_build = uses_life_cost
         || agg.extra_mana_cost_pct_max > 1e-4
+        || !agg.cur_mana_cost_sources.is_empty()
         || agg.extra_mana_drain_pct_sec > 1e-4
         || boiling_mana_drain_pct > 1e-4
         || agg.mana_cost_flat_add >= 30.0;
@@ -10040,14 +10065,9 @@ fn compute_phase_e_survival_and_status(
     } else {
         effective_speed.max(0.0)
     };
-    let cur_mana_burn_sec = if agg.extra_mana_cost_pct_cur > 1e-4 && casts_per_sec > 0.0 {
-        unsealed_mana * (agg.extra_mana_cost_pct_cur / 100.0) * casts_per_sec
-    } else {
-        0.0
-    };
-    let mana_cost_per_sec = mana_cost_per_cast * casts_per_sec
-        + cur_mana_burn_sec
-        + final_mana * ((agg.extra_mana_drain_pct_sec + boiling_mana_drain_pct) / 100.0);
+    let mana_drain_per_sec =
+        final_mana * ((agg.extra_mana_drain_pct_sec + boiling_mana_drain_pct) / 100.0);
+    let base_mana_cost_per_sec = mana_cost_per_cast * casts_per_sec + mana_drain_per_sec;
     let life_cost_per_sec = life_cost_per_cast * casts_per_sec
         + final_life * (agg.extra_life_drain_pct_sec / 100.0);
 
@@ -10067,6 +10087,19 @@ fn compute_phase_e_survival_and_status(
             + final_mana * (agg.mana_on_hit_icd_pct_sec / 100.0);
     let mana_recovery_per_sec = (mana_regen_per_sec + mana_on_hit_per_sec).max(0.0);
 
+    let mana_unaffordable =
+        !is_auto_triggered && mana_cost_per_cast > unsealed_mana + 1e-6 && mana_cost_per_cast > 0.0;
+    let cur_mana_burn_sec = compute_cur_mana_burn_sec(
+        &agg.cur_mana_cost_sources,
+        agg.extra_mana_cost_pct_cur,
+        unsealed_mana,
+        casts_per_sec,
+        mana_recovery_per_sec,
+        base_mana_cost_per_sec,
+        mana_unaffordable,
+    );
+    let mana_cost_per_sec = base_mana_cost_per_sec + cur_mana_burn_sec;
+
     let life_regen_speed_mult = (1.0 + agg.life_regen_speed_inc / 100.0).max(0.0);
     let life_regen_per_sec = (final_life * (agg.life_regen_pct_sec / 100.0) + agg.life_regen_flat_sec)
         * life_regen_speed_mult;
@@ -10084,8 +10117,6 @@ fn compute_phase_e_survival_and_status(
     // 真實規則：
     // 1. 觸發類技能（is_auto_triggered）無視魔力上限與剩餘魔力，0 藍也能照常觸發（僅藍條扣減後隨回藍補上）
     // 2. 非觸發手動施放技能：只要單次耗藍 ≤ 未封印魔力且每秒回藍 ≥ 耗藍，就算封印剩餘極少魔力也不影響出招
-    let mana_unaffordable =
-        !is_auto_triggered && mana_cost_per_cast > unsealed_mana + 1e-6 && mana_cost_per_cast > 0.0;
     let life_unaffordable = life_cost_per_cast >= unsealed_life && life_cost_per_cast > 0.0;
     let mana_uptime = if is_auto_triggered {
         1.0
@@ -10135,6 +10166,8 @@ fn compute_phase_e_survival_and_status(
         casts_per_sec: (casts_per_sec * 100.0).round() / 100.0,
         mana_cost_per_sec: (mana_cost_per_sec * 10.0).round() / 10.0,
         life_cost_per_sec: (life_cost_per_sec * 10.0).round() / 10.0,
+        mana_drain_per_sec: (mana_drain_per_sec * 10.0).round() / 10.0,
+        cur_mana_cost_entries: agg.cur_mana_cost_sources.clone(),
         mana_regen_speed_inc_pct: total_mana_regen_speed_inc,
         mana_regen_per_sec: (mana_regen_per_sec * 10.0).round() / 10.0,
         mana_on_hit_per_sec: (mana_on_hit_per_sec * 10.0).round() / 10.0,
@@ -10449,6 +10482,41 @@ fn compute_phase_e_survival_and_status(
         stat_sources: agg.stat_sources,
         granted_supports,
     }
+}
+
+/// 計算「消耗 X% 當前魔力」的穩態每秒實際扣藍（按剩餘藍量比例扣除、不致卡藍，且穩態消耗受限於回魔淨餘空間）
+fn compute_cur_mana_burn_sec(
+    cur_entries: &[(f64, Option<f64>)],
+    fallback_pct: f64,
+    unsealed_mana: f64,
+    casts_per_sec: f64,
+    mana_recovery_per_sec: f64,
+    base_mana_cost_per_sec: f64,
+    base_mana_unaffordable: bool,
+) -> f64 {
+    if casts_per_sec <= 1e-6 || base_mana_unaffordable || unsealed_mana <= 1e-6 {
+        return 0.0;
+    }
+    let mut max_possible_sec = 0.0_f64;
+    if !cur_entries.is_empty() {
+        for &(pct, icd) in cur_entries {
+            if pct <= 1e-6 {
+                continue;
+            }
+            let rate = icd
+                .filter(|&s| s > 1e-6)
+                .map(|s| (1.0 / s).min(casts_per_sec))
+                .unwrap_or(casts_per_sec);
+            max_possible_sec += unsealed_mana * (pct / 100.0) * rate;
+        }
+    } else if fallback_pct > 1e-4 {
+        max_possible_sec = unsealed_mana * (fallback_pct / 100.0) * casts_per_sec;
+    }
+    if max_possible_sec <= 1e-6 {
+        return 0.0;
+    }
+    let headroom = (mana_recovery_per_sec - base_mana_cost_per_sec).max(0.0);
+    headroom.min(max_possible_sec)
 }
 
 /// 計算完整構築 DPS 與生存面板（依 `docs/CALCULATION_ENGINE_SPEC.md` 分階段管線調度）

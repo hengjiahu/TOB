@@ -852,6 +852,31 @@ pub fn parse_affix_line(raw_text: &str, confidence: f32, threshold: f32) -> Pars
         {
             continue;
         }
+        // 防誤判：資源消耗／優先抵扣／動態計數條件句（「每消耗 2% 最大魔力，獲得...」「每裝備一個主動防護技能，額外 +13% 最大魔力」）不可當成最大魔力／生命／護盾常駐加成
+        if matches!(
+            rule.bucket,
+            DamageBucket::ManaFlat
+                | DamageBucket::ManaInc
+                | DamageBucket::ManaMore
+                | DamageBucket::LifeFlat
+                | DamageBucket::LifeInc
+                | DamageBucket::LifeMore
+                | DamageBucket::EnergyShieldFlat
+                | DamageBucket::EnergyShieldInc
+                | DamageBucket::EnergyShieldMore
+        ) && (text.contains("每消耗")
+            || text.contains("消耗")
+            || text.contains("失去")
+            || text.contains("抵扣")
+            || text.contains("每裝備")
+            || text.contains("每装备"))
+        {
+            continue;
+        }
+        // 防誤判：神機妙算等「每裝備一個主動…技能」由 calculator 專用邏輯結算，避免被靜態正則重複計入一次基礎值
+        if text.contains("每裝備") || text.contains("每装备") {
+            continue;
+        }
 
         if let Some(caps) = rule.regex.captures(text) {
             let mut values: Vec<f64> = if rule.bucket == DamageBucket::LuckyEffect {
@@ -938,6 +963,8 @@ pub fn is_scaling_affix_line(text: &str) -> bool {
         || t.contains("每+1")
         || t.contains("每 +1")
         || t.contains("每消耗")
+        || t.contains("每裝備")
+        || t.contains("每装备")
 }
 
 /// 判斷詞條是否為「條件觸發」詞條（應顯示在右側「條件」面板供手動勾選生效，不可無條件常駐套用）

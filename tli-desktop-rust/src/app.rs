@@ -543,8 +543,7 @@ impl DummySimState {
         self.elapsed_sec += sim_dt;
         self.hit_accumulator += sim_dt * effective_speed;
 
-        let sustained_mana_drain_only =
-            (sustain.mana_cost_per_sec - sustain.mana_cost_per_cast * sustain.casts_per_sec).max(0.0);
+        let sustained_mana_drain_only = sustain.mana_drain_per_sec.max(0.0);
         let sustained_life_drain_only =
             (sustain.life_cost_per_sec - sustain.life_cost_per_cast * sustain.casts_per_sec).max(0.0);
         let net_continuous_mana_sec = sustain.mana_regen_per_sec - sustained_mana_drain_only;
@@ -666,12 +665,36 @@ impl DummySimState {
                 let actual_need_l = need_life.min((self.current_life - 1.0).max(0.0));
                 spent_mana_iter += actual_need_m;
                 spent_life_iter += actual_need_l;
-                self.current_mana = (self.current_mana - need_mana + mana_gain_per_hit * hit_weight)
+                self.current_mana = (self.current_mana - need_mana).max(0.0);
+                if !sustain.cur_mana_cost_entries.is_empty() && self.current_mana > 1e-6 {
+                    let hit_dt = 1.0 / effective_speed.max(1e-6);
+                    let cast_ratio = (sustain.casts_per_sec / effective_speed.max(1e-6)).clamp(0.0, 1.0);
+                    let mut rem_ratio = 1.0_f64;
+                    for &(pct, icd) in &sustain.cur_mana_cost_entries {
+                        if pct <= 1e-6 {
+                            continue;
+                        }
+                        let trig_frac = icd
+                            .filter(|&s| s > 1e-6)
+                            .map(|s| (hit_dt / s).min(1.0))
+                            .unwrap_or(1.0);
+                        let p = ((pct / 100.0) * trig_frac * cast_ratio).clamp(0.0, 0.9999);
+                        rem_ratio *= 1.0 - p;
+                    }
+                    let total_keep = rem_ratio.clamp(0.0, 1.0).powf(hit_weight.max(0.0));
+                    let cur_burn = (self.current_mana * (1.0 - total_keep)).clamp(0.0, self.current_mana);
+                    self.current_mana -= cur_burn;
+                    spent_mana_iter += cur_burn;
+                }
+                self.current_mana = (self.current_mana + mana_gain_per_hit * hit_weight)
                     .clamp(0.0, self.max_unsealed_mana);
                 self.current_life = (self.current_life - need_life + life_gain_per_hit * hit_weight)
                     .clamp(1.0, self.max_unsealed_life);
             } else {
-                spent_mana_iter += mana_cost_per_hit * hit_weight;
+                let extra_cur_sec =
+                    (sustain.mana_cost_per_sec - sustain.mana_drain_per_sec - sustain.mana_cost_per_cast * sustain.casts_per_sec).max(0.0);
+                spent_mana_iter +=
+                    (mana_cost_per_hit + extra_cur_sec / effective_speed.max(1e-6)) * hit_weight;
                 spent_life_iter += life_cost_per_hit * hit_weight;
             }
             if spent_mana_iter > 1e-4 || spent_life_iter > 1e-4 {
