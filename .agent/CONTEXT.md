@@ -100,3 +100,8 @@
 ### 自動更新（feature/auto-updater，2026-12-24）
 - `src/updater.rs`：查詢 `hengjiahu/TOB` releases/latest（可用編譯期 `TOB_UPDATE_API_URL`／`TOB_RELEASES_PAGE_URL` 覆寫），以 `(major,minor,patch)` 數字比較版號；Release Notes 寫 `MIN_VERSION: x.y.z` 即可觸發強制更新；下載後比對 `.sha256` 再用 `self_replace` 替換並重啟（debug 版停用覆蓋）。
 - `app.rs`：`ActiveModal::UpdateDialog` 更新彈窗＋「回報問題」旁的更新提示按鈕；在 `update()` 首幀背景檢查（`--verify-ui` 時跳過），檢查失敗不跳窗；強制更新時停用 Esc 與點背景關閉。
+
+### 領域模型重構 Phase 1–3（`refactor_status_effect_parser`，2026-12-25）
+- 新增 `tli-desktop-rust/src/effects/`：`status.rs` / `catalog.rs`（11 種異常與控制防禦、主體隔離、`[抵抗]` 腐抗轉避免）、`blessing.rs` / `fervor.rs`（無來源鎖 0 滑桿、固定戰意鎖定、公正預言＋焚燒不完的世界獨立加總）、`conditions.rs`（穩定 FNV-1a `cond_*`、`SituationalToggles`）、`buffs.rs`（激進／迅捷、條件保守與遊俠悼言防雙算）、`curses.rs`（7 種詛咒、TLIDB `20+(Lv-1)×1%` 官方公式與詛咒上限）、`scaling.rs`（區分封印百分比 vs 絕對點數、最高/最低屬性、召喚物隔離）、`linkage.rs`（跨屬性連動、加劇與 `[真實之焰]`）。
+- `calculator.rs` 內 `Regex::new` 由 81 降至 52，`ElemIdx` 改為 `pub`；`CharacterSheet` 新增 `#[serde(default)]` 之領域快照欄位；`tests/core_tests.rs` 59/59、`lib` 21/21、`ui_regression_tests` 3/3 全綠。
+- 待辦：剩餘 52 個正則（武器本地詞條、光環、法術迸發、冰結、幻影、DoT／召喚子引擎）可視需求推進 Phase 4。

@@ -1135,22 +1135,18 @@ pub struct ConditionBuff {
     pub raw_text: String,
 }
 
+/// 條件頁手動覆寫三大祝福層數與戰意點數（`None` = 預設滿層／固定值／100 點）
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConditionResourceOverrides {
+    pub focus_blessing_stacks: Option<i32>,
+    pub agility_blessing_stacks: Option<i32>,
+    pub tenacity_blessing_stacks: Option<i32>,
+    pub fervor_rating: Option<f64>,
+}
+
 pub fn default_conditions() -> Vec<ConditionBuff> {
     vec![
-        ConditionBuff {
-            id: "focus_blessing".into(),
-            name: "聚能祝福 (4層)".into(),
-            description: "每層提供額外傷害（預設範例 4 層共 額外 +16% 傷害）".into(),
-            enabled: false,
-            raw_text: "額外 +16% 傷害".into(),
-        },
-        ConditionBuff {
-            id: "agility_blessing".into(),
-            name: "靈動祝福 (4層)".into(),
-            description: "提供攻施速與額外速度（預設範例 +16% 攻擊與施法速度）".into(),
-            enabled: false,
-            raw_text: "+16% 攻擊與施法速度".into(),
-        },
         ConditionBuff {
             id: "curse_vuln".into(),
             name: "敵人處於詛咒 / 脆弱".into(),
@@ -1663,6 +1659,12 @@ pub struct BuildContext {
     pub talent_board: crate::talents::TalentBoard,
     #[serde(default = "default_conditions")]
     pub conditions: Vec<ConditionBuff>,
+    /// 條件頁三大祝福層數與戰意點數滑桿覆寫（無產出手段時強制鎖定為 0）
+    #[serde(default)]
+    pub resource_overrides: ConditionResourceOverrides,
+    /// 條件頁統一情境手動開關（神域內、引導溢出、魔靈之源、恢復技能臨時狀態）
+    #[serde(default)]
+    pub situational_toggles: crate::effects::SituationalToggles,
     #[serde(default)]
     pub custom_mods_text: String,
     #[serde(default)]
@@ -1795,6 +1797,8 @@ impl BuildContext {
             pact_board: crate::pacts::PactBoard::default(),
             talent_board: crate::talents::TalentBoard::default(),
             conditions: default_conditions(),
+            resource_overrides: ConditionResourceOverrides::default(),
+            situational_toggles: crate::effects::SituationalToggles::default(),
             custom_mods_text: String::new(),
             follower: Default::default(),
         }
@@ -1839,6 +1843,8 @@ impl Default for BuildContext {
             pact_board: crate::pacts::PactBoard::default(),
             talent_board: crate::talents::TalentBoard::default(),
             conditions: default_conditions(),
+            resource_overrides: ConditionResourceOverrides::default(),
+            situational_toggles: crate::effects::SituationalToggles::default(),
             custom_mods_text: String::new(),
             follower: Default::default(),
         }

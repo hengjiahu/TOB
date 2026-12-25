@@ -5186,7 +5186,7 @@ impl TliDesktopApp {
                     sh.erosion_res_uncapped_pct,
                     sh.erosion_res_cap,
                     &format!(
-                        "腐蝕抗性: {:.0}%（編年史：每 1% 有效腐蝕抗性提供 +1% 避免元素異常機率）",
+                        "腐蝕抗性: {:.0}%（腐蝕抗性本身不提供元素異常避免；需裝備核心天賦 [抵抗] 才會依 1:1 轉換）",
                         sh.erosion_res_pct
                     ),
                 ),
@@ -5459,13 +5459,172 @@ impl TliDesktopApp {
             render_attr_row(ui, "全域傷害減免", &format_capped_pct(sh.global_dr_pct, sh.global_dr_uncapped_pct, 90.0, 1), TEXT_LIGHT, "上限 90%");
             render_attr_row(ui, "物理傷害減免", &format_capped_pct(sh.phys_dr_pct, sh.phys_dr_uncapped_pct, 90.0, 1), TEXT_LIGHT, "上限 90%");
             render_attr_row(ui, "元素傷害減免", &format_capped_pct(sh.elem_dr_pct, sh.elem_dr_uncapped_pct, 90.0, 1), TEXT_LIGHT, "上限 90%");
+            let avoid_tip = if sh.status_defense.elemental_all_immune {
+                "玩家已透過裝備／天賦／石板等完全免疫全部 4 種元素異常（點燃／冰結／冰封／麻痺）。\n溢出避免元素異常機率另行計算（不含免疫補滿）。"
+            } else if sh.status_defense.resistance_core_active {
+                "已啟動核心天賦 [抵抗]：每 1% 有效腐蝕抗性提供 +1% 元素異常避免機率，上限 100%（溢出量可供 [反作用力之虹] 等詞綴讀取）。"
+            } else {
+                "未啟動核心天賦 [抵抗]，腐蝕抗性不會自動轉換；僅採計裝備／天賦／石板／光環提供的避免元素異常機率（上限 100%）。"
+            };
             render_attr_row(
                 ui,
                 "元素異常避免機率",
                 &format_capped_pct(sh.ailment_avoid_pct, sh.ailment_avoid_uncapped_pct, 100.0, 0),
                 RARITY_PRECIOUS,
-                "編年史官方規則：每 1% 有效腐蝕抗性提供 +1% 元素異常避免機率，上限 100%",
+                avoid_tip,
             );
+            // 可收合「異常與控制防禦」明細區（沿用 render_attr_row 的 ui.data_mut 暫存展開狀態）
+            {
+                let sd = &sh.status_defense;
+                let panel_id = ui.make_persistent_id("status_defense_detail_open");
+                let mut open = ui.data_mut(|d| d.get_temp::<bool>(panel_id).unwrap_or(false));
+                let elem_imm = sd.elemental_immune_count();
+                let ctrl_imm = sd.control_immune_count();
+                let summary_txt = format!(
+                    "元素 {}/4 · 避免 {:.0}%｜控制 {}/4",
+                    elem_imm,
+                    sd.elemental_avoid_capped_pct(),
+                    ctrl_imm
+                );
+                let arrow = if open { "v" } else { ">" };
+                let header_resp = ui
+                    .horizontal(|ui| {
+                        let lbl = ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!("{} 異常與控制防禦", arrow))
+                                    .size(scaled_size(ui, 11.5))
+                                    .color(EMBER_GOLD),
+                            )
+                            .sense(egui::Sense::click()),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                egui::RichText::new(&summary_txt)
+                                    .size(scaled_size(ui, 10.5))
+                                    .color(TEXT_MUTED),
+                            );
+                        });
+                        lbl
+                    })
+                    .inner;
+                if header_resp.clicked() {
+                    open = !open;
+                    ui.data_mut(|d| d.insert_temp(panel_id, open));
+                }
+                if open && sd.player.len() >= crate::effects::StatusKind::COUNT {
+                    egui::Frame::none()
+                        .fill(egui::Color32::from_rgb(0x11, 0x13, 0x18))
+                        .stroke(egui::Stroke::new(0.8_f32, STEEL_DARK))
+                        .rounding(4.0)
+                        .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+                        .show(ui, |ui| {
+                            let groups: [(&str, &[crate::effects::StatusKind]); 4] = [
+                                ("元素異常", &crate::effects::StatusKind::ELEMENTAL_AILMENTS),
+                                ("非元素持續異常", &crate::effects::StatusKind::DOT_AILMENTS),
+                                ("控制類狀態", &crate::effects::StatusKind::CONTROL_EFFECTS),
+                                ("詛咒", &[crate::effects::StatusKind::Curse]),
+                            ];
+                            for (g_idx, (g_name, kinds)) in groups.iter().enumerate() {
+                                if g_idx > 0 {
+                                    ui.add_space(3.0);
+                                }
+                                ui.label(
+                                    egui::RichText::new(*g_name)
+                                        .size(scaled_size(ui, 10.5))
+                                        .color(BRONZE_BORDER)
+                                        .strong(),
+                                );
+                                for &kind in *kinds {
+                                    let st = sd.player_state(kind);
+                                    let mut badges: Vec<String> = Vec::new();
+                                    let (primary, color) = if st.immune {
+                                        ("免疫".to_string(), GREEN_UP)
+                                    } else {
+                                        let recv = st.effective_receive_chance_pct();
+                                        let c = if recv <= 0.01 {
+                                            GREEN_UP
+                                        } else if recv < 99.9 {
+                                            RARITY_PRECIOUS
+                                        } else {
+                                            TEXT_MUTED
+                                        };
+                                        (format!("受擊 {:.0}%", recv), c)
+                                    };
+                                    badges.push(primary);
+                                    if st.effect_inc_pct.abs() > 0.05 {
+                                        badges.push(format!("效×{:.2}", st.effect_mult()));
+                                    }
+                                    if st.damage_immune {
+                                        badges.push("傷免".to_string());
+                                    } else if kind.has_dot_damage()
+                                        && (st.damage_taken_mult() - 1.0).abs() > 0.005
+                                    {
+                                        badges.push(format!("傷×{:.2}", st.damage_taken_mult()));
+                                    }
+                                    let tip = if st.sources.is_empty() {
+                                        format!("{}：目前無相關詞條", kind.label_zh())
+                                    } else {
+                                        format!("{} 來源：\n{}", kind.label_zh(), st.sources.join("\n"))
+                                    };
+                                    let row = ui.horizontal(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(kind.label_zh())
+                                                .size(scaled_size(ui, 10.5))
+                                                .color(TEXT_LIGHT),
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    egui::RichText::new(badges.join(" · "))
+                                                        .size(scaled_size(ui, 10.5))
+                                                        .color(color),
+                                                );
+                                            },
+                                        );
+                                    });
+                                    row.response.on_hover_text(tip);
+                                }
+                            }
+                            if !sd.inactive_notes.is_empty() {
+                                ui.add_space(4.0);
+                                ui.separator();
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "未觸發／尚未串接條件（{}）",
+                                        sd.inactive_notes.len()
+                                    ))
+                                    .size(scaled_size(ui, 10.0))
+                                    .color(RARITY_PRECIOUS),
+                                );
+                                for note in sd.inactive_notes.iter().take(6) {
+                                    let line = format!(
+                                        "• {}（{}）— {}",
+                                        note.summary, note.source, note.reason
+                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(line)
+                                                .size(scaled_size(ui, 9.5))
+                                                .color(TEXT_MUTED),
+                                        )
+                                        .wrap(),
+                                    );
+                                }
+                                if sd.inactive_notes.len() > 6 {
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "…另有 {} 條條件式防禦詞條",
+                                            sd.inactive_notes.len() - 6
+                                        ))
+                                        .size(scaled_size(ui, 9.5))
+                                        .color(TEXT_MUTED),
+                                    );
+                                }
+                            }
+                        });
+                }
+            }
             render_attr_row(ui, "持續傷害減免", &format!("{:.1}%", sh.dot_dr_pct), TEXT_LIGHT, "");
         });
 
@@ -6171,44 +6330,269 @@ impl TliDesktopApp {
 
     fn ui_right_conditions_view(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.colored_label(TEXT_MUTED, "即時切換戰鬥條件狀態（自動重算 DPS）");
+            ui.colored_label(TEXT_MUTED, "即時切換戰鬥條件狀態（點擊計算 / F5 套用）");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("↩ 恢復全部預設").clicked() {
                     self.sandbox_bd.conditions = default_conditions();
-                    self.status_message = "已將所有條件恢復為預設狀態。".to_string();
+                    self.sandbox_bd.resource_overrides = crate::models::ConditionResourceOverrides::default();
+                    self.sandbox_bd.situational_toggles = crate::effects::SituationalToggles::default();
+                    self.status_message = "已將所有條件與祝福／戰意滑桿恢復為預設狀態。".to_string();
                 }
             });
         });
         ui.add_space(4.0);
 
-        // 自動偵測裝備中含條件觸發的目標減抗／額外承傷詞條並同步至條件清單（同時清理已移除裝備殘留的舊 auto_cond_*）
-        let detected = crate::calculator::discover_conditional_debuffs(&self.sandbox_bd);
-        let detected_set: std::collections::HashSet<String> = detected
-            .iter()
-            .map(|(_, raw)| raw.trim().to_string())
-            .collect();
+        // 三大祝福與戰意狀態滑桿（無產出手段時停用鎖定為 0；固定戰意時鎖定於固定值）
+        {
+            let bs = self.cached_diff.sandbox_result.sheet.blessing_system.clone();
+            let fs = self.cached_diff.sandbox_result.sheet.fervor_system.clone();
+            egui::Frame::none()
+                .fill(BG_INNER_CARD)
+                .stroke(egui::Stroke::new(1.0_f32, BRONZE_BORDER))
+                .rounding(egui::Rounding::same(6.0))
+                .inner_margin(egui::Margin::same(8.0))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        egui::RichText::new("三大祝福與戰意狀態")
+                            .size(scaled_size(ui, 11.5))
+                            .color(EMBER_GOLD)
+                            .strong(),
+                    );
+                    ui.add_space(3.0);
+
+                    let bless_rows = [
+                        (
+                            "聚能祝福",
+                            &bs.focus,
+                            &mut self.sandbox_bd.resource_overrides.focus_blessing_stacks,
+                        ),
+                        (
+                            "靈動祝福",
+                            &bs.agility,
+                            &mut self.sandbox_bd.resource_overrides.agility_blessing_stacks,
+                        ),
+                        (
+                            "堅韌祝福",
+                            &bs.tenacity,
+                            &mut self.sandbox_bd.resource_overrides.tenacity_blessing_stacks,
+                        ),
+                    ];
+                    for (name, st, ov) in bless_rows {
+                        let max_s = st.max_stacks.max(0);
+                        let enabled = st.has_source && max_s > 0;
+                        let mut cur = if enabled {
+                            ov.unwrap_or(max_s).clamp(0, max_s)
+                        } else {
+                            0
+                        };
+                        let resp = ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(name)
+                                    .size(scaled_size(ui, 11.0))
+                                    .color(if enabled { TEXT_LIGHT } else { TEXT_MUTED }),
+                            );
+                            if enabled {
+                                let slider = ui.add(
+                                    egui::Slider::new(&mut cur, 0..=max_s).show_value(true),
+                                );
+                                if slider.changed() {
+                                    *ov = if cur >= max_s { None } else { Some(cur) };
+                                }
+                                ui.label(
+                                    egui::RichText::new(format!("/ {}", max_s))
+                                        .size(scaled_size(ui, 10.5))
+                                        .color(TEXT_MUTED),
+                                );
+                                if ov.is_some() && ui.small_button("滿").clicked() {
+                                    *ov = None;
+                                }
+                            } else {
+                                let mut locked = 0_i32;
+                                let upper = max_s.max(4);
+                                ui.add_enabled(
+                                    false,
+                                    egui::Slider::new(&mut locked, 0..=upper).show_value(false),
+                                );
+                                ui.label(
+                                    egui::RichText::new(format!("0 / {}（無來源）", max_s))
+                                        .size(scaled_size(ui, 10.0))
+                                        .color(TEXT_MUTED),
+                                );
+                            }
+                        });
+                        if !enabled {
+                            resp.response.on_hover_text(
+                                "目前 BD 未偵測到該祝福產出手段，無法操作滑桿。",
+                            );
+                        } else if !st.source_notes.is_empty() {
+                            resp.response
+                                .on_hover_text(format!("來源：\n{}", st.source_notes.join("\n")));
+                        }
+                    }
+
+                    // 戰意值列
+                    let fervor_fixed = fs.fixed_rating;
+                    let fervor_enabled = fs.has_source && fervor_fixed.is_none();
+                    let resp = ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("戰意值")
+                                .size(scaled_size(ui, 11.0))
+                                .color(if fs.has_source { TEXT_LIGHT } else { TEXT_MUTED }),
+                        );
+                        if let Some(fixed) = fervor_fixed {
+                            let mut locked = fixed;
+                            ui.add_enabled(
+                                false,
+                                egui::Slider::new(&mut locked, 0.0..=fixed.max(100.0))
+                                    .max_decimals(0)
+                                    .show_value(false),
+                            );
+                            ui.label(
+                                egui::RichText::new(format!("固定 {:.0} 點", fixed))
+                                    .size(scaled_size(ui, 10.5))
+                                    .color(RARITY_PRECIOUS),
+                            );
+                        } else if fervor_enabled {
+                            let mut cur = self
+                                .sandbox_bd
+                                .resource_overrides
+                                .fervor_rating
+                                .unwrap_or(100.0)
+                                .clamp(0.0, 100.0);
+                            let slider = ui.add(
+                                egui::Slider::new(&mut cur, 0.0..=100.0)
+                                    .max_decimals(0)
+                                    .show_value(true),
+                            );
+                            if slider.changed() {
+                                self.sandbox_bd.resource_overrides.fervor_rating =
+                                    if cur >= 99.9 { None } else { Some(cur.round()) };
+                            }
+                            ui.label(
+                                egui::RichText::new("/ 100")
+                                    .size(scaled_size(ui, 10.5))
+                                    .color(TEXT_MUTED),
+                            );
+                            if self.sandbox_bd.resource_overrides.fervor_rating.is_some()
+                                && ui.small_button("滿").clicked()
+                            {
+                                self.sandbox_bd.resource_overrides.fervor_rating = None;
+                            }
+                        } else {
+                            let mut locked = 0.0_f64;
+                            ui.add_enabled(
+                                false,
+                                egui::Slider::new(&mut locked, 0.0..=100.0).show_value(false),
+                            );
+                            ui.label(
+                                egui::RichText::new("0 / 100（無來源）")
+                                    .size(scaled_size(ui, 10.0))
+                                    .color(TEXT_MUTED),
+                            );
+                        }
+                    });
+                    if !fs.has_source {
+                        resp.response
+                            .on_hover_text("目前 BD 未偵測到戰意產出手段，無法操作滑桿。");
+                    } else if fervor_fixed.is_some() {
+                        resp.response.on_hover_text("已由固定戰意詞綴鎖定數值（不可手動調整）。");
+                    } else if !fs.source_notes.is_empty() {
+                        resp.response
+                            .on_hover_text(format!("來源：\n{}", fs.source_notes.join("\n")));
+                    }
+                });
+            ui.add_space(6.0);
+        }
+
+        // 情境狀態開關（統一控管 ConditionEvalState 情境條件）
+        {
+            let st = &mut self.sandbox_bd.situational_toggles;
+            egui::Frame::none()
+                .fill(BG_INNER_CARD)
+                .stroke(egui::Stroke::new(1.0_f32, STEEL_DARK))
+                .rounding(egui::Rounding::same(6.0))
+                .inner_margin(egui::Margin::same(8.0))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        egui::RichText::new("情境條件開關")
+                            .size(scaled_size(ui, 11.5))
+                            .color(EMBER_GOLD)
+                            .strong(),
+                    );
+                    ui.add_space(2.0);
+                    ui.checkbox(&mut st.in_divine_realm, "處於神域內（邁過神域之檻）");
+                    ui.checkbox(&mut st.magus_elem_origins_active, "同時受寒冰／火焰／雷霆之源影響");
+                    ui.checkbox(&mut st.magus_dot_origins_active, "同時受磐石／腐化之源影響");
+                    ui.checkbox(&mut st.temporary_recovery_buff_active, "恢復技能釋放後 4 秒內（精密 調合／淨化）");
+                    ui.checkbox(&mut st.recent_consumed_agility_blessing, "最近消耗過靈動祝福（刀鋒行者 +100% 攻擊激進效果）");
+                    ui.checkbox(&mut st.on_kill_attack_aggression, "擊敗時 25% 機率獲得攻擊激進");
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("引導層數下限溢出")
+                                .size(scaled_size(ui, 11.0))
+                                .color(TEXT_LIGHT),
+                        );
+                        ui.add(egui::Slider::new(&mut st.channelling_min_overflow, 0..=6));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("炙手可熱層數")
+                                .size(scaled_size(ui, 11.0))
+                                .color(TEXT_LIGHT),
+                        );
+                        ui.add(egui::Slider::new(&mut st.scorching_hot_stacks, 0..=10));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("三思而行移動層數")
+                                .size(scaled_size(ui, 11.0))
+                                .color(TEXT_LIGHT),
+                        );
+                        ui.add(egui::Slider::new(&mut st.think_thrice_stacks, 0..=3));
+                    });
+                });
+            ui.add_space(6.0);
+        }
+
+        // 自動偵測全來源條件式詞條並以穩定 ConditionKey (`cond_*`) 同步（消滅 auto_cond_{len} 撞號與改字即消失）
+        self.sandbox_bd
+            .conditions
+            .retain(|c| c.id != "focus_blessing" && c.id != "agility_blessing");
+        let detected = crate::effects::discover_all_conditions(&self.sandbox_bd);
+        let detected_keys: std::collections::HashSet<String> =
+            detected.iter().map(|d| d.key.clone()).collect();
+        let detected_texts: std::collections::HashSet<String> =
+            detected.iter().map(|d| d.raw_text.clone()).collect();
         self.sandbox_bd.conditions.retain(|c| {
-            !c.id.starts_with("auto_cond_") || detected_set.contains(c.raw_text.trim())
+            if c.id.starts_with("cond_") {
+                detected_keys.contains(&c.id)
+            } else if c.id.starts_with("auto_cond_") {
+                detected_texts.contains(c.raw_text.trim())
+            } else {
+                true
+            }
         });
-        for (label, raw_txt) in detected {
-            if !self
+        for det in detected {
+            let exists = self
                 .sandbox_bd
                 .conditions
                 .iter()
-                .any(|c| c.raw_text.trim() == raw_txt.trim())
-            {
-                let next_idx = self.sandbox_bd.conditions.len();
+                .any(|c| c.id == det.key || c.raw_text.trim() == det.raw_text.trim());
+            if !exists {
                 self.sandbox_bd.conditions.push(crate::models::ConditionBuff {
-                    id: format!("auto_cond_{}", next_idx),
-                    name: label,
-                    description: "由裝備詞條自動偵測之條件效果".to_string(),
+                    id: det.key,
+                    name: det.label,
+                    description: format!("自動偵測來源：{}", det.source_label),
                     enabled: false,
-                    raw_text: raw_txt,
+                    raw_text: det.raw_text,
                 });
             }
         }
 
         for cond in &mut self.sandbox_bd.conditions {
+            let is_auto = cond.id.starts_with("cond_") || cond.id.starts_with("auto_cond_");
             let border = if cond.enabled { EMBER_ORANGE } else { STEEL_DARK };
             egui::Frame::none()
                 .fill(BG_INNER_CARD)
@@ -6230,7 +6614,18 @@ impl TliDesktopApp {
                     });
                     ui.horizontal(|ui| {
                         ui.weak("詞條:");
-                        ui.text_edit_singleline(&mut cond.raw_text);
+                        if is_auto {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&cond.raw_text)
+                                        .size(scaled_size(ui, 10.5))
+                                        .color(TEXT_MUTED),
+                                )
+                                .wrap(),
+                            );
+                        } else {
+                            ui.text_edit_singleline(&mut cond.raw_text);
+                        }
                     });
                 });
             ui.add_space(4.0);
