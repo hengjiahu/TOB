@@ -35,11 +35,20 @@ trigger: always_on
 
 ## 7. Git 分支與工作流規範
 
-### 7.1 分支角色與生命週期
-- **`temp/*`（臨時實驗分支）**：用於快速驗證想法、測試 UI 或重構實驗，允許隨時放棄或重置；**嚴禁**直接合併至 `main` 或 `release`。
-- **`feature/*`（功能開發分支）**：所有正式新功能與 Bug 修復一律從 `main` 切出 `feature/<簡短功能名>`（或 `fix/<名稱>`）。開發完成並通過檢查後，合併回 `main` 並刪除該分支。
-- **`main`（主幹開發分支）**：永遠保持「可編譯、可運作」的整合狀態，作為所有 `feature/*` 開發完成後的匯流處；推送至 `main` **不會**觸發對外打包發布。
-- **`release`（正式發布分支）**：僅用於對外發布版本。當 `main` 的進度累積到準備給玩家下載時，才將 `main` 合併（或開 PR 合併）至 `release`，由 GitHub Actions 自動計算版本、編譯 Windows `.exe` 並發布 GitHub Release。
+### 7.1 分支角色與生命週期（嚴禁無前綴裸名分支）
+- **`feature/<name>`（功能開發分支）**：正式新功能一律從 `main` 切出（小寫英數與 `-`/`_`/`.`）。完成測試與驗證後，合併回 `main` 並立即清除該分支與 worktree。
+- **`fix/<name>`（錯誤修復分支）**：正式 Bug 修復專用，規則與清理流程同 `feature/*`。
+- **`temp/<name>`（臨時實驗分支）**：用於快速驗證想法、測試 UI 或重構實驗，允許隨時放棄；**嚴禁**直接合併至 `main` 或 `release`。
+- **`main`（主幹開發分支）**：永遠保持「可編譯、可通過測試」的整合狀態，作為所有 `feature/*`／`fix/*` 匯流處；禁止直接開發或提交；推送至 `main` **不會**觸發對外發布。
+- **`release`（正式發布分支）**：僅用於對外發布版本。當 `main` 累積至準備給玩家下載時，才將 `main` 合併至 `release`，由 GitHub Actions 自動算版、打 Tag、編譯 `.exe` 與發布 Release。
+
+### 7.2 Worktree 隔離開發與防「無法合併／無法刪除」規範
+- **開工先檢名**：若工作區（含 IDE 自動建立的 worktree）位於無 `feature/`、`fix/`、`temp/` 前綴的裸名分支，動工前第一步必須先 `git branch -m <原名> feature/<標準名>`；倉庫 `.githooks/pre-commit`（需設 `git config core.hooksPath .githooks`）亦會自動阻擋違規分支與 `main`/`release` 直接提交。
+- **收工清分支四步驟**：
+  1. 於開發分支完成提交並確定 `main` 同步（必要時先 `git rebase main`）。
+  2. 切換至主目錄的 `main` 執行 `git merge --ff-only <branch>`。
+  3. **先釋放 worktree 鎖定**：於主目錄執行 `git worktree remove <worktree路徑>`（若當前視窗佔用該目錄無法刪除，改於該 worktree 先 `git checkout --detach HEAD` 釋放分支指標）。
+  4. 執行 `git branch -d <branch>` 刪除開發分支，並執行 `scripts/check-git-workflow.ps1` 確認零殘留。
 
 ### 7.2 Commit 訊息規範（配合自動版控）
 - 提交至 `feature/*` 或合併回 `main` 時，一律使用 **Conventional Commits** 格式，以便發布至 `release` 時由自動化流程計算語義化版本號並產生更新日誌（Changelog）：

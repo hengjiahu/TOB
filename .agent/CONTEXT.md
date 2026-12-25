@@ -17,9 +17,9 @@
 
 ## 5. 已知注意事項與待辦
 - **Git 分支與自動化發布規範**：
-  - 分支角色：`temp/*`（臨時實驗，禁合 `main`/`release`）、`feature/*` / `fix/*`（從 `main` 切出，完成後合回 `main` 並刪除）、`main`（可編譯主幹，不觸發發布）、`release`（對外發布分支，僅由 `main` 合併觸發 `.github/workflows/release.yml`）。
-  - Commit 一律採 Conventional Commits（`feat:`、`fix:`、`chore:`、`docs:`、`refactor:`），由 `scripts/release.mjs` 自動算版（主版號＝賽季，SS14 → `14.x.y`；feat→minor、fix/perf→patch、BREAKING 也只 +minor）、打 Tag、產 Changelog、編譯純 Rust (`egui`/`eframe`) Windows `.exe` 並上傳 GitHub Release。
-  - **Agent 禁令**：嚴禁直接在 `main`/`release` 開發或提交，嚴禁手動執行 `git tag`（版本號與 Tag 一律交由 `release` 的 GitHub Actions 自動處理），嚴禁直推或破壞性修改 `main`/`release`；開工前若在 `main`/`release`，須先切出 `feature/*` 或 `temp/*`。
+  - 分支角色：`feature/*` / `fix/*`（從 `main` 切出，合回後立即刪 worktree 與分支）、`temp/*`（禁合 `main`/`release`，用畢直接刪除）、`main`（僅整合主幹，不直接開發與提交）、`release`（合併 `main` 觸發 `.github/workflows/release.yml`）。**嚴禁無前綴裸名分支**，啟用 `.githooks/pre-commit`（`core.hooksPath .githooks`）與 `scripts/check-git-workflow.ps1` 強制檢查；刪除仍被 worktree 檢出的分支前，須先 `worktree remove` 或 `checkout --detach`。
+  - Commit 採 Conventional Commits（`feat:`、`fix:`、`chore:`、`docs:`、`refactor:`），由 `scripts/release.mjs` 自動算版（SS14 → `14.x.y`；feat→minor、fix/perf→patch、BREAKING 也只 +minor）、打 Tag 與編譯 `.exe`。
+  - **Agent 禁令**：嚴禁直接在 `main`/`release` 或無前綴分支開發/提交，嚴禁手動 `git tag` 或強推重設 `main`/`release`。
 
 ---
 
