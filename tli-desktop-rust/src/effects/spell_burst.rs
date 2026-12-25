@@ -5,7 +5,10 @@
 //! - 修正 `SOLID_RIVER_RE` 改吃總充能速度（含 More，而不僅 `sb_charge_inc_pct`），並保障安全上限。
 //! - 支援繁簡與 `(a–b)` 範圍數值。
 
-use super::parse_helpers::{parse_leading_num_or_range, parse_trailing_pct, parse_value_cap};
+use super::parse_helpers::{
+    normalize_zh_tw, parse_leading_num_or_range, parse_trailing_pct, parse_value_cap,
+};
+use std::borrow::Cow;
 
 /// `移動速度不高於基礎值的 X% 時，法術迸發上限 +N`（冰海漣漪）
 pub fn parse_ms_cap_spell_burst_bonus(text: &str) -> Option<(f64, i32)> {
@@ -174,25 +177,20 @@ pub fn parse_charge_speed_to_hit_more(text: &str) -> Option<(f64, f64, Option<f6
     None
 }
 
-fn normalize_sb_text(s: &str) -> String {
-    s.replace("移动", "移動")
-        .replace("基础", "基礎")
-        .replace("术", "術")
-        .replace("发", "發")
-        .replace("发", "發")
-        .replace("额", "額")
-        .replace("伤", "傷")
-        .replace("范", "範")
-        .replace("围", "圍")
-        .replace("恢", "恢")
-        .replace("回", "恢")
-        .replace("复", "復")
-        .replace("击", "擊")
-        .replace("层", "層")
-        .replace("时", "時")
-        .replace("拥", "擁")
-        .replace("鱿", "魷")
-        .replace("释放", "釋放")
-        .replace("施放", "釋放")
-        .replace("于", "於")
+fn normalize_sb_text(s: &str) -> Cow<'_, str> {
+    let base = normalize_zh_tw(s);
+    if base.contains("回復")
+        || base.contains("鱿")
+        || base.contains("释放")
+        || base.contains("施放")
+    {
+        Cow::Owned(
+            base.replace("回復", "恢復")
+                .replace("鱿", "魷")
+                .replace("释放", "釋放")
+                .replace("施放", "釋放"),
+        )
+    } else {
+        base
+    }
 }

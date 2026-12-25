@@ -6,6 +6,86 @@
 //!   符號後空白（`- 15%`）、避開句首非效果數字，並精確回傳該數值本身是否帶 `%`。
 //! - 星座門檻（行 4532）、閃避／格擋比例上限（行 8749/8871，含 `刀槍不入` 省略寫法）、靈藥層數上限（行 9887）。
 
+use super::ElemIdx;
+use std::borrow::Cow;
+
+/// 通用繁簡詞條正規化對照表（僅含實際異體映射，不含無效替換與過度泛化的「回→恢」）
+const ZH_TW_MAP: &[(&str, &str)] = &[
+    ("同样作用于", "同樣作用於"),
+    ("等同于", "等同於"),
+    ("额外", "額外"),
+    ("伤害", "傷害"),
+    ("基础", "基礎"),
+    ("最终", "最終"),
+    ("范围", "範圍"),
+    ("移动", "移動"),
+    ("冷却", "冷卻"),
+    ("恢复", "恢復"),
+    ("回复", "回復"),
+    ("护盾", "護盾"),
+    ("护甲", "護甲"),
+    ("攻击", "攻擊"),
+    ("获得", "獲得"),
+    ("拥有", "擁有"),
+    ("减少", "減少"),
+    ("双手", "雙手"),
+    ("装备", "裝備"),
+    ("闪电", "閃電"),
+    ("腐蚀", "腐蝕"),
+    ("法术", "法術"),
+    ("击", "擊"),
+    ("层", "層"),
+    ("级", "級"),
+    ("为", "為"),
+    ("该", "該"),
+    ("点", "點"),
+    ("构", "構"),
+    ("装", "裝"),
+    ("对", "對"),
+    ("术", "術"),
+    ("发", "發"),
+    ("额", "額"),
+    ("伤", "傷"),
+    ("范", "範"),
+    ("围", "圍"),
+    ("复", "復"),
+    ("时", "時"),
+    ("拥", "擁"),
+    ("于", "於"),
+];
+
+/// 共用繁簡正規化：若文字不含任何需替換字詞，直接回傳 `Cow::Borrowed`（零額外配置）。
+pub fn normalize_zh_tw(s: &str) -> Cow<'_, str> {
+    if !ZH_TW_MAP.iter().any(|(src, _)| s.contains(*src)) {
+        return Cow::Borrowed(s);
+    }
+    let mut out = s.to_string();
+    for &(src, dst) in ZH_TW_MAP {
+        if out.contains(src) {
+            out = out.replace(src, dst);
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// UTF-8 安全的範圍分隔符切分（避開開頭負號與多字節首字元，絕不對索引 `1` 盲切）
+pub fn split_range_dash(inner: &str) -> Option<(&str, &str)> {
+    let t = inner.trim();
+    for sep in ['–', '~', '—'] {
+        if let Some(pos) = t.find(sep) {
+            return Some((&t[..pos], &t[pos + sep.len_utf8()..]));
+        }
+    }
+    let first_len = t.chars().next().map_or(0, char::len_utf8);
+    if first_len < t.len() {
+        if let Some(pos) = t[first_len..].find('-') {
+            let real = first_len + pos;
+            return Some((&t[..real], &t[real + 1..]));
+        }
+    }
+    None
+}
+
 /// 解析 `(a–b)` 範圍或單一數值（開頭處），回傳 `(數值, 剩餘字串)`
 pub fn parse_leading_num_or_range(s: &str) -> Option<(f64, &str)> {
     let trimmed = s.trim_start();
@@ -73,23 +153,10 @@ pub fn parse_leading_num_or_range(s: &str) -> Option<(f64, &str)> {
 
 pub fn parse_range_inner(inner: &str) -> Option<f64> {
     let t = inner.trim();
-    for sep in ['–', '~', '—'] {
-        if let Some(pos) = t.find(sep) {
-            let a = t[..pos].replace(' ', "").parse::<f64>().ok()?;
-            let b = t[pos + sep.len_utf8()..]
-                .replace(' ', "")
-                .parse::<f64>()
-                .ok()?;
-            return Some((a + b) * 0.5);
-        }
-    }
-    if t.len() > 1 {
-        if let Some(pos) = t[1..].find('-') {
-            let real = pos + 1;
-            let a = t[..real].replace(' ', "").parse::<f64>().ok()?;
-            let b = t[real + 1..].replace(' ', "").parse::<f64>().ok()?;
-            return Some((a + b) * 0.5);
-        }
+    if let Some((left, right)) = split_range_dash(t) {
+        let a = left.replace(' ', "").parse::<f64>().ok()?;
+        let b = right.replace(' ', "").parse::<f64>().ok()?;
+        return Some((a + b) * 0.5);
     }
     t.replace(' ', "").parse::<f64>().ok()
 }
@@ -147,15 +214,18 @@ pub fn find_all_signed_numbers(text: &str) -> Vec<(f64, bool, usize, usize)> {
     let bytes = text.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        let c = text[i..].chars().next().unwrap();
+        let Some(c) = text[i..].chars().next() else {
+            break;
+        };
         let is_start = c.is_ascii_digit() || c == '+' || c == '-';
         if is_start {
             // 若前一個字元是英數或 `.`，則略過（避免把小數後半重切）
             if i > 0 {
-                let prev = text[..i].chars().last().unwrap();
-                if prev.is_ascii_digit() || prev == '.' {
-                    i += c.len_utf8();
-                    continue;
+                if let Some(prev) = text[..i].chars().last() {
+                    if prev.is_ascii_digit() || prev == '.' {
+                        i += c.len_utf8();
+                        continue;
+                    }
                 }
             }
             if let Some((v, rest)) = parse_leading_num_or_range(&text[i..]) {
@@ -429,4 +499,66 @@ pub fn parse_elixir_cap(text: &str) -> Option<f64> {
         }
     }
     None
+}
+
+/// 解析「-20% 目標冰冷、閃電、腐蝕抗性」等條件減抗詞條
+pub(crate) fn parse_target_res_reduction(text: &str) -> Option<(f64, Vec<ElemIdx>)> {
+    if !text.contains("目標") && !text.contains("敵人") {
+        return None;
+    }
+    if !text.contains("抗性") {
+        return None;
+    }
+    let mut amount = 0.0_f64;
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '-' || chars[i] == '－' {
+            let mut j = i + 1;
+            let mut num = String::new();
+            while j < chars.len() && (chars[j].is_ascii_digit() || chars[j] == '.') {
+                num.push(chars[j]);
+                j += 1;
+            }
+            if j < chars.len() && chars[j] == '%' {
+                if let Ok(v) = num.parse::<f64>() {
+                    if v > 0.0 {
+                        amount = v;
+                        break;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    if amount <= 0.0 {
+        return None;
+    }
+    let mut elems = Vec::new();
+    let after_target = text
+        .split("目標")
+        .nth(1)
+        .or_else(|| text.split("敵人").nth(1))
+        .unwrap_or(text);
+    if after_target.contains("元素") {
+        elems.extend([ElemIdx::Fire, ElemIdx::Cold, ElemIdx::Lightning]);
+    } else {
+        if after_target.contains("火") {
+            elems.push(ElemIdx::Fire);
+        }
+        if after_target.contains("冰") {
+            elems.push(ElemIdx::Cold);
+        }
+        if after_target.contains("電") || after_target.contains("閃電") {
+            elems.push(ElemIdx::Lightning);
+        }
+        if after_target.contains("腐蝕") || after_target.contains("侵蝕") {
+            elems.push(ElemIdx::Erosion);
+        }
+    }
+    if elems.is_empty() {
+        None
+    } else {
+        Some((amount, elems))
+    }
 }

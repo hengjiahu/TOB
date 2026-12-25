@@ -205,13 +205,17 @@ pub fn scale_aura_stat_numbers(text: &str, mult: f64) -> String {
     let mut idx = 0usize;
     let bytes = text.as_bytes();
     while idx < bytes.len() {
-        let ch = text[idx..].chars().next().unwrap();
+        let Some(ch) = text[idx..].chars().next() else {
+            break;
+        };
         if ch.is_ascii_digit() {
             let start = idx;
             let mut end = idx;
             let mut seen_dot = false;
             while end < bytes.len() {
-                let c = text[end..].chars().next().unwrap();
+                let Some(c) = text[end..].chars().next() else {
+                    break;
+                };
                 if c.is_ascii_digit() {
                     end += c.len_utf8();
                 } else if c == '.' && !seen_dot {

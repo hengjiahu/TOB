@@ -247,7 +247,9 @@ fn split_subject_markers(seg: &str) -> Vec<&str> {
             parts.push(&seg[start..i]);
             start = i;
         }
-        let ch = rest.chars().next().unwrap();
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
         i += ch.len_utf8();
     }
     if start < seg.len() {

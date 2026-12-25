@@ -4608,6 +4608,7 @@ fn test_phase3_buffs_curses_scaling_and_linkage_domain_models() {
             primary_elem: tli_assistant::calculator::ElemIdx::Fire,
             elem_damage_weights: [0.0, 0.0, 0.0, 1.0, 0.0],
             is_dot_focus: false,
+            is_two_handed: true,
         },
     );
     assert_eq!(c_sys.max_curses, 1);
@@ -4890,4 +4891,103 @@ fn test_dummy_dynamic_stack_snapshot_mana_spend() {
         .find(|d| d.rule_text.contains("200"))
         .expect("應含最多疊加 8 層之有上限疊加條目");
     assert_eq!(capped.stack_cap, Some(8.0));
+}
+
+#[test]
+fn test_review_fixes_utf8_curse_immunity_and_situational_wiring() {
+    use std::borrow::Cow;
+    use tli_assistant::effects::parse_helpers::{normalize_zh_tw, parse_range_inner, split_range_dash};
+    use tli_assistant::effects::{
+        AggressionQuicknessSystem, BuffsEvalInput, Condition, ConditionEvalState, CurseEvalInput,
+        CurseKind, CurseSystem, ElemIdx,
+    };
+
+    // 1. S1: 多字節 UTF-8 範圍切片絕不 panic
+    assert_eq!(split_range_dash("火焰-10%"), Some(("火焰", "10%")));
+    assert_eq!(parse_range_inner("火焰-10%"), None);
+    assert_eq!(parse_range_inner("中-10"), None);
+    assert_eq!(parse_range_inner("-20–-10"), Some(-15.0));
+    assert_eq!(parse_range_inner("10-20"), Some(15.0));
+    assert!(tli_assistant::models::parse_template_ranges("詞條 (火焰-10%) 與 (-20–-10)%").len() == 1);
+
+    // 2. S5: 共用繁簡正規化對純繁體零配置（Cow::Borrowed），且不誤傷「回合／回氣」
+    assert!(matches!(normalize_zh_tw("每回合增加 20% 傷害"), Cow::Borrowed(_)));
+    let conv = normalize_zh_tw("额外 +10% 伤害，快速回气");
+    assert!(matches!(conv, Cow::Owned(_)));
+    assert_eq!(conv.as_ref(), "額外 +10% 傷害，快速回气");
+
+    // 3. Sp2: 猛襲者的悼言（雙手＋額外詛咒上限仍免疫其他詛咒；單手完全不觸發）
+    let dirge_texts = vec![
+        "你可以施加 1 個額外詛咒".to_string(),
+        "對敵人造成傷害時，觸發 20 級熾熱詛咒，冷卻時間為 0.5 秒".to_string(),
+        "對敵人造成傷害時，觸發 28 級膽怯詛咒，冷卻時間為 0.5 秒".to_string(),
+        "猛襲者的悼言：持雙手武器時，周圍 15 公尺內敵人受到 25 級膽怯詛咒，且免疫詛咒".to_string(),
+    ];
+    let c_2h = CurseSystem::evaluate(
+        &dirge_texts,
+        &CurseEvalInput {
+            is_two_handed: true,
+            primary_elem: ElemIdx::Fire,
+            elem_damage_weights: [0.0, 0.0, 0.0, 1.0, 0.0],
+            ..Default::default()
+        },
+    );
+    assert_eq!(c_2h.max_curses, 2);
+    assert_eq!(c_2h.active_curses.len(), 1, "雙手悼言應攔截其他詛咒");
+    assert_eq!(c_2h.active_curses[0].kind, CurseKind::Timid);
+    assert_eq!(c_2h.active_curses[0].effective_level, 25);
+    assert!(c_2h.active_curses[0].is_aura);
+    assert!(
+        c_2h.dropped_curses
+            .iter()
+            .any(|c| c.kind == CurseKind::Blazing
+                && c.dropped_reason
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("免疫其他詛咒")),
+        "熾熱應因敵人免疫其他詛咒而被排除"
+    );
+
+    let c_1h = CurseSystem::evaluate(
+        &dirge_texts,
+        &CurseEvalInput {
+            is_two_handed: false,
+            primary_elem: ElemIdx::Fire,
+            elem_damage_weights: [0.0, 0.0, 0.0, 1.0, 0.0],
+            ..Default::default()
+        },
+    );
+    assert!(c_1h.enemy_immunity_notes.is_empty(), "單手不應觸發猛襲者的悼言");
+    assert_eq!(c_1h.active_curses.len(), 2, "單手時兩個觸發詛咒應正常生效");
+    assert!(c_1h.active_curses.iter().any(|c| c.kind == CurseKind::Blazing));
+    assert!(c_1h
+        .active_curses
+        .iter()
+        .any(|c| c.kind == CurseKind::Timid && c.effective_level == 28));
+
+    // 4. Sp3: DualKismetActive、貓用興奮劑與啟動糾纏
+    let cond_off = ConditionEvalState::default();
+    assert!(cond_off.check(&Condition::DualKismetActive).is_err());
+    let cond_on = ConditionEvalState::default().with_dual_kismet_pair_active(true);
+    assert!(cond_on.check(&Condition::DualKismetActive).is_ok());
+
+    let buff_texts = vec![
+        "貓用興奮劑層數達到上限時，擁有攻擊激進".to_string(),
+        "每有一個啟動糾纏，+25%法術激進效果".to_string(),
+    ];
+    let b_off = AggressionQuicknessSystem::evaluate(&buff_texts, &BuffsEvalInput::default());
+    assert!(!b_off.attack_aggression.active);
+    assert_eq!(b_off.spell_aggression.effect_pct, 0.0);
+
+    let b_on = AggressionQuicknessSystem::evaluate(
+        &buff_texts,
+        &BuffsEvalInput {
+            is_spell: true,
+            cat_stimulant_at_cap: true,
+            active_entanglement_count: 3,
+            ..Default::default()
+        },
+    );
+    assert!(b_on.attack_aggression.active);
+    assert!((b_on.spell_aggression.effect_pct - 75.0).abs() < 1e-4);
 }

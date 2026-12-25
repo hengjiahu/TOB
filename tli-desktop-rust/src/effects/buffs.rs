@@ -7,7 +7,9 @@
 //!   前綴（`你施加的法術激進效果`）、範圍值（`+(85–100)%`）、`炙手可熱` 動態疊層、
 //!   `遊俠的悼言` 戰意閘門、`三思而行` 層數、與天賦稜鏡範圍內傳奇中型天賦數量閘門。
 
+use super::parse_helpers::{normalize_zh_tw, split_range_dash};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 /// 增益狀態類型（官方 TLIDB 數值）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -89,6 +91,10 @@ pub struct BuffsEvalInput {
     pub on_kill_attack_aggression: bool,
     /// `三思而行` 最近移動層數（0..=3，預設 0 保守）
     pub think_thrice_stacks: i32,
+    /// `酷貓宅急便`：貓用興奮劑層數達上限時擁有攻擊激進（預設 false 保守）
+    pub cat_stimulant_at_cap: bool,
+    /// `雙生天命：怨偶`：目前啟動糾纏數量（0..=6，預設 0 保守）
+    pub active_entanglement_count: i32,
 }
 
 /// 攻擊激進／法術激進／迅捷領域系統
@@ -180,14 +186,30 @@ impl AggressionQuicknessSystem {
                     continue;
                 }
                 if seg_norm.contains("貓用興奮劑") && seg_norm.contains("攻擊激進") {
-                    sys.attack_aggression
-                        .mark_pending("貓用興奮劑層數達上限時（未啟用）");
+                    if input.cat_stimulant_at_cap {
+                        sys.attack_aggression
+                            .mark_active("貓用興奮劑層數達上限");
+                    } else {
+                        sys.attack_aggression
+                            .mark_pending("貓用興奮劑層數達上限時（可於條件頁開啟）");
+                    }
                     continue;
                 }
                 if seg_norm.contains("每有一個啟動糾纏") && seg_norm.contains("法術激進效果")
                 {
-                    sys.spell_aggression
-                        .mark_pending("每有一個啟動糾纏 +25% 法術激進效果（待糾纏系統接入）");
+                    let cnt = input.active_entanglement_count.clamp(0, 6);
+                    if cnt > 0 {
+                        let bonus = (cnt as f64) * 25.0;
+                        sys.spell_aggression.effect_pct += bonus;
+                        sys.spell_aggression.source_notes.push(format!(
+                            "啟動糾纏 {} 個 (+{}% 法術激進效果)",
+                            cnt,
+                            cnt * 25
+                        ));
+                    } else {
+                        sys.spell_aggression
+                            .mark_pending("每有一個啟動糾纏 +25% 法術激進效果（目前 0 個，可於條件頁調整）");
+                    }
                     continue;
                 }
                 if seg_norm.contains("遊俠的悼言")
@@ -393,16 +415,8 @@ impl AggressionQuicknessSystem {
     }
 }
 
-fn normalize_buff_text(s: &str) -> String {
-    s.replace("拥有", "擁有")
-        .replace("获得", "獲得")
-        .replace("攻击", "攻擊")
-        .replace("法术", "法術")
-        .replace("移动", "移動")
-        .replace("击", "擊")
-        .replace("施放", "施放")
-        .replace("层", "層")
-        .replace("效果", "效果")
+fn normalize_buff_text(s: &str) -> Cow<'_, str> {
+    normalize_zh_tw(s)
 }
 
 /// 判斷是否純屬「召喚物」專屬子句（排除「你和召喚物」與黏連複合句如 `施放攻擊技能時，獲得攻擊激進召喚物攻擊暴擊時，獲得攻擊激進`）
@@ -536,22 +550,6 @@ fn parse_pct_before(before: &str) -> Option<f64> {
         return None;
     }
     num_str.parse::<f64>().ok()
-}
-
-fn split_range_dash(inner: &str) -> Option<(&str, &str)> {
-    for sep in ['–', '~', '—'] {
-        if let Some(pos) = inner.find(sep) {
-            return Some((&inner[..pos], &inner[pos + sep.len_utf8()..]));
-        }
-    }
-    // ASCII '-'（避開負號開頭）
-    if inner.len() > 1 {
-        if let Some(pos) = inner[1..].find('-') {
-            let real = pos + 1;
-            return Some((&inner[..real], &inner[real + 1..]));
-        }
-    }
-    None
 }
 
 fn short_note(s: &str) -> String {

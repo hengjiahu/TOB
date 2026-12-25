@@ -33,6 +33,10 @@ pub struct SituationalToggles {
     pub on_kill_attack_aggression: bool,
     /// `三思而行`：擁有迅捷時最近每移動 3 米層數（0..=3，預設 0 保守）
     pub think_thrice_stacks: i32,
+    /// `酷貓宅急便`：貓用興奮劑層數達上限時擁有攻擊激進（預設 false 保守）
+    pub cat_stimulant_at_cap: bool,
+    /// `雙生天命：怨偶`：目前啟動糾纏數量（0..=6，預設 0 保守）
+    pub active_entanglement_count: i32,
 }
 
 /// 自動偵測出的單筆條件式詞條（具穩定識別碼 `key`）
@@ -93,7 +97,7 @@ fn should_expose_as_condition(t: &str) -> bool {
         return true;
     }
     (trimmed.contains('時') || trimmed.contains("最近"))
-        && (crate::calculator::parse_target_res_reduction(trimmed).is_some()
+        && (super::parse_helpers::parse_target_res_reduction(trimmed).is_some()
             || (trimmed.contains("敵人") && trimmed.contains("受到的傷害"))
             || (trimmed.contains("目標") && trimmed.contains("受到的傷害")))
 }

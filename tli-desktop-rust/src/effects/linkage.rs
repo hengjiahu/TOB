@@ -9,7 +9,9 @@
 //!   `移動速度 → 冷卻/攻施速`、`督軍的悼言`、`過激進化論`、`最大生命% → 基礎護盾`、
 //!   `耗血門檻 → 護甲減傷穿透`、以及 `加劇` 與 `[真實之焰]`。
 
+use super::parse_helpers::{normalize_zh_tw, parse_range_inner};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 /// 跨屬性連動結果快照（於 Phase C3 / C4 結算）
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -177,25 +179,16 @@ impl LinkageEvaluation {
     }
 }
 
-fn normalize_linkage_text(s: &str) -> String {
-    s.replace("同样作用于", "同樣作用於")
-        .replace("同样于", "同樣作用於")
-        .replace("同樣於", "同樣作用於")
-        .replace("范围", "範圍")
-        .replace("伤害", "傷害")
-        .replace("移动", "移動")
-        .replace("额外", "額外")
-        .replace("冷却", "冷卻")
-        .replace("恢复", "恢復")
-        .replace("回复", "回復")
-        .replace("护盾", "護盾")
-        .replace("护甲", "護甲")
-        .replace("攻击", "攻擊")
-        .replace("获得", "獲得")
-        .replace("等同于", "等同於")
-        .replace("对", "對")
-        .replace("減少", "減少")
-        .replace("减少", "減少")
+fn normalize_linkage_text(s: &str) -> Cow<'_, str> {
+    let base = normalize_zh_tw(s);
+    if base.contains("同样于") || base.contains("同樣於") {
+        Cow::Owned(
+            base.replace("同样于", "同樣作用於")
+                .replace("同樣於", "同樣作用於"),
+        )
+    } else {
+        base
+    }
 }
 
 fn has_gale_keyword(block: &str) -> bool {
@@ -236,21 +229,7 @@ fn parse_first_pct_or_range(s: &str) -> Option<f64> {
     if let Some(no_paren) = head.strip_suffix(')') {
         let open = no_paren.rfind('(')?;
         let inner = &no_paren[open + 1..];
-        for sep in ['–', '~', '—'] {
-            if let Some(pos) = inner.find(sep) {
-                let a = inner[..pos].trim().parse::<f64>().ok()?;
-                let b = inner[pos + sep.len_utf8()..].trim().parse::<f64>().ok()?;
-                return Some((a + b) * 0.5);
-            }
-        }
-        if inner.len() > 1 {
-            if let Some(pos) = inner[1..].find('-') {
-                let a = inner[..pos + 1].trim().parse::<f64>().ok()?;
-                let b = inner[pos + 2..].trim().parse::<f64>().ok()?;
-                return Some((a + b) * 0.5);
-            }
-        }
-        return inner.trim().parse::<f64>().ok();
+        return parse_range_inner(inner);
     }
     let mut start = head.len();
     for (idx, ch) in head.char_indices().rev() {

@@ -8,8 +8,11 @@
 //! 3. **單一真相**：統一 `text_has_conspire` 與 `text_has_together`（繁簡相容），消除雙份複製。
 //! 4. 支援負數 `額外 -X% 主手/副手武器傷害` 與繁簡 `武器暴擊值/攻擊速度固定為`。
 
-use super::parse_helpers::{parse_flat_damage_range, parse_leading_num_or_range, parse_trailing_pct};
-use crate::calculator::ElemIdx;
+use super::parse_helpers::{
+    normalize_zh_tw, parse_flat_damage_range, parse_leading_num_or_range, parse_trailing_pct,
+};
+use super::ElemIdx;
+use std::borrow::Cow;
 
 /// 跨槽位主副手武器連動詞條彙總
 #[derive(Debug, Clone, Default)]
@@ -122,23 +125,13 @@ impl WeaponCrossSlotBonuses {
     }
 }
 
-pub fn normalize_weapon_text(s: &str) -> String {
-    s.replace("额外", "額外")
-        .replace("伤害", "傷害")
-        .replace("基础", "基礎")
-        .replace("最终", "最終")
-        .replace("双手", "雙手")
-        .replace("攻击", "攻擊")
-        .replace("击", "擊")
-        .replace("爆", "暴")
-        .replace("为", "為")
-        .replace("装备", "裝備")
-        .replace("该", "該")
-        .replace("闪电", "閃電")
-        .replace("腐蚀", "腐蝕")
-        .replace("点", "點")
-        .replace("构", "構")
-        .replace("装", "裝")
+pub fn normalize_weapon_text(s: &str) -> Cow<'_, str> {
+    let base = normalize_zh_tw(s);
+    if base.contains("爆") {
+        Cow::Owned(base.replace("爆", "暴"))
+    } else {
+        base
+    }
 }
 
 /// 判斷是否具 `[合謀]`（雙持時附加 100% 副手武器傷害至主手武器基礎傷害）

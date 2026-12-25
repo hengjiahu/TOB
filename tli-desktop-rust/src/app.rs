@@ -5977,6 +5977,7 @@ impl TliDesktopApp {
                     ui.checkbox(&mut st.temporary_recovery_buff_active, "恢復技能釋放後 4 秒內（精密 調合／淨化）");
                     ui.checkbox(&mut st.recent_consumed_agility_blessing, "最近消耗過靈動祝福（刀鋒行者 +100% 攻擊激進效果）");
                     ui.checkbox(&mut st.on_kill_attack_aggression, "擊敗時 25% 機率獲得攻擊激進");
+                    ui.checkbox(&mut st.cat_stimulant_at_cap, "貓用興奮劑層數達上限（酷貓宅急便攻擊激進）");
                     ui.horizontal(|ui| {
                         ui.label(
                             egui::RichText::new("引導層數下限溢出")
@@ -6000,6 +6001,14 @@ impl TliDesktopApp {
                                 .color(TEXT_LIGHT),
                         );
                         ui.add(egui::Slider::new(&mut st.think_thrice_stacks, 0..=3));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("啟動糾纏數量")
+                                .size(scaled_size(ui, 11.0))
+                                .color(TEXT_LIGHT),
+                        );
+                        ui.add(egui::Slider::new(&mut st.active_entanglement_count, 0..=6));
                     });
                 });
             ui.add_space(6.0);

@@ -303,25 +303,10 @@ pub fn parse_template_ranges(template: &str) -> Vec<(f64, f64)> {
 }
 
 fn split_range_pair(inner: &str) -> Option<(f64, f64)> {
-    let s = inner.trim();
-    // Support en-dash '–', em-dash '—', tilde '~', or hyphen '-' (careful with negative numbers like -20–-10)
-    for sep in ['–', '—', '~'] {
-        if let Some(pos) = s.find(sep) {
-            let left = s[..pos].trim().parse::<f64>().ok()?;
-            let right = s[pos + sep.len_utf8()..].trim().parse::<f64>().ok()?;
-            return Some((left.min(right), left.max(right)));
-        }
-    }
-    // Fallback hyphen '-' not at index 0
-    if s.len() > 1 {
-        if let Some(rel) = s[1..].find('-') {
-            let pos = 1 + rel;
-            let left = s[..pos].trim().parse::<f64>().ok()?;
-            let right = s[pos + 1..].trim().parse::<f64>().ok()?;
-            return Some((left.min(right), left.max(right)));
-        }
-    }
-    None
+    let (left_s, right_s) = crate::effects::parse_helpers::split_range_dash(inner)?;
+    let left = left_s.trim().parse::<f64>().ok()?;
+    let right = right_s.trim().parse::<f64>().ok()?;
+    Some((left.min(right), left.max(right)))
 }
 
 /// 將詞綴範本中的所有 `(min–max)` 替換為使用者調整後的具體數值

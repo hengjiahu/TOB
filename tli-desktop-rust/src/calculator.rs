@@ -521,40 +521,8 @@ fn text_has_towering_presence(s: &str) -> bool {
         || s.contains("附加主手武器傷害的 100% 至法術")
 }
 
-/// 5 大傷害類型（依火炬編年史官方轉化優先級：物理 → 閃電 → 冰冷 → 火焰 → 腐蝕）
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ElemIdx {
-    Phys = 0,
-    Lightning = 1,
-    Cold = 2,
-    Fire = 3,
-    Erosion = 4,
-}
-
-impl ElemIdx {
-    const ALL: [ElemIdx; 5] = [
-        ElemIdx::Phys,
-        ElemIdx::Lightning,
-        ElemIdx::Cold,
-        ElemIdx::Fire,
-        ElemIdx::Erosion,
-    ];
-
-    fn from_tag(tag: &str) -> Option<Self> {
-        match tag {
-            "phys" => Some(Self::Phys),
-            "lightning" => Some(Self::Lightning),
-            "cold" => Some(Self::Cold),
-            "fire" => Some(Self::Fire),
-            "erosion" => Some(Self::Erosion),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn bit(self) -> u8 {
-        1u8 << (self as u8)
-    }
-}
+/// 5 大傷害類型已下沉至 `effects::ElemIdx` 以消除 `effects` → `calculator` 循環依賴
+pub use crate::effects::ElemIdx;
 
 #[derive(Debug, Clone)]
 struct SkillProfile {
@@ -2978,67 +2946,7 @@ fn default_one_f64() -> f64 {
     1.0
 }
 
-/// 解析「-20% 目標冰冷、閃電、腐蝕抗性」等條件減抗詞條
-pub(crate) fn parse_target_res_reduction(text: &str) -> Option<(f64, Vec<ElemIdx>)> {
-    if !text.contains("目標") && !text.contains("敵人") {
-        return None;
-    }
-    if !text.contains("抗性") {
-        return None;
-    }
-    let mut amount = 0.0_f64;
-    let chars: Vec<char> = text.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '-' || chars[i] == '－' {
-            let mut j = i + 1;
-            let mut num = String::new();
-            while j < chars.len() && (chars[j].is_ascii_digit() || chars[j] == '.') {
-                num.push(chars[j]);
-                j += 1;
-            }
-            if j < chars.len() && chars[j] == '%' {
-                if let Ok(v) = num.parse::<f64>() {
-                    if v > 0.0 {
-                        amount = v;
-                        break;
-                    }
-                }
-            }
-        }
-        i += 1;
-    }
-    if amount <= 0.0 {
-        return None;
-    }
-    let mut elems = Vec::new();
-    let after_target = text
-        .split("目標")
-        .nth(1)
-        .or_else(|| text.split("敵人").nth(1))
-        .unwrap_or(text);
-    if after_target.contains("元素") {
-        elems.extend([ElemIdx::Fire, ElemIdx::Cold, ElemIdx::Lightning]);
-    } else {
-        if after_target.contains("火") {
-            elems.push(ElemIdx::Fire);
-        }
-        if after_target.contains("冰") {
-            elems.push(ElemIdx::Cold);
-        }
-        if after_target.contains("電") || after_target.contains("閃電") {
-            elems.push(ElemIdx::Lightning);
-        }
-        if after_target.contains("腐蝕") || after_target.contains("侵蝕") {
-            elems.push(ElemIdx::Erosion);
-        }
-    }
-    if elems.is_empty() {
-        None
-    } else {
-        Some((amount, elems))
-    }
-}
+pub(crate) use crate::effects::parse_target_res_reduction;
 
 /// 掃描全來源（裝備／石板／天賦／追憶／雙生天命）中所有含條件觸發的詞條，
 /// 委派至 `effects::conditions::discover_all_conditions` 統一管理。
@@ -3682,7 +3590,214 @@ fn product_more(list: &[f64]) -> f64 {
         .fold(1.0, |acc, m| acc * (1.0 + m / 100.0).max(0.0))
 }
 
-pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsResult {
+/// 追蹤每個傷害切片：`(最終元素, 歷史來源+目標元素遮罩, 最小點傷, 最大點傷)`。
+/// 被轉化的傷害同時享受來源與目標元素的 Inc/More 加成（且同條詞綴只加一次）。
+fn build_damage_slices(
+    raw_min: &[f64; 5],
+    raw_max: &[f64; 5],
+    conversions: &[[f64; 5]; 5],
+    gain_as_extra: &[[f64; 5]; 5],
+) -> Vec<(ElemIdx, u8, f64, f64)> {
+    let mut sl: Vec<(ElemIdx, u8, f64, f64)> = Vec::new();
+    for e in ElemIdx::ALL {
+        let mn = raw_min[e as usize];
+        let mx = raw_max[e as usize];
+        if mn > 0.0 || mx > 0.0 {
+            sl.push((e, e.bit(), mn, mx));
+        }
+    }
+    // 按編年史優先級 0(Phys) -> 1(Lightning) -> 2(Cold) -> 3(Fire) -> 4(Erosion) 依序轉化與額外獲得
+    for from_i in 0..5 {
+        let mut next_slices: Vec<(ElemIdx, u8, f64, f64)> = Vec::new();
+        let conv_sum: f64 = (from_i + 1..5).map(|to_i| conversions[from_i][to_i]).sum();
+        let conv_scale = if conv_sum > 100.0 {
+            100.0 / conv_sum
+        } else {
+            1.0
+        };
+
+        for (cur_elem, mask, mn, mx) in sl {
+            if cur_elem as usize != from_i {
+                next_slices.push((cur_elem, mask, mn, mx));
+                continue;
+            }
+            for to_i in 0..5 {
+                let g_pct = gain_as_extra[from_i][to_i];
+                if g_pct > 0.0 {
+                    let to_e = ElemIdx::ALL[to_i];
+                    let r = g_pct / 100.0;
+                    next_slices.push((to_e, mask | to_e.bit(), mn * r, mx * r));
+                }
+            }
+            let mut converted_ratio = 0.0;
+            for to_i in (from_i + 1)..5 {
+                let c_pct = conversions[from_i][to_i] * conv_scale;
+                if c_pct > 0.0 {
+                    let ratio = c_pct / 100.0;
+                    let to_e = ElemIdx::ALL[to_i];
+                    next_slices.push((to_e, mask | to_e.bit(), mn * ratio, mx * ratio));
+                    converted_ratio += ratio;
+                }
+            }
+            let remain = (1.0 - converted_ratio).max(0.0);
+            if remain > 1e-6 {
+                next_slices.push((cur_elem, mask, mn * remain, mx * remain));
+            }
+        }
+        sl = next_slices;
+    }
+    sl
+}
+
+struct BuildInputs {
+    skill: SkillProfile,
+    agg: AggregatedStats,
+    offhand_locked: bool,
+    board_eval: crate::slates::SlateBoardEval,
+    pact_eval: crate::pacts::PactBoardEval,
+    talent_eval: crate::talents::TalentBoardEval,
+    granted_supports: Vec<GrantedSupportInfo>,
+    all_active_texts: Vec<String>,
+    blessing_sys: crate::effects::BlessingSystem,
+    fervor_sys: crate::effects::FervorSystem,
+    linkage_eval: crate::effects::LinkageEvaluation,
+    ranger_dirge_aggression_active: bool,
+    trait_levels: [u8; 4],
+    final_elixir_inc_pct: f64,
+    final_elixir_more_mult: f64,
+    has_pharmacology: bool,
+    final_elixir_mult: f64,
+    elixir_bottle_moon_active: bool,
+    total_sealed_mana_pct: f64,
+    total_sealed_life_pct: f64,
+    aura_statuses: Vec<PassiveAuraStatus>,
+}
+
+struct PhaseAOutput {
+    final_str: f64,
+    final_dex: f64,
+    final_int: f64,
+    main_attr_label: String,
+    main_attr_more_pct: f64,
+}
+
+struct PhaseBOutput {
+    three_saints_blocked_elem_levels: i32,
+    main_skill_base_level: u32,
+    main_skill_effective_level: u32,
+    over20_tier1: u32,
+    over20_tier2: u32,
+    skill_over20_more_factor: f64,
+    effective_added_dmg_eff: f64,
+    skill_flat_avg: f64,
+    raw_elem_min: [f64; 5],
+    raw_elem_max: [f64; 5],
+    total_added_flat_avg: f64,
+    has_towering_presence: bool,
+    w_cross: crate::effects::WeaponCrossSlotBonuses,
+    main_is_two_handed: bool,
+    has_conspire: bool,
+    together_final_pct: f64,
+    slices: Vec<(ElemIdx, u8, f64, f64)>,
+    base_flat_avg: f64,
+}
+
+struct PhaseC1Output {
+    global_more_factor: f64,
+    focus_blessing_max: i32,
+    agility_blessing_max: i32,
+    tenacity_blessing_max: i32,
+    focus_blessing_stacks: i32,
+    agility_blessing_stacks: i32,
+    tenacity_blessing_stacks: i32,
+    tenacity_dr_factor: f64,
+    fervor_rating: f64,
+    fervor_effect_pct: f64,
+    dot_curse_taken_pct: f64,
+    buffs_sys: crate::effects::AggressionQuicknessSystem,
+    curse_sys: crate::effects::CurseSystem,
+    auto_curse_notes: Vec<String>,
+    base_taken_pct: f64,
+    fire_cap: f64,
+    cold_cap: f64,
+    light_cap: f64,
+    ero_cap: f64,
+    fire_res_uncapped: f64,
+    cold_res_uncapped: f64,
+    light_res_uncapped: f64,
+    ero_res_uncapped: f64,
+    fire_res: f64,
+    cold_res: f64,
+    light_res: f64,
+    ero_res: f64,
+    frostbite_active: bool,
+    frostbite_rating: f64,
+    frostbite_hard_cap: f64,
+    frostbite_effect_pct: f64,
+    frostbite_cold_taken_pct: f64,
+    freeze_active: bool,
+    skill_base_crit_rating: f64,
+    crit_base_src: String,
+    crit_base_detail: String,
+    cannot_frostbite: bool,
+    frostbite_max_bonus: f64,
+    base_speed_used: f64,
+    effective_speed: f64,
+}
+
+struct PhaseC2Output {
+    has_play_safe: bool,
+    has_insatiable_greed: bool,
+    spell_burst_max: i32,
+    sb_charge_inc_pct: f64,
+    sb_charge_more_pct: f64,
+    sb_charge_speed_pct: f64,
+    sb_charge_time_sec: f64,
+    sb_casts_per_sec: f64,
+    auto_spell_burst_active: bool,
+}
+
+struct PhaseC34Output {
+    total_speed_inc_pct: f64,
+    speed_more_factor: f64,
+    effective_speed: f64,
+    base_crit_rating: f64,
+    total_crit_rating_pct: f64,
+    crit_rating_more_factor: f64,
+    final_crit_rating: f64,
+    effective_crit_chance: f64,
+    effective_crit_chance_pct: f64,
+    total_crit_dmg_pct: f64,
+    crit_factor: f64,
+    double_damage_chance_uncapped_pct: f64,
+    double_damage_chance_pct: f64,
+    double_damage_factor: f64,
+    affliction_max_pct: f64,
+}
+
+struct PhaseDOutput {
+    eff_inc_pct: f64,
+    eff_inc_factor: f64,
+    eff_more_factor: f64,
+    eff_taken_pct: f64,
+    eff_taken_factor: f64,
+    eff_res_factor: f64,
+    eff_pen_pct: f64,
+    eff_enemy_res_pct: f64,
+    eff_lucky_damage: bool,
+    eff_very_lucky_damage: bool,
+    hit_min_ratio: f64,
+    hit_max_ratio: f64,
+    lucky_damage_mult: f64,
+    avg_hit: f64,
+    hit_count_per_cast: u32,
+    dps_effective_speed: f64,
+    estimated_dps: f64,
+    estimated_dot_dps: f64,
+    estimated_minion_dps: f64,
+}
+
+fn collect_build_inputs(ctx: &BuildContext, include_unverified: bool) -> BuildInputs {
     let skill = resolve_skill_profile(ctx);
     let mut agg = AggregatedStats::default();
 
@@ -5576,6 +5691,34 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         }
     }
 
+    BuildInputs {
+        skill,
+        agg,
+        offhand_locked,
+        board_eval,
+        pact_eval,
+        talent_eval,
+        granted_supports,
+        all_active_texts,
+        blessing_sys,
+        fervor_sys,
+        linkage_eval,
+        ranger_dirge_aggression_active,
+        trait_levels,
+        final_elixir_inc_pct,
+        final_elixir_more_mult,
+        has_pharmacology,
+        final_elixir_mult,
+        elixir_bottle_moon_active,
+        total_sealed_mana_pct,
+        total_sealed_life_pct,
+        aura_statuses,
+    }
+}
+
+fn compute_phase_a_attributes(ctx: &BuildContext, inp: &mut BuildInputs) -> PhaseAOutput {
+    let skill = &inp.skill;
+    let mut agg = std::mem::take(&mut inp.agg);
     // =========================================================================
     // A. 核心屬性計算（依火炬編年史 TLIDB 官方規則）
     //    - 每 1 點 [力量/敏捷/智慧] 額外增加 0.5% 主屬性包含該屬性的技能傷害（多主屬性先加總再算一次額外）
@@ -5648,6 +5791,27 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         v
     };
 
+    inp.agg = agg;
+    PhaseAOutput {
+        final_str,
+        final_dex,
+        final_int,
+        main_attr_label,
+        main_attr_more_pct,
+    }
+}
+
+fn compute_phase_b_base_damage(ctx: &BuildContext, inp: &mut BuildInputs) -> PhaseBOutput {
+    let skill = &inp.skill;
+    let mut agg = std::mem::take(&mut inp.agg);
+    let offhand_locked = inp.offhand_locked;
+    let talent_eval = &inp.talent_eval;
+    let pact_eval = &inp.pact_eval;
+    let _ = pact_eval;
+    let board_eval = &inp.board_eval;
+    let all_active_texts = std::mem::take(&mut inp.all_active_texts);
+    let total_sealed_mana_pct = inp.total_sealed_mana_pct;
+    let total_sealed_life_pct = inp.total_sealed_life_pct;
     // =========================================================================
     // B. 5 元素基礎點傷 + 傷害轉化（物理→閃電→冰冷→火焰→腐蝕）+ 額外獲得屬性傷害
     // =========================================================================
@@ -6052,61 +6216,61 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
             agg.conversions[ElemIdx::Phys as usize][ElemIdx::Cold as usize].max(100.0);
     }
 
-    // 追蹤每個傷害切片：(最終元素, 歷史來源+目標元素遮罩, 最小點傷, 最大點傷)
-    // 被轉化的傷害同時享受來源與目標元素的 Inc/More 加成（且同條詞綴只加一次）
-    let build_damage_slices = |raw_min: &[f64; 5],
-                               raw_max: &[f64; 5],
-                               conversions: &[[f64; 5]; 5],
-                               gain_as_extra: &[[f64; 5]; 5]| {
-        let mut sl: Vec<(ElemIdx, u8, f64, f64)> = Vec::new();
-        for e in ElemIdx::ALL {
-            let mn = raw_min[e as usize];
-            let mx = raw_max[e as usize];
-            if mn > 0.0 || mx > 0.0 {
-                sl.push((e, e.bit(), mn, mx));
-            }
-        }
-        // 按編年史優先級 0(Phys) -> 1(Lightning) -> 2(Cold) -> 3(Fire) -> 4(Erosion) 依序轉化與額外獲得
-        for from_i in 0..5 {
-            let mut next_slices: Vec<(ElemIdx, u8, f64, f64)> = Vec::new();
-            let conv_sum: f64 = (from_i + 1..5).map(|to_i| conversions[from_i][to_i]).sum();
-            let conv_scale = if conv_sum > 100.0 { 100.0 / conv_sum } else { 1.0 };
+    let slices = build_damage_slices(&raw_elem_min, &raw_elem_max, &agg.conversions, &agg.gain_as_extra);
+    let base_flat_avg: f64 = slices.iter().map(|(_, _, mn, mx)| (mn + mx) / 2.0).sum();
 
-            for (cur_elem, mask, mn, mx) in sl {
-                if cur_elem as usize != from_i {
-                    next_slices.push((cur_elem, mask, mn, mx));
-                    continue;
-                }
-                for to_i in 0..5 {
-                    let g_pct = gain_as_extra[from_i][to_i];
-                    if g_pct > 0.0 {
-                        let to_e = ElemIdx::ALL[to_i];
-                        let r = g_pct / 100.0;
-                        next_slices.push((to_e, mask | to_e.bit(), mn * r, mx * r));
-                    }
-                }
-                let mut converted_ratio = 0.0;
-                for to_i in (from_i + 1)..5 {
-                    let c_pct = conversions[from_i][to_i] * conv_scale;
-                    if c_pct > 0.0 {
-                        let ratio = c_pct / 100.0;
-                        let to_e = ElemIdx::ALL[to_i];
-                        next_slices.push((to_e, mask | to_e.bit(), mn * ratio, mx * ratio));
-                        converted_ratio += ratio;
-                    }
-                }
-                let remain = (1.0 - converted_ratio).max(0.0);
-                if remain > 1e-6 {
-                    next_slices.push((cur_elem, mask, mn * remain, mx * remain));
-                }
-            }
-            sl = next_slices;
-        }
-        sl
-    };
-    let mut slices = build_damage_slices(&raw_elem_min, &raw_elem_max, &agg.conversions, &agg.gain_as_extra);
-    let mut base_flat_avg: f64 = slices.iter().map(|(_, _, mn, mx)| (mn + mx) / 2.0).sum();
+    inp.agg = agg;
+    inp.all_active_texts = all_active_texts;
+    PhaseBOutput {
+        three_saints_blocked_elem_levels,
+        main_skill_base_level,
+        main_skill_effective_level,
+        over20_tier1,
+        over20_tier2,
+        skill_over20_more_factor,
+        effective_added_dmg_eff,
+        skill_flat_avg,
+        raw_elem_min,
+        raw_elem_max,
+        total_added_flat_avg,
+        has_towering_presence,
+        w_cross,
+        main_is_two_handed,
+        has_conspire,
+        together_final_pct,
+        slices,
+        base_flat_avg,
+    }
+}
 
+fn apply_phase_c1_buffs_and_curses(
+    ctx: &BuildContext,
+    inp: &mut BuildInputs,
+    pa: &PhaseAOutput,
+    pb: &mut PhaseBOutput,
+    include_unverified: bool,
+) -> PhaseC1Output {
+    let skill = &inp.skill;
+    let mut agg = std::mem::take(&mut inp.agg);
+    let all_active_texts = std::mem::take(&mut inp.all_active_texts);
+    let blessing_sys = &inp.blessing_sys;
+    let fervor_sys = &inp.fervor_sys;
+    let linkage_eval = &inp.linkage_eval;
+    let ranger_dirge_aggression_active = inp.ranger_dirge_aggression_active;
+    let main_attr_more_pct = pa.main_attr_more_pct;
+    let main_is_two_handed = pb.main_is_two_handed;
+    let slices = &mut pb.slices;
+    let w_cross = &pb.w_cross;
+    let offhand_locked = inp.offhand_locked;
+    let has_towering_presence = pb.has_towering_presence;
+    let has_conspire = pb.has_conspire;
+    let together_final_pct = pb.together_final_pct;
+    let d = &ctx.defense;
+    let skill_over20_more_factor = pb.skill_over20_more_factor;
+    let over20_tier1 = pb.over20_tier1;
+    let over20_tier2 = pb.over20_tier2;
+    let main_skill_base_level = pb.main_skill_base_level;
+    let main_skill_effective_level = pb.main_skill_effective_level;
     // =========================================================================
     // C. 全域共用乘區：More（輔助 + 基礎 + 主屬性）、Taken、Crit、Double、Speed
     // =========================================================================
@@ -6216,11 +6380,13 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
                 .recent_consumed_agility_blessing,
             on_kill_attack_aggression: ctx.situational_toggles.on_kill_attack_aggression,
             think_thrice_stacks: ctx.situational_toggles.think_thrice_stacks,
+            cat_stimulant_at_cap: ctx.situational_toggles.cat_stimulant_at_cap,
+            active_entanglement_count: ctx.situational_toggles.active_entanglement_count,
         },
     );
     let curse_elem_weights: [f64; 5] = {
         let mut w = [0.0_f64; 5];
-        for (fe, _, mn, mx) in &slices {
+        for (fe, _, mn, mx) in slices.iter() {
             w[*fe as usize] += (mn + mx) * 0.5;
         }
         let sum: f64 = w.iter().sum();
@@ -6243,6 +6409,7 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
             primary_elem: skill.primary_elem,
             elem_damage_weights: curse_elem_weights,
             is_dot_focus,
+            is_two_handed: main_is_two_handed,
         },
     );
     let auto_curse_notes: Vec<String> = curse_sys.debuff_notes();
@@ -7371,6 +7538,61 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         }
     }
 
+    inp.agg = agg;
+    inp.all_active_texts = all_active_texts;
+    PhaseC1Output {
+        global_more_factor,
+        focus_blessing_max,
+        agility_blessing_max,
+        tenacity_blessing_max,
+        focus_blessing_stacks,
+        agility_blessing_stacks,
+        tenacity_blessing_stacks,
+        tenacity_dr_factor,
+        fervor_rating,
+        fervor_effect_pct,
+        dot_curse_taken_pct,
+        buffs_sys,
+        curse_sys,
+        auto_curse_notes,
+        base_taken_pct,
+        fire_cap,
+        cold_cap,
+        light_cap,
+        ero_cap,
+        fire_res_uncapped,
+        cold_res_uncapped,
+        light_res_uncapped,
+        ero_res_uncapped,
+        fire_res,
+        cold_res,
+        light_res,
+        ero_res,
+        frostbite_active,
+        frostbite_rating,
+        frostbite_hard_cap,
+        frostbite_effect_pct,
+        frostbite_cold_taken_pct,
+        freeze_active,
+        skill_base_crit_rating,
+        crit_base_src,
+        crit_base_detail,
+        cannot_frostbite,
+        frostbite_max_bonus,
+        base_speed_used,
+        effective_speed,
+    }
+}
+
+fn apply_phase_c2_spell_burst(
+    ctx: &BuildContext,
+    inp: &mut BuildInputs,
+    pc1: &PhaseC1Output,
+) -> PhaseC2Output {
+    let skill = &inp.skill;
+    let mut agg = std::mem::take(&mut inp.agg);
+    let all_active_texts = std::mem::take(&mut inp.all_active_texts);
+    let effective_speed = pc1.effective_speed;
     // =========================================================================
     // C2. 法術迸發機制結算（依火炬編年史 TLIDB 官方規則）
     //   - 法術迸發上限初始 0；至少需 1 層上限才啟動法術迸發充能
@@ -7742,6 +7964,54 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         }
     }
 
+    inp.agg = agg;
+    inp.all_active_texts = all_active_texts;
+    PhaseC2Output {
+        has_play_safe,
+        has_insatiable_greed,
+        spell_burst_max,
+        sb_charge_inc_pct,
+        sb_charge_more_pct,
+        sb_charge_speed_pct,
+        sb_charge_time_sec,
+        sb_casts_per_sec,
+        auto_spell_burst_active,
+    }
+}
+
+fn apply_phase_c3_c4_linkage_and_affliction(
+    ctx: &BuildContext,
+    inp: &mut BuildInputs,
+    pa: &PhaseAOutput,
+    pb: &mut PhaseBOutput,
+    pc1: &PhaseC1Output,
+    pc2: &PhaseC2Output,
+) -> PhaseC34Output {
+    let skill = &inp.skill;
+    let mut agg = std::mem::take(&mut inp.agg);
+    let all_active_texts = std::mem::take(&mut inp.all_active_texts);
+    let linkage_eval = &inp.linkage_eval;
+    let d = &ctx.defense;
+    let final_str = pa.final_str;
+    let final_dex = pa.final_dex;
+    let final_int = pa.final_int;
+    let effective_added_dmg_eff = pb.effective_added_dmg_eff;
+    let main_skill_effective_level = pb.main_skill_effective_level;
+    let mut raw_elem_min = pb.raw_elem_min;
+    let mut raw_elem_max = pb.raw_elem_max;
+    let mut total_added_flat_avg = pb.total_added_flat_avg;
+    let mut slices = std::mem::take(&mut pb.slices);
+    let mut base_flat_avg = pb.base_flat_avg;
+    let total_sealed_mana_pct = inp.total_sealed_mana_pct;
+    let total_sealed_life_pct = inp.total_sealed_life_pct;
+    let base_speed_used = pc1.base_speed_used;
+    let effective_speed = pc1.effective_speed;
+    let skill_base_crit_rating = pc1.skill_base_crit_rating;
+    let crit_base_src = pc1.crit_base_src.clone();
+    let crit_base_detail = pc1.crit_base_detail.clone();
+    let auto_spell_burst_active = pc2.auto_spell_burst_active;
+    let sb_casts_per_sec = pc2.sb_casts_per_sec;
+    let spell_burst_max = pc2.spell_burst_max;
     // =========================================================================
     // C3. 跨屬性連動（狂風 / 技能範圍→範圍傷害 / 移速→冷卻或攻施速 / 最大生命→護盾）與次階段防禦/資源動態縮放
     // =========================================================================
@@ -8192,6 +8462,60 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         max_pct
     };
 
+    inp.agg = agg;
+    inp.all_active_texts = all_active_texts;
+    pb.raw_elem_min = raw_elem_min;
+    pb.raw_elem_max = raw_elem_max;
+    pb.total_added_flat_avg = total_added_flat_avg;
+    pb.slices = slices;
+    pb.base_flat_avg = base_flat_avg;
+    PhaseC34Output {
+        total_speed_inc_pct,
+        speed_more_factor,
+        effective_speed,
+        base_crit_rating,
+        total_crit_rating_pct,
+        crit_rating_more_factor,
+        final_crit_rating,
+        effective_crit_chance,
+        effective_crit_chance_pct,
+        total_crit_dmg_pct,
+        crit_factor,
+        double_damage_chance_uncapped_pct,
+        double_damage_chance_pct,
+        double_damage_factor,
+        affliction_max_pct,
+    }
+}
+
+fn compute_phase_d_dps_and_subengines(
+    ctx: &BuildContext,
+    inp: &mut BuildInputs,
+    pb: &mut PhaseBOutput,
+    pc1: &PhaseC1Output,
+    pc2: &PhaseC2Output,
+    pc34: &PhaseC34Output,
+) -> PhaseDOutput {
+    let skill = &inp.skill;
+    let mut agg = std::mem::take(&mut inp.agg);
+    let all_active_texts = std::mem::take(&mut inp.all_active_texts);
+    let slices = std::mem::take(&mut pb.slices);
+    let base_flat_avg = pb.base_flat_avg;
+    let global_more_factor = pc1.global_more_factor;
+    let base_taken_pct = pc1.base_taken_pct;
+    let base_speed_used = pc1.base_speed_used;
+    let dot_curse_taken_pct = pc1.dot_curse_taken_pct;
+    let curse_sys = &pc1.curse_sys;
+    let frostbite_cold_taken_pct = pc1.frostbite_cold_taken_pct;
+    let freeze_active = pc1.freeze_active;
+    let auto_spell_burst_active = pc2.auto_spell_burst_active;
+    let sb_casts_per_sec = pc2.sb_casts_per_sec;
+    let total_speed_inc_pct = pc34.total_speed_inc_pct;
+    let speed_more_factor = pc34.speed_more_factor;
+    let effective_speed = pc34.effective_speed;
+    let crit_factor = pc34.crit_factor;
+    let double_damage_factor = pc34.double_damage_factor;
+    let affliction_max_pct = pc34.affliction_max_pct;
     // =========================================================================
     // D. 逐切片套用：Inc（加算） × More（疊乘） × 抗性與穿透
     // =========================================================================
@@ -8465,6 +8789,189 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
     );
     let estimated_minion_dps = minion_sub.estimated_dps;
 
+    inp.agg = agg;
+    inp.all_active_texts = all_active_texts;
+    pb.slices = slices;
+    PhaseDOutput {
+        eff_inc_pct,
+        eff_inc_factor,
+        eff_more_factor,
+        eff_taken_pct,
+        eff_taken_factor,
+        eff_res_factor,
+        eff_pen_pct,
+        eff_enemy_res_pct,
+        eff_lucky_damage,
+        eff_very_lucky_damage,
+        hit_min_ratio,
+        hit_max_ratio,
+        lucky_damage_mult,
+        avg_hit,
+        hit_count_per_cast,
+        dps_effective_speed,
+        estimated_dps,
+        estimated_dot_dps,
+        estimated_minion_dps,
+    }
+}
+
+fn compute_phase_e_survival_and_status(
+    ctx: &BuildContext,
+    inp: BuildInputs,
+    pa: PhaseAOutput,
+    pb: PhaseBOutput,
+    pc1: PhaseC1Output,
+    pc2: PhaseC2Output,
+    pc34: PhaseC34Output,
+    pd: PhaseDOutput,
+) -> DpsResult {
+    let BuildInputs {
+        skill,
+        mut agg,
+        offhand_locked,
+        pact_eval,
+        granted_supports,
+        all_active_texts,
+        blessing_sys,
+        fervor_sys,
+        linkage_eval,
+        trait_levels,
+        final_elixir_inc_pct,
+        final_elixir_more_mult,
+        has_pharmacology,
+        final_elixir_mult,
+        elixir_bottle_moon_active,
+        total_sealed_mana_pct,
+        total_sealed_life_pct,
+        aura_statuses,
+        ..
+    } = inp;
+    let PhaseAOutput {
+        final_str,
+        final_dex,
+        final_int,
+        main_attr_label,
+        main_attr_more_pct,
+    } = pa;
+    let PhaseBOutput {
+        skill_flat_avg,
+        total_added_flat_avg,
+        base_flat_avg,
+        main_skill_base_level,
+        main_skill_effective_level,
+        over20_tier1,
+        over20_tier2,
+        skill_over20_more_factor,
+        has_towering_presence,
+        main_is_two_handed,
+        has_conspire,
+        together_final_pct,
+        three_saints_blocked_elem_levels,
+        ..
+    } = pb;
+    let PhaseC1Output {
+        focus_blessing_max,
+        agility_blessing_max,
+        tenacity_blessing_max,
+        focus_blessing_stacks,
+        agility_blessing_stacks,
+        tenacity_blessing_stacks,
+        tenacity_dr_factor,
+        fervor_rating,
+        fervor_effect_pct,
+        buffs_sys,
+        curse_sys,
+        auto_curse_notes,
+        base_taken_pct,
+        fire_cap,
+        cold_cap,
+        light_cap,
+        ero_cap,
+        fire_res_uncapped,
+        cold_res_uncapped,
+        light_res_uncapped,
+        ero_res_uncapped,
+        fire_res,
+        cold_res,
+        light_res,
+        ero_res,
+        frostbite_active,
+        frostbite_rating,
+        frostbite_hard_cap,
+        frostbite_effect_pct,
+        frostbite_cold_taken_pct,
+        freeze_active,
+        cannot_frostbite,
+        frostbite_max_bonus,
+        ..
+    } = pc1;
+    let PhaseC2Output {
+        has_play_safe,
+        has_insatiable_greed,
+        spell_burst_max,
+        sb_charge_inc_pct,
+        sb_charge_more_pct,
+        sb_charge_speed_pct,
+        sb_charge_time_sec,
+        sb_casts_per_sec,
+        auto_spell_burst_active,
+    } = pc2;
+    let PhaseC34Output {
+        total_speed_inc_pct,
+        speed_more_factor,
+        effective_speed,
+        base_crit_rating,
+        total_crit_rating_pct,
+        crit_rating_more_factor,
+        final_crit_rating,
+        effective_crit_chance,
+        effective_crit_chance_pct,
+        total_crit_dmg_pct,
+        crit_factor,
+        double_damage_chance_uncapped_pct,
+        double_damage_chance_pct,
+        double_damage_factor,
+        affliction_max_pct,
+    } = pc34;
+    let PhaseDOutput {
+        eff_inc_pct,
+        eff_inc_factor,
+        eff_more_factor,
+        eff_taken_pct,
+        eff_taken_factor,
+        eff_res_factor,
+        eff_pen_pct,
+        eff_enemy_res_pct,
+        eff_lucky_damage,
+        eff_very_lucky_damage,
+        hit_min_ratio,
+        hit_max_ratio,
+        lucky_damage_mult,
+        avg_hit,
+        hit_count_per_cast,
+        dps_effective_speed,
+        estimated_dps,
+        estimated_dot_dps,
+        estimated_minion_dps,
+    } = pd;
+    let d = &ctx.defense;
+    let _ = (
+        main_skill_base_level,
+        main_skill_effective_level,
+        over20_tier1,
+        over20_tier2,
+        skill_over20_more_factor,
+        has_towering_presence,
+        main_is_two_handed,
+        has_conspire,
+        together_final_pct,
+        three_saints_blocked_elem_levels,
+        effective_speed,
+        final_crit_rating,
+        effective_crit_chance_pct,
+        lucky_damage_mult,
+        hit_count_per_cast,
+    );
     // =========================================================================
     // E. 生存、資源、護甲公式（依火炬編年史 TLIDB 官方公式）與 91TOB 完整屬性面板
     // =========================================================================
@@ -9004,6 +9511,10 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
 
     // Phase E 末：由 `effects::StatusDefenseSystem` 統一結算玩家與召喚物之異常／控制狀態防禦
     let prism_leg_active_max = ctx.talent_board.max_prism_legendary_active_count();
+    let dual_kismet_pair_active = pact_eval
+        .dual_status_by_node
+        .values()
+        .any(|s| *s == crate::pacts::DualKismetStatus::ActivePaired);
     let status_cond_state = crate::effects::ConditionEvalState::from_context_and_systems(
         &blessing_sys,
         &fervor_sys,
@@ -9012,7 +9523,8 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         spl_block,
         prism_leg_active_max,
         ctx.situational_toggles.clone(),
-    );
+    )
+    .with_dual_kismet_pair_active(dual_kismet_pair_active);
     let status_defense = crate::effects::StatusDefenseSystem::evaluate(
         &agg.status_effects,
         &status_cond_state,
@@ -9249,6 +9761,19 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         granted_supports,
     }
 }
+
+/// 計算完整構築 DPS 與生存面板（依 `docs/CALCULATION_ENGINE_SPEC.md` 分階段管線調度）
+pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsResult {
+    let mut inp = collect_build_inputs(ctx, include_unverified);
+    let pa = compute_phase_a_attributes(ctx, &mut inp);
+    let mut pb = compute_phase_b_base_damage(ctx, &mut inp);
+    let pc1 = apply_phase_c1_buffs_and_curses(ctx, &mut inp, &pa, &mut pb, include_unverified);
+    let pc2 = apply_phase_c2_spell_burst(ctx, &mut inp, &pc1);
+    let pc34 = apply_phase_c3_c4_linkage_and_affliction(ctx, &mut inp, &pa, &mut pb, &pc1, &pc2);
+    let pd = compute_phase_d_dps_and_subengines(ctx, &mut inp, &mut pb, &pc1, &pc2, &pc34);
+    compute_phase_e_survival_and_status(ctx, inp, pa, pb, pc1, pc2, pc34, pd)
+}
+
 
 fn pct_diff(next: f64, prev: f64) -> f64 {
     if prev <= 0.0 {
