@@ -2646,8 +2646,9 @@ fn test_shotgunning_dot_affliction_true_flame_and_minion_sentry() {
         res1.estimated_dps * 3.0
     );
 
-    // 2. 加劇 + 真實之焰（65% 加劇轉火焰擊中額外傷害）+ 持續傷害與收割子引擎
+    // 2. 加劇 + 真實之焰（65% 加劇轉火焰擊中額外傷害）+ 持續傷害與收割子引擎（Q4：須主技能具持續標籤）
     let mut dot_ctx = base.clone();
+    dot_ctx.main_skill.name = "烈焰之徑".to_string();
     dot_ctx.custom_mods_text = [
         "真實之焰",
         "+50% 加劇效果",
@@ -2658,11 +2659,11 @@ fn test_shotgunning_dot_affliction_true_flame_and_minion_sentry() {
     ]
     .join("\n");
     let res_dot = calculate_build_dps(&dot_ctx, false);
-    // 加劇上限 100 × 1.5 = 150%；真實之焰 150% × 65% = +97.5% More 火焰擊中傷害
+    // 加劇上限 100 × 1.5 = 150%；真實之焰 150% × 65% = +97.5% More；烈焰之徑含「持續」標籤再吃額外 +25% 持續傷害 → 1.975 × 1.25 = 2.46875
     assert!((res_dot.sheet.affliction_max_pct - 150.0).abs() < 1e-3);
     assert!(
-        (res_dot.buckets.more_factor - 1.975).abs() < 1e-2,
-        "真實之焰應將 150% 加劇的 65% (+97.5%) 轉為火焰擊中額外傷害，實際 ×{:.4}",
+        (res_dot.buckets.more_factor - (1.975 * 1.25)).abs() < 1e-2,
+        "真實之焰 (×1.975) × 額外 +25% 持續傷害 (×1.25) 應為 ×2.4688，實際 ×{:.4}",
         res_dot.buckets.more_factor
     );
     assert!(
@@ -2671,8 +2672,9 @@ fn test_shotgunning_dot_affliction_true_flame_and_minion_sentry() {
         res_dot.sheet.estimated_dot_dps
     );
 
-    // 3. 哨衛 + 同頻共振（角色攻施速 100% 同步至哨衛頻率）
+    // 3. 哨衛 + 同頻共振（Q4：須主技能具哨衛/召喚標籤）
     let mut sentry_ctx = base.clone();
+    sentry_ctx.main_skill.name = "聚焰之核".to_string();
     sentry_ctx.custom_mods_text = [
         "+50% 哨衛傷害",
         "+1 哨衛數量上限",
@@ -4618,4 +4620,143 @@ fn test_phase3_buffs_curses_scaling_and_linkage_domain_models() {
     assert!((link.magus_origin_effect_pct - 50.0).abs() < 1e-4);
     assert!(link.affliction.has_true_flame);
     assert!((link.affliction.max_pct - 156.0).abs() < 1e-4, "120 × 1.30 = 156%");
+}
+
+#[test]
+fn test_phase4_zero_regex_calibration_and_subengine_fixes() {
+    use tli_assistant::effects::parse_helpers::{
+        extract_effect_number_and_pct, extract_granted_supports, parse_value_cap,
+        scan_block_ratio_cap_bonus_pct,
+    };
+    use tli_assistant::effects::{
+        extract_granted_auras, scale_aura_stat_numbers, scan_sealed_mana_pct,
+        DotSubEngineResult, FrostbiteEvaluation, MinionSubEngineResult, PhantomMods,
+        WeaponCrossSlotBonuses,
+    };
+
+    // 1. 武器連動：補齊雙手武器基礎傷害、主手攻擊速度、主手附加物理點傷、不誤殺 60% 不詳饋贈
+    let w_cross = WeaponCrossSlotBonuses::scan(&[
+        "額外 +(80–90)% 雙手武器基礎傷害".to_string(),
+        "+(13–16)% 主手武器攻擊速度".to_string(),
+        "附加 60% 副手武器傷害至主手武器最終傷害".to_string(),
+        "主手武器 附加 10 - 20 點物理傷害".to_string(),
+    ]);
+    assert!((w_cross.two_handed_base_more_pct - 85.0).abs() < 1e-4);
+    assert!((w_cross.mainhand_aspd_pct - 14.5).abs() < 1e-4);
+    assert!((w_cross.offhand_to_final_pct - 60.0).abs() < 1e-4, "不可誤殺不詳饋贈 60%");
+    assert!((w_cross.mainhand_added_phys.0 - 10.0).abs() < 1e-4);
+    assert!((w_cross.mainhand_added_phys.1 - 20.0).abs() < 1e-4);
+
+    // 2. 賦予輔助：範圍等級、雙輔助合寫、非核心前綴
+    let sups = extract_granted_supports(
+        "核心技能被 (15–25) 級致盲和疾風投射輔助；戰吼技能被 (10–15) 級角鬥怒吼輔助",
+    );
+    assert_eq!(sups.len(), 3);
+    assert_eq!(sups[0].0, "致盲");
+    assert_eq!(sups[0].1, 20);
+    assert_eq!(sups[1].0, "疾風投射");
+    assert_eq!(sups[2].0, "角鬥怒吼");
+
+    // 3. apply_scaled_effect 輔助：負數上限、句首非效果數字、平值 vs %
+    assert_eq!(parse_value_cap("額外 -10% 傷害，最多 -50%"), Some(-50.0));
+    assert_eq!(extract_effect_number_and_pct("持續 4 秒，+5 暴擊值"), Some((5.0, false)));
+    assert_eq!(extract_effect_number_and_pct("- 15% 傷害"), Some((-15.0, true)));
+
+    // 4. 光環與封印：缺「你」字、排除滴露、範圍封印、安全縮放不乘秒數/米數/上限
+    let auras = extract_granted_auras(
+        "靜止時，擁有 25 級精密 再生；你擁有 20 級疾速滴露和抵抗滴露",
+    );
+    assert_eq!(auras.len(), 1);
+    assert_eq!(auras[0].0, "精密 再生");
+    assert_eq!(auras[0].1, 25);
+    assert!((scan_sealed_mana_pct("封印 (1–5)% 最大魔力") - 3.0).abs() < 1e-4);
+    let scaled = scale_aura_stat_numbers("周圍 10 米內 +10% 傷害，持續 4 秒，上限 5 層", 1.5);
+    assert!(scaled.contains("10 米") && scaled.contains("15%") && scaled.contains("4 秒") && scaled.contains("5 層"), "實際：{}", scaled);
+
+    // 5. 格擋比例上限：刀槍不入省略寫法與 [勇者] 堅韌 10 層門檻
+    assert!((scan_block_ratio_cap_bonus_pct("領域內 +15% 格擋比例與上限", 0) - 15.0).abs() < 1e-4);
+    assert!((scan_block_ratio_cap_bonus_pct("至少擁有 10 層堅韌祝福時， +5% 格擋比例上限", 9) - 0.0).abs() < 1e-4);
+    assert!((scan_block_ratio_cap_bonus_pct("至少擁有 10 層堅韌祝福時， +5% 格擋比例上限", 10) - 5.0).abs() < 1e-4);
+
+    // 6. 冰結：leg_knowledge_590 與 [第一片畸雪飄落時]
+    let (active, rating, cap, _, _, _) = FrostbiteEvaluation::evaluate(
+        &[
+            "每有 1 層聚能祝福上限， +4 冰結值上限，最多疊加 18 層".to_string(),
+            "[第一片畸雪飄落時]".to_string(),
+        ],
+        5,
+        3,
+        true,
+    );
+    assert!(active);
+    assert!((cap - 350.0).abs() < 1e-4);
+    assert!((rating - (10.0 + 20.0 + 150.0)).abs() < 1e-4);
+
+    // 7. 幻影：黏連句同時抓數量與傷害、追隨者 60 層疊乘
+    let mut ph = PhantomMods::default();
+    ph.accumulate_from_segment("+2 幻影數量額外 +(30–40)% 幻影傷害");
+    assert!((ph.count_expected - 2.0).abs() < 1e-4);
+    assert_eq!(ph.more_pct_list.len(), 1);
+    assert!((ph.more_pct_list[0] - 35.0).abs() < 1e-4);
+    let mut ph_stack = PhantomMods::default();
+    ph_stack.accumulate_from_segment("最近每擊中一次，追隨者和附近友軍額外 0.9% 幻影傷害（疊乘），至多疊加 60 層");
+    assert!((ph_stack.more_pct_list[0] - ((1.009_f64.powi(60) - 1.0) * 100.0)).abs() < 1e-3);
+
+    // 8. DoT 子引擎：根除雙算、修復「收割 0.3 秒持續傷害」、惡化傷害、Q4 獨立疊乘與標籤閘門
+    let dot_non_dot = DotSubEngineResult::evaluate(
+        &["額外 +25% 持續傷害".to_string()],
+        "法術, 投射物, 火焰",
+        100.0,
+        100.0,
+        39.0,
+        0.0,
+    );
+    assert_eq!(dot_non_dot.estimated_dps, 0.0, "Q4：非 DoT 技能不可輸出假 DoT DPS");
+    let dot_ok = DotSubEngineResult::evaluate(
+        &[
+            "額外 +25% 持續傷害".to_string(),
+            "+20% 惡化傷害".to_string(),
+            "+10% 火焰持續傷害".to_string(),
+            "收割 0.4 秒持續傷害".to_string(),
+        ],
+        "法術, 持續, 火焰",
+        100.0,
+        100.0, // ×2.0
+        39.0,  // ×1.39（獨立疊乘，非相加 2.39）
+        0.0,
+    );
+    assert!((dot_ok.inc_pct - 30.0).abs() < 1e-4, "額外 +25% 不可混入 Inc！");
+    assert_eq!(dot_ok.more_list.len(), 1);
+    assert!((dot_ok.reap_sec - 0.4).abs() < 1e-4);
+    let exp_dot = 100.0 * 1.30 * 1.25 * 2.0 * 1.39 * (1.0 + 0.4 * 0.25);
+    assert!((dot_ok.estimated_dps - exp_dot).abs() < 1e-3, "預期 {:.2}，實際 {:.2}", exp_dot, dot_ok.estimated_dps);
+
+    // 9. 召喚物／哨衛子引擎：根除雙算、「與」、魔靈最大數量上限、Q4 標籤閘門
+    let min_non = MinionSubEngineResult::evaluate(
+        &["+6% 召喚物傷害".to_string()],
+        "法術, 火焰",
+        true,
+        100.0,
+        1.0,
+        0.0,
+        1.0,
+    );
+    assert_eq!(min_non.estimated_dps, 0.0, "Q4：非召喚技能不可輸出假召喚 DPS");
+    let min_ok = MinionSubEngineResult::evaluate(
+        &[
+            "額外 +25% 哨衛傷害".to_string(),
+            "+20% 召喚物攻擊與施法速度".to_string(),
+            "+1 魔靈最大數量上限".to_string(),
+        ],
+        "法術, 哨衛",
+        true,
+        100.0,
+        1.0,
+        0.0,
+        1.0,
+    );
+    assert!((min_ok.inc_pct - 0.0).abs() < 1e-4, "額外 +25% 不可雙算進 Inc！");
+    assert_eq!(min_ok.more_list.len(), 1);
+    assert!((min_ok.speed_inc_pct - 20.0).abs() < 1e-4);
+    assert_eq!(min_ok.count_bonus, 1);
 }

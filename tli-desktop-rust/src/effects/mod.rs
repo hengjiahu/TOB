@@ -4,30 +4,56 @@
 //! 脆弱的正則與斷句字串猜測。目前第一階段完整落地 `status`（異常與控制狀態防禦），
 //! 後續可依相同骨架擴充傷害、防禦、祝福與條件縮放等子系統。
 
+pub mod aura;
 pub mod blessing;
 pub mod buffs;
 pub mod catalog;
 pub mod conditions;
 pub mod curses;
 pub mod fervor;
+pub mod frostbite;
 pub mod linkage;
+pub mod parse_helpers;
+pub mod phantom;
 pub mod scaling;
+pub mod spell_burst;
 pub mod status;
+pub mod subengines;
+pub mod weapon;
 
 use serde::{Deserialize, Serialize};
+pub use aura::{
+    extract_granted_auras, is_lich_dirge_aura_bonus, parse_comp_to_aura_ratio,
+    parse_fixed_support_mana_mult_pct, scale_aura_stat_numbers, scan_sealed_mana_pct,
+    scan_specific_aura_effects, scan_specific_aura_seal_comp,
+};
 pub use blessing::{BlessingScalingRule, BlessingState, BlessingSystem, BlessingTarget};
 pub use buffs::{AggressionQuicknessSystem, BuffKind, BuffState, BuffsEvalInput};
 pub use conditions::{discover_all_conditions, stable_condition_key, DetectedCondition, SituationalToggles};
 pub use curses::{AppliedCurse, CurseEvalInput, CurseKind, CurseSystem};
 pub use fervor::{FervorScalingRule, FervorSystem};
+pub use frostbite::FrostbiteEvaluation;
 pub use linkage::{AfflictionState, LinkageEvaluation};
+pub use phantom::PhantomMods;
 pub use scaling::{
     parse_scaling_rule, resolve_attr_value, AttrSource, ScalingKind, ScalingRule, SealResource,
     SealUnit, SkillLvScope, StatResource,
 };
+pub use spell_burst::{
+    parse_charge_speed_to_hit_more, parse_ms_cap_spell_burst_bonus, parse_solid_river_threshold_pct,
+    scan_per_sb_max_rules, scan_squidnova_cap_bonus, scan_squidnova_effect_pct,
+    scan_squidnova_more_dmg_pct, PerSbMaxRule, PerSbMaxTarget,
+};
 pub use status::{
     ConditionalStatusNote, StatusDefenseState, StatusDefenseSystem, StatusEffect, StatusGroup,
     StatusKind, StatusScope,
+};
+pub use subengines::{DotSubEngineResult, MinionSubEngineResult};
+pub use weapon::{
+    parse_base_weapon_crit, parse_base_weapon_speed, parse_fixed_weapon_crit,
+    parse_fixed_weapon_speed, parse_local_weapon_crit_pct, parse_local_weapon_damage_pct,
+    parse_local_weapon_flat_damage, parse_local_weapon_speed_pct, text_has_conspire,
+    text_has_together, WeaponCrossSlotBonuses,
 };
 
 /// 效果作用主體（嚴格隔離玩家、召喚物與敵人，避免誤套）

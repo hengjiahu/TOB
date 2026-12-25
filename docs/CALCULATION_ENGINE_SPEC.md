@@ -13,7 +13,8 @@
 |---|---|---|
 | `models.rs` | 核心資料模型：`DamageBucket`、`SkillSetup`、`GearItem`、`BuildContext`、`ParsedAffix` | 新增詞條桶、技能設定欄位（如 `hit_count_per_cast`） |
 | `ocr.rs` | 詞條正規化、多段拆行（`expand_affix_lines`）、靜態詞條解析（`parse_affix_line`）與動態縮放辨識（`is_scaling_affix_line`） | 新增靜態詞條規則、錯別字正規化、防護「同樣作用於」誤判 |
-| `calculator.rs` | 主計算管線（`calculate_build_dps`）、`CharacterSheet`、`DamageBreakdown`、`SurvivalBreakdown` 與所有動態連動／子引擎 | 新增乘區公式、祝福/戰意/激進/詛咒、跨屬性連動、DoT/召喚子引擎 |
+| `calculator.rs` | 主計算管線（`calculate_build_dps`）、`CharacterSheet`、`DamageBreakdown`、`SurvivalBreakdown`（**0 個 `Regex::new`**，全數由 `src/effects/` 驅動） | 新增乘區公式或調整管線結算順序 |
+| `effects/` | 結構化領域模型：`status`/`catalog`、`blessing`/`fervor`、`conditions`、`buffs`/`curses`、`scaling`/`linkage`、`weapon`/`aura`/`frostbite`/`spell_burst`/`phantom`/`subengines`/`parse_helpers` | 新增或校準任何遊戲機制與詞條語意 |
 | `slates.rs` | 6×6 神格石板棋盤求值（`evaluate_slate_board`）、冥王三板（審判／浸染／放逐）與 `display_text` 後備解析 | 修改石板幾何、冥王增幅/投影/激活門檻、限 1 去重 |
 | `talents.rs` / `pacts.rs` | 天賦樹、英雄特性/追憶、契靈與天命盤求值 | 調整天賦節點、追憶解鎖規則、星盤上限 |
 | `tlidb_*.rs` | 全量編年史靜態資料目錄（技能、裝備、石板、天賦、契靈、特性、侵蝕、高塔序列） | 更新賽季數值或修正 `calc_mod` 異常 |

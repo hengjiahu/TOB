@@ -8,9 +8,7 @@ use crate::slates::evaluate_slate_board;
 use crate::talents::evaluate_talent_board;
 use crate::tlidb_skills::{find_modular_affix, FULL_ACTIVE_SKILLS, FULL_SUPPORT_SKILLS};
 use crate::tlidb_traits::find_hero_trait_spec;
-use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::sync::OnceLock;
 
 /// 判斷詞條是否為武器本地屬性詞綴（保留「該裝備 / 該武器」語意，避免被 `calc_text()` 移除後誤判為全域）。
 fn is_local_gear_prefix(s: &str) -> bool {
@@ -92,25 +90,8 @@ fn effective_weapon_base_stats<'a>(weapon: &'a EquipmentItem) -> &'a str {
 /// 解析主手/副手武器的基礎暴擊值（含武器底材暴擊值與「該裝備/該武器攻擊暴擊值」本地詞條）。
 /// 依火炬編年史規則：攻擊技能的基礎暴擊值取武器面板暴擊值；若武器未標示底材暴擊值則預設 500。
 pub(crate) fn compute_weapon_crit_rating(weapon: &EquipmentItem, include_unverified: bool) -> (f64, String) {
-    static BASE_CRIT_RE: OnceLock<Regex> = OnceLock::new();
-    static LOCAL_CRIT_PCT_RE: OnceLock<Regex> = OnceLock::new();
-    static LOCAL_CRIT_FLAT_RE: OnceLock<Regex> = OnceLock::new();
-    let re = BASE_CRIT_RE.get_or_init(|| {
-        Regex::new(r"(?i)(\d+(?:\.\d+)?)\s*(?:暴[擊击]值|爆[擊击]值|Critical Strike Rating)").unwrap()
-    });
-    let pct_re = LOCAL_CRIT_PCT_RE.get_or_init(|| {
-        Regex::new(r"([+-]?\s*\d+(?:\.\d+)?)\s*%\s*(?:該|该)(?:裝備|装备|武器)(?:攻擊|攻击)?(?:暴[擊击]|爆[擊击])值").unwrap()
-    });
-    let flat_re = LOCAL_CRIT_FLAT_RE.get_or_init(|| {
-        Regex::new(r"([+-]?\s*\d+(?:\.\d+)?)\s*(?:該|该)(?:裝備|装备|武器)(?:攻擊|攻击)?(?:暴[擊击]|爆[擊击])值").unwrap()
-    });
-
     let eff_base = effective_weapon_base_stats(weapon);
-    let base_from_stats = re
-        .captures(eff_base)
-        .and_then(|c| c.get(1))
-        .and_then(|m| m.as_str().parse::<f64>().ok())
-        .unwrap_or(500.0);
+    let base_from_stats = crate::effects::parse_base_weapon_crit(eff_base).unwrap_or(500.0);
 
     let mut local_flat = 0.0;
     let mut local_pct = 0.0;
@@ -119,18 +100,12 @@ pub(crate) fn compute_weapon_crit_rating(weapon: &EquipmentItem, include_unverif
             if !is_local_gear_prefix(&line) {
                 continue;
             }
-            let mut matched_pct = false;
-            for cap in pct_re.captures_iter(&line) {
-                if let Ok(v) = cap[1].replace(' ', "").parse::<f64>() {
-                    local_pct += v;
-                    matched_pct = true;
-                }
-            }
-            if !matched_pct {
-                for cap in flat_re.captures_iter(&line) {
-                    if let Ok(v) = cap[1].replace(' ', "").parse::<f64>() {
-                        local_flat += v;
-                    }
+            if let Some(v) = crate::effects::parse_local_weapon_crit_pct(&line) {
+                local_pct += v;
+            } else if let Some(v) = crate::effects::parse_base_weapon_crit(&line) {
+                let n = crate::effects::weapon::normalize_weapon_text(&line);
+                if n.contains("該裝備") || n.contains("該武器") {
+                    local_flat += v;
                 }
             }
         }
@@ -165,26 +140,13 @@ pub(crate) fn compute_weapon_crit_rating(weapon: &EquipmentItem, include_unverif
     (weapon_crit, detail)
 }
 
-/// 解析武器底材的攻擊速度並套用「該裝備/該武器攻擊速度」本地加成。
+/// 解析武器底材的攻擊速度並套用「該裝備/該武器攻擊速度」本地加成（零 Regex）。
 pub(crate) fn compute_weapon_attack_speed(weapon: &EquipmentItem) -> Option<(f64, String)> {
-    static BASE_ASPD_RE: OnceLock<Regex> = OnceLock::new();
-    static LOCAL_ASPD_RE: OnceLock<Regex> = OnceLock::new();
-    let base_re = BASE_ASPD_RE.get_or_init(|| {
-        Regex::new(r"(?i)(\d+(?:\.\d+)?)\s*(?:攻[擊击]速度|Attack Speed)").unwrap()
-    });
-    let local_re = LOCAL_ASPD_RE.get_or_init(|| {
-        Regex::new(r"([+-]?\s*\d+(?:\.\d+)?)\s*%\s*(?:該|该)(?:裝備|装备|武器)攻[擊击]速度").unwrap()
-    });
-    let base_speed = base_re
-        .captures(effective_weapon_base_stats(weapon))
-        .and_then(|c| c.get(1))
-        .and_then(|m| m.as_str().parse::<f64>().ok())?;
+    let base_speed = crate::effects::parse_base_weapon_speed(effective_weapon_base_stats(weapon))?;
     let mut local_pct = 0.0;
     for line in weapon_raw_affix_lines(weapon) {
-        for cap in local_re.captures_iter(&line) {
-            if let Ok(v) = cap[1].replace(' ', "").parse::<f64>() {
-                local_pct += v;
-            }
+        if let Some(v) = crate::effects::parse_local_weapon_speed_pct(&line) {
+            local_pct += v;
         }
     }
     let final_speed = (base_speed * (1.0 + local_pct / 100.0)).max(0.01);
@@ -196,41 +158,15 @@ pub(crate) fn compute_weapon_attack_speed(weapon: &EquipmentItem) -> Option<(f64
     Some((final_speed, detail))
 }
 
-/// 解析單把武器的「本地基礎點傷（底材＋本地附加）」與「本地 % 加成」及本地附加均值（供合謀併入主手基礎池後再乘主手本地 %）。
+/// 解析單把武器的「本地基礎點傷（底材＋本地附加）」與「本地 % 加成」及本地附加均值（供合謀併入主手基礎池後再乘主手本地 %，零 Regex）。
 pub(crate) fn compute_weapon_base_and_local_pct(
     weapon: &EquipmentItem,
 ) -> ([(f64, f64); 5], [f64; 5], f64) {
-    static BASE_DMG_RE: OnceLock<Regex> = OnceLock::new();
-    static LOCAL_FLAT_RE: OnceLock<Regex> = OnceLock::new();
-    static LOCAL_PCT_RE: OnceLock<Regex> = OnceLock::new();
-    let base_re = BASE_DMG_RE.get_or_init(|| {
-        Regex::new(r"(\d+(?:\.\d+)?)\s*[-–~]\s*(\d+(?:\.\d+)?)\s*(?:該裝備|该装备|該武器|该武器)?(物理|閃電|闪电|冰冷|火焰|腐蝕|腐蚀)[傷伤]害").unwrap()
-    });
-    let flat_re = LOCAL_FLAT_RE.get_or_init(|| {
-        Regex::new(r"(?:該|该)(?:裝備|装备|武器)附加\s*(\d+(?:\.\d+)?)\s*[-–~]\s*(\d+(?:\.\d+)?)\s*(?:點|点)?(物理|閃電|闪电|冰冷|火焰|腐蝕|腐蚀)[傷伤]害").unwrap()
-    });
-    let pct_re = LOCAL_PCT_RE.get_or_init(|| {
-        Regex::new(r"([+-]?\s*\d+(?:\.\d+)?)\s*%\s*(?:該|该)(?:裝備|装备|武器)(物理|元素|閃電|闪电|冰冷|火焰|腐蝕|腐蚀)[傷伤]害").unwrap()
-    });
-
-    let elem_idx = |name: &str| -> Option<usize> {
-        match name {
-            "物理" => Some(ElemIdx::Phys as usize),
-            "閃電" | "闪电" => Some(ElemIdx::Lightning as usize),
-            "冰冷" => Some(ElemIdx::Cold as usize),
-            "火焰" => Some(ElemIdx::Fire as usize),
-            "腐蝕" | "腐蚀" => Some(ElemIdx::Erosion as usize),
-            _ => None,
-        }
-    };
-
     let mut dmg = [(0.0_f64, 0.0_f64); 5];
-    for cap in base_re.captures_iter(effective_weapon_base_stats(weapon)) {
-        if let Some(i) = elem_idx(&cap[3]) {
-            let mn = cap[1].parse::<f64>().unwrap_or(0.0);
-            let mx = cap[2].parse::<f64>().unwrap_or(mn);
-            dmg[i].0 += mn;
-            dmg[i].1 += mx;
+    for seg in effective_weapon_base_stats(weapon).split(|c| c == '\n' || c == '；' || c == ';') {
+        if let Some((e, mn, mx)) = crate::effects::parse_local_weapon_flat_damage(seg) {
+            dmg[e as usize].0 += mn;
+            dmg[e as usize].1 += mx;
         }
     }
 
@@ -240,23 +176,18 @@ pub(crate) fn compute_weapon_base_and_local_pct(
         if !is_local_gear_prefix(&line) {
             continue;
         }
-        for cap in flat_re.captures_iter(&line) {
-            if let Some(i) = elem_idx(&cap[3]) {
-                let mn = cap[1].parse::<f64>().unwrap_or(0.0);
-                let mx = cap[2].parse::<f64>().unwrap_or(mn);
-                dmg[i].0 += mn;
-                dmg[i].1 += mx;
+        if let Some((e, mn, mx)) = crate::effects::parse_local_weapon_flat_damage(&line) {
+            let n = crate::effects::weapon::normalize_weapon_text(&line);
+            if n.contains("該裝備附加") || n.contains("該武器附加") {
+                dmg[e as usize].0 += mn;
+                dmg[e as usize].1 += mx;
                 local_flat_sum += (mn + mx) / 2.0;
             }
         }
-        for cap in pct_re.captures_iter(&line) {
-            if let Ok(v) = cap[1].replace(' ', "").parse::<f64>() {
-                if &cap[2] == "元素" {
-                    local_pct[ElemIdx::Lightning as usize] += v;
-                    local_pct[ElemIdx::Cold as usize] += v;
-                    local_pct[ElemIdx::Fire as usize] += v;
-                } else if let Some(i) = elem_idx(&cap[2]) {
-                    local_pct[i] += v;
+        if let Some((mask, v)) = crate::effects::parse_local_weapon_damage_pct(&line) {
+            for e in ElemIdx::ALL {
+                if (mask & e.bit()) != 0 {
+                    local_pct[e as usize] += v;
                 }
             }
         }
@@ -315,116 +246,49 @@ pub fn compute_effective_weapon_panel(
     let talent_eval = evaluate_talent_board(&preview_ctx.talent_board);
     let board_eval = evaluate_slate_board(&preview_ctx.slate_board);
 
-    static MAINHAND_MORE_RE: OnceLock<Regex> = OnceLock::new();
-    let mainhand_more_re = MAINHAND_MORE_RE.get_or_init(|| {
-        Regex::new(r"[額额]外\s*\+?(\d+(?:\.\d+)?)\s*%\s*主手武器[傷伤]害").unwrap()
-    });
-    static OFFHAND_MORE_RE: OnceLock<Regex> = OnceLock::new();
-    let offhand_more_re = OFFHAND_MORE_RE.get_or_init(|| {
-        Regex::new(r"[額额]外\s*\+?(\d+(?:\.\d+)?)\s*%\s*副手武器基[礎础][傷伤]害").unwrap()
-    });
-    static OFFHAND_TO_FINAL_RE: OnceLock<Regex> = OnceLock::new();
-    let offhand_to_final_re = OFFHAND_TO_FINAL_RE.get_or_init(|| {
-        Regex::new(r"附加\s*(\d+(?:\.\d+)?)\s*%\s*副手武器[傷伤]害至主手武器最[終终][傷伤]害").unwrap()
-    });
-    static MAINHAND_CRIT_PCT_RE: OnceLock<Regex> = OnceLock::new();
-    let mainhand_crit_pct_re = MAINHAND_CRIT_PCT_RE.get_or_init(|| {
-        Regex::new(r"([+-]?\s*\d+(?:\.\d+)?)\s*%\s*主手武器(?:攻擊|攻击)?(?:暴[擊击]|爆[擊击])值").unwrap()
-    });
-    static FIXED_ASPD_RE: OnceLock<Regex> = OnceLock::new();
-    let fixed_aspd_re = FIXED_ASPD_RE.get_or_init(|| {
-        Regex::new(r"武器攻[擊击]速度固定[為为]\s*(\d+(?:\.\d+)?)").unwrap()
-    });
-    static FIXED_CRIT_RE: OnceLock<Regex> = OnceLock::new();
-    let fixed_crit_re = FIXED_CRIT_RE.get_or_init(|| {
-        Regex::new(r"武器(?:暴[擊击]|爆[擊击])值固定[為为]\s*(\d+(?:\.\d+)?)").unwrap()
-    });
+    let w_cross = crate::effects::WeaponCrossSlotBonuses::scan(&all_active_texts);
+    let mainhand_more_pct = w_cross.mainhand_more_pct
+        + if preview_weapon.is_two_handed {
+            w_cross.two_handed_base_more_pct
+        } else {
+            0.0
+        };
+    let offhand_more_pct = w_cross.offhand_more_pct;
+    let mainhand_crit_pct = w_cross.mainhand_crit_pct;
+    let fixed_weapon_speed = w_cross.fixed_weapon_speed;
+    let fixed_weapon_crit = w_cross.fixed_weapon_crit;
 
-    let mainhand_more_vals: Vec<f64> = all_active_texts
-        .iter()
-        .flat_map(|t| mainhand_more_re.captures_iter(t))
-        .filter_map(|c| c[1].parse::<f64>().ok())
-        .collect();
-    let mainhand_more_pct = (product_more(&mainhand_more_vals) - 1.0) * 100.0;
-    let offhand_more_vals: Vec<f64> = all_active_texts
-        .iter()
-        .flat_map(|t| offhand_more_re.captures_iter(t))
-        .filter_map(|c| c[1].parse::<f64>().ok())
-        .collect();
-    let offhand_more_pct = (product_more(&offhand_more_vals) - 1.0) * 100.0;
-    let mainhand_crit_pct: f64 = all_active_texts
-        .iter()
-        .flat_map(|t| mainhand_crit_pct_re.captures_iter(t))
-        .filter_map(|c| c[1].replace(' ', "").parse::<f64>().ok())
-        .sum();
-    let fixed_weapon_speed: Option<f64> = all_active_texts
-        .iter()
-        .flat_map(|t| fixed_aspd_re.captures_iter(t))
-        .filter_map(|c| c[1].parse::<f64>().ok())
-        .last();
-    let fixed_weapon_crit: Option<f64> = all_active_texts
-        .iter()
-        .flat_map(|t| fixed_crit_re.captures_iter(t))
-        .filter_map(|c| c[1].parse::<f64>().ok())
-        .last();
-
-    let text_has_conspire = |t: &str| -> bool {
-        t.contains("合謀")
-            || t.contains("合谋")
-            || t.contains("附加 100% 副手武器傷害至主手武器基礎傷害")
-            || t.contains("附加 100% 副手武器伤害至主手武器基础伤害")
-    };
-    let text_has_together = |t: &str| -> bool {
-        t.contains("刀鋒行者·合力")
-            || t.contains("刀锋行者·合力")
-            || t.contains("[合力]")
-            || t.contains("【合力】")
-            || t.trim() == "合力"
-            || t.contains("附加 60% 副手武器傷害至主手武器最終傷害")
-            || t.contains("附加 60% 副手武器伤害至主手武器最终伤害")
-    };
-
-    let has_conspire = all_active_texts.iter().any(|t| text_has_conspire(t))
-        || talent_eval
-            .entries
-            .iter()
-            .any(|(src, txt)| text_has_conspire(src) || text_has_conspire(txt))
-        || board_eval
-            .active_entries
-            .iter()
-            .any(|e| text_has_conspire(&e.display_text) || text_has_conspire(&e.source_label))
-        || preview_ctx
-            .slates
-            .iter()
-            .filter(|s| s.enabled)
-            .any(|s| s.affixes.iter().any(|a| text_has_conspire(&a.raw_text)));
-
-    let has_together_60 = all_active_texts.iter().any(|t| text_has_together(t))
+    let has_conspire = w_cross.has_conspire
         || talent_eval.entries.iter().any(|(src, txt)| {
-            src.ends_with("合力") || src.contains("·合力") || text_has_together(txt)
+            crate::effects::text_has_conspire(src) || crate::effects::text_has_conspire(txt)
+        })
+        || board_eval.active_entries.iter().any(|e| {
+            crate::effects::text_has_conspire(&e.display_text)
+                || crate::effects::text_has_conspire(&e.source_label)
+        })
+        || preview_ctx.slates.iter().filter(|s| s.enabled).any(|s| {
+            s.affixes
+                .iter()
+                .any(|a| crate::effects::text_has_conspire(&a.raw_text))
+        });
+
+    let has_together_60 = w_cross.has_together
+        || talent_eval.entries.iter().any(|(src, txt)| {
+            src.ends_with("合力") || src.contains("·合力") || crate::effects::text_has_together(txt)
         })
         || board_eval.active_entries.iter().any(|e| {
             e.talent_id.as_deref() == Some("core_hunting_297")
                 || e.source_label.contains("合力")
-                || text_has_together(&e.display_text)
+                || crate::effects::text_has_together(&e.display_text)
         })
-        || preview_ctx
-            .slates
-            .iter()
-            .filter(|s| s.enabled)
-            .any(|s| s.affixes.iter().any(|a| text_has_together(&a.raw_text)));
+        || preview_ctx.slates.iter().filter(|s| s.enabled).any(|s| {
+            s.affixes
+                .iter()
+                .any(|a| crate::effects::text_has_together(&a.raw_text))
+        });
 
-    let mut extra_final_offhand_pct = 0.0_f64;
-    for t in &all_active_texts {
-        for cap in offhand_to_final_re.captures_iter(t) {
-            if let Ok(v) = cap[1].parse::<f64>() {
-                if (v - 60.0).abs() > 0.01 {
-                    extra_final_offhand_pct += v;
-                }
-            }
-        }
-    }
-    let together_final_pct = (if has_together_60 { 60.0 } else { 0.0 }) + extra_final_offhand_pct;
+    let together_final_pct =
+        (if has_together_60 { 60.0 } else { 0.0 }) + w_cross.offhand_to_final_pct;
 
     let (local_dmg, _) = compute_weapon_damage(preview_weapon, 0.0);
     let (local_crit_rating, _) = compute_weapon_crit_rating(preview_weapon, true);
@@ -507,20 +371,12 @@ pub fn compute_effective_weapon_panel(
     }
 }
 
-/// 偵測裝備、高塔序列、天賦、神格石板、追憶、特性與自訂詞條中是否啟用「核心技能被 X 級的 Y 輔助」（保留來源標籤）。
+/// 偵測裝備、高塔序列、天賦、神格石板、追憶、特性與自訂詞條中是否啟用「核心技能/戰吼技能 被 X 級的 Y 輔助」（零 Regex，支援雙輔助與範圍等級）。
 fn extract_granted_core_supports_with_source(items: &[(String, String)]) -> Vec<(String, u32, String)> {
-    static GRANTED_SUP_RE: OnceLock<Regex> = OnceLock::new();
-    let re = GRANTED_SUP_RE.get_or_init(|| {
-        Regex::new(r"核心技能被\s*(\d+)\s*(?:等?[級级])的?\s*([^\s；;，,。、（）()]+?)\s*[輔辅]助").unwrap()
-    });
     let mut out = Vec::new();
     for (source, block) in items {
-        for cap in re.captures_iter(block) {
-            let lv = cap[1].parse::<u32>().unwrap_or(10);
-            let name = cap[2].trim().to_string();
-            if !name.is_empty() {
-                out.push((name, lv, source.clone()));
-            }
+        for (name, lv, _cond) in crate::effects::parse_helpers::extract_granted_supports(block) {
+            out.push((name, lv, source.clone()));
         }
     }
     out
@@ -695,7 +551,7 @@ impl ElemIdx {
         }
     }
 
-    fn bit(self) -> u8 {
+    pub(crate) fn bit(self) -> u8 {
         1u8 << (self as u8)
     }
 }
@@ -897,17 +753,19 @@ pub fn support_level_seal_and_aura_params(
         out.local_comp += (15.0 + 0.5 * lv) / 100.0;
         handled_comp = true;
     } else if norm == "多則能成" || norm == "精密多則能成" || norm == "多则能成" || norm == "精密多则能成" {
-        let per_aura = if is_precise {
-            (7.0 + 0.2 * (lv - 20.0)).max(1.0)
-        } else {
-            (6.0 + 0.2 * (lv - 20.0)).max(1.0)
-        };
+        // TLIDB 官方原文（tlidb_skills.rs:475）：+6% 光環效果，上限 5 層
+        let per_aura = (6.0 + 0.2 * (lv - 20.0)).max(1.0);
         out.local_aura_eff_pct += per_aura * (enabled_aura_count.min(5) as f64);
         handled_aura_eff = true;
     } else if norm == "律己" || norm == "精密律己" {
-        let base_lv20 = if is_precise { 14.0 } else { 8.0 };
+        // TLIDB 官方原文（tlidb_skills.rs:476）：精密 律己 +35% 魔力封印補償；額外 -19% 光環效果
+        let base_lv20 = if is_precise { 35.0 } else { 8.0 };
         let comp_pct = (base_lv20 + 0.5 * (lv - 20.0)).max(0.5);
         out.local_comp += comp_pct / 100.0;
+        if is_precise {
+            out.local_aura_eff_pct += -19.0;
+            handled_aura_eff = true;
+        }
         handled_comp = true;
     }
 
@@ -3155,34 +3013,13 @@ fn apply_scaled_effect(
     scale_factor: f64,
     skill: &SkillProfile,
 ) -> bool {
-    static STACK_CAP_RE: OnceLock<Regex> = OnceLock::new();
-    let stack_cap_re = STACK_CAP_RE.get_or_init(|| {
-        Regex::new(r"(?:最多|上限|最高)(?:疊加|叠加)?\s*(\d+(?:\.\d+)?)\s*(?:層|层|次)").unwrap()
-    });
-    static FLAT_ADD_RE: OnceLock<Regex> = OnceLock::new();
-    let flat_add_re = FLAT_ADD_RE.get_or_init(|| {
-        Regex::new(r"(?:法術|攻擊)?附加\s*(\d+(?:\.\d+)?)\s*[-~–到至]\s*(\d+(?:\.\d+)?)\s*[點点]?").unwrap()
-    });
-    static FIRST_VAL_RE: OnceLock<Regex> = OnceLock::new();
-    let val_re = FIRST_VAL_RE.get_or_init(|| {
-        Regex::new(r"([+-]?\d+(?:\.\d+)?)(%)?").unwrap()
-    });
-    static CAP_RE: OnceLock<Regex> = OnceLock::new();
-    let cap_re = CAP_RE.get_or_init(|| {
-        Regex::new(r"(?:上限|最多|最高|至多)(?:為|为|額外|额外)?\s*\+?(\d+(?:\.\d+)?)%?").unwrap()
-    });
-
-    // 先處理「最多疊加 N 層」層數上限，並將該段移除避免被 value cap_re 誤截成數值上限
-    let stacks = if let Some(sc) = stack_cap_re.captures(eff) {
-        if let Ok(max_s) = sc[1].parse::<f64>() {
-            stacks.min(max_s)
-        } else {
-            stacks
-        }
+    // 先處理「最多疊加 N 層」層數上限，並將該段移除避免被 value cap 誤截成數值上限（零 Regex）
+    let (stack_cap_opt, eff_stripped) = crate::effects::parse_helpers::strip_stack_cap(eff);
+    let stacks = if let Some(max_s) = stack_cap_opt {
+        stacks.min(max_s)
     } else {
         stacks
     };
-    let eff_stripped = stack_cap_re.replace_all(eff, "");
 
     // 若單行包含多段逗號分隔效果（例如「+5 法術爆擊值， +10% 法術爆擊值」），逐段獨立套用
     let raw_parts: Vec<&str> = eff_stripped
@@ -3252,52 +3089,51 @@ fn apply_scaled_effect(
         return false;
     }
 
-    // 優先攔截動態附加點傷（例如「每 10 點力量，附加 3 - 5 點火焰傷害」），避免誤計入 Inc%
+    // 優先攔截動態附加點傷（零 Regex）
     if eff_norm.contains("附加") {
-        if let Some(fc) = flat_add_re.captures(&eff_norm) {
-            if let (Ok(v_min), Ok(v_max)) = (fc[1].parse::<f64>(), fc[2].parse::<f64>()) {
-                let add_min = v_min * scale_factor * stacks;
-                let add_max = v_max * scale_factor * stacks;
-                let target_elems: Vec<ElemIdx> = if elem_mask == 0x1F {
-                    vec![skill.primary_elem]
-                } else {
-                    ElemIdx::ALL
-                        .into_iter()
-                        .filter(|e| (elem_mask & e.bit()) != 0)
-                        .collect()
-                };
-                for e in &target_elems {
-                    agg.added_flat[*e as usize].0 += add_min;
-                    agg.added_flat[*e as usize].1 += add_max;
-                }
-                let avg = (add_min + add_max) * 0.5 * (target_elems.len() as f64);
-                agg.sources.flat.push(BucketSourceItem {
-                    source: src,
-                    detail: format!("{}（{:.0} 層）", line, stacks),
-                    value_text: format!("+{:.0} - {:.0}（均傷 +{:.1}）", add_min, add_max, avg),
-                });
-                agg.active_affix_count += 1;
-                return true;
+        if let Some((v_min, v_max)) = crate::effects::parse_helpers::parse_flat_damage_range(&eff_norm) {
+            let add_min = v_min * scale_factor * stacks;
+            let add_max = v_max * scale_factor * stacks;
+            let target_elems: Vec<ElemIdx> = if elem_mask == 0x1F {
+                vec![skill.primary_elem]
+            } else {
+                ElemIdx::ALL
+                    .into_iter()
+                    .filter(|e| (elem_mask & e.bit()) != 0)
+                    .collect()
+            };
+            for e in &target_elems {
+                agg.added_flat[*e as usize].0 += add_min;
+                agg.added_flat[*e as usize].1 += add_max;
             }
+            let avg = (add_min + add_max) * 0.5 * (target_elems.len() as f64);
+            agg.sources.flat.push(BucketSourceItem {
+                source: src,
+                detail: format!("{}（{:.0} 層）", line, stacks),
+                value_text: format!("+{:.0} - {:.0}（均傷 +{:.1}）", add_min, add_max, avg),
+            });
+            agg.active_affix_count += 1;
+            return true;
         }
     }
 
-    let Some(vc) = val_re.captures(&eff_norm) else {
+    let Some((raw_per_stack, val_is_pct)) =
+        crate::effects::parse_helpers::extract_effect_number_and_pct(&eff_norm)
+    else {
         return false;
     };
-    let per_stack: f64 = match vc[1].parse::<f64>() {
-        Ok(v) => v * scale_factor,
-        Err(_) => return false,
-    };
+    let per_stack = raw_per_stack * scale_factor;
     let mut total = per_stack * stacks;
-    if let Some(cc) = cap_re.captures(&eff_norm) {
-        if let Ok(cap_v) = cc[1].parse::<f64>() {
-            let cap_scaled = cap_v * scale_factor;
-            if total > 0.0 {
-                total = total.min(cap_scaled);
-            } else if total < 0.0 {
-                total = total.max(-cap_scaled);
+    if let Some(cap_v) = crate::effects::parse_helpers::parse_value_cap(&eff_norm) {
+        let cap_scaled = cap_v * scale_factor;
+        if cap_scaled < 0.0 {
+            if total < cap_scaled {
+                total = cap_scaled;
             }
+        } else if total > 0.0 {
+            total = total.min(cap_scaled);
+        } else if total < 0.0 {
+            total = total.max(-cap_scaled);
         }
     }
     let is_more = eff_norm.contains("額外") || eff_norm.contains("额外");
@@ -3316,7 +3152,7 @@ fn apply_scaled_effect(
             });
         }
         if eff_norm.contains("暴擊值") || eff_norm.contains("暴击值") {
-            if eff_norm.contains('%') {
+            if val_is_pct {
                 if is_more {
                     agg.more_crit_rating_pct.push(total);
                 } else {
@@ -4527,19 +4363,10 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
     let mut hercules_threshold: Option<u32> = None;
     let mut scutum_threshold: Option<u32> = None;
     {
-        static CONSTELLATION_RE: OnceLock<Regex> = OnceLock::new();
-        let cre = CONSTELLATION_RE.get_or_init(|| {
-            Regex::new(r"至少[擁拥]有\s*(?:\(\d+[–-](\d+)\)|(\d+))\s*[層层](寶瓶座|宝瓶座|武仙座|盾牌座)[時时]").unwrap()
-        });
         for block in &all_active_texts {
-            for cap in cre.captures_iter(block) {
-                let req = cap
-                    .get(1)
-                    .or_else(|| cap.get(2))
-                    .and_then(|m| m.as_str().parse::<u32>().ok())
-                    .unwrap_or(8);
-                match &cap[3] {
-                    "寶瓶座" | "宝瓶座" => {
+            if let Some((req, star)) = crate::effects::parse_helpers::parse_constellation_requirement(block) {
+                match star {
+                    "寶瓶座" => {
                         aquarius_threshold = Some(aquarius_threshold.map_or(req, |old| old.min(req)));
                     }
                     "武仙座" => {
@@ -5026,63 +4853,42 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
     // (光環資料, 固定等級) — 遊戲規則：「你擁有 X 級…」屬於固定等級，不吃技能等級加成
     let mut granted_auras: Vec<(&'static crate::tlidb_skills::PassiveSkillEntry, u32)> = Vec::new();
     {
-        static COMP_TO_AURA_RE: OnceLock<Regex> = OnceLock::new();
-        let comp_to_aura_re = COMP_TO_AURA_RE.get_or_init(|| {
-            Regex::new(r"每\s*\+?(\d+(?:\.\d+)?)%\s*魔力封印[補补][償偿]\s*[,，]\s*\+?(\d+(?:\.\d+)?)%\s*光[環环]效果").unwrap()
-        });
-        static SPEC_AURA_EFF_RE: OnceLock<Regex> = OnceLock::new();
-        let spec_aura_eff_re = SPEC_AURA_EFF_RE.get_or_init(|| {
-            Regex::new(r"([+-]?\d+(?:\.\d+)?)%\s*([^\s+＋\-，,;；\d]{2,8})光[環环]效果").unwrap()
-        });
-        static GRANTED_AURA_RE: OnceLock<Regex> = OnceLock::new();
-        let granted_aura_re = GRANTED_AURA_RE.get_or_init(|| {
-            Regex::new(r"你擁有\s*\(?(\d+)(?:[–\-~](\d+))?\)?\s*級\s*(精密\s*[^\s，,;；\n]+|[^\s，,;；\n]+)").unwrap()
-        });
+        let mut spec_map = std::collections::HashMap::<String, f64>::new();
+        let mut spec_seal_comp_map = std::collections::HashMap::<String, f64>::new();
+        let mut has_lich_dirge = false;
 
         for block in &all_active_texts {
+            if crate::effects::is_lich_dirge_aura_bonus(block) {
+                has_lich_dirge = true;
+            }
             for seg in block.split(|c| c == '；' || c == ';' || c == '\n') {
                 let seg = seg.trim();
                 if seg.is_empty() {
                     continue;
                 }
-                if let Some(caps) = comp_to_aura_re.captures(seg) {
-                    if let (Ok(step), Ok(gain)) = (caps[1].parse::<f64>(), caps[2].parse::<f64>()) {
-                        if step > 0.0 && agg.sealed_mana_comp_pct > 0.0 {
-                            let stacks = (agg.sealed_mana_comp_pct / step).floor();
-                            let bonus = stacks * gain;
-                            if bonus.abs() > 1e-6 {
-                                let sealed_comp_pct = agg.sealed_mana_comp_pct;
-                                agg.aura_effect_pct += bonus;
-                                push_stat_src(
-                                    &mut agg,
-                                    "光環效果",
-                                    "動態縮放:魔力封印補償",
-                                    seg,
-                                    format!(
-                                        "+{:.1}% (封印補償 {:.0}% ÷ {:.0}% × {:.0}%)",
-                                        bonus, sealed_comp_pct, step, gain
-                                    ),
-                                );
-                            }
+                if let Some((step, gain)) = crate::effects::parse_comp_to_aura_ratio(seg) {
+                    if step > 0.0 && agg.sealed_mana_comp_pct > 0.0 {
+                        let stacks = (agg.sealed_mana_comp_pct / step).floor();
+                        let bonus = stacks * gain;
+                        if bonus.abs() > 1e-6 {
+                            let sealed_comp_pct = agg.sealed_mana_comp_pct;
+                            agg.aura_effect_pct += bonus;
+                            push_stat_src(
+                                &mut agg,
+                                "光環效果",
+                                "動態縮放:魔力封印補償",
+                                seg,
+                                format!(
+                                    "+{:.1}% (封印補償 {:.0}% ÷ {:.0}% × {:.0}%)",
+                                    bonus, sealed_comp_pct, step, gain
+                                ),
+                            );
                         }
                     }
                 }
-                for caps in spec_aura_eff_re.captures_iter(seg) {
-                    if let Ok(v) = caps[1].parse::<f64>() {
-                        let target_kw = caps[2].trim().to_string();
-                        if !target_kw.is_empty() && !target_kw.contains("的") && !target_kw.contains("額外") {
-                            specific_aura_effs.push((target_kw, v));
-                        }
-                    }
-                }
-                for caps in granted_aura_re.captures_iter(seg) {
-                    let lv = caps
-                        .get(2)
-                        .or_else(|| caps.get(1))
-                        .and_then(|m| m.as_str().parse::<u32>().ok())
-                        .unwrap_or(20)
-                        .max(1);
-                    let raw_name = caps[3].trim();
+                crate::effects::scan_specific_aura_effects(seg, &mut spec_map);
+                crate::effects::scan_specific_aura_seal_comp(seg, &mut spec_seal_comp_map);
+                for (raw_name, lv, _is_cond) in crate::effects::extract_granted_auras(seg) {
                     let norm = raw_name.replace(' ', "");
                     if let Some(entry) = crate::tlidb_skills::FULL_PASSIVE_SKILLS
                         .iter()
@@ -5097,6 +4903,42 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
                 }
             }
         }
+        for (k, v) in spec_map {
+            specific_aura_effs.push((k, v));
+        }
+        if has_lich_dirge {
+            let non_exc_sup_count = ctx
+                .passive_skills
+                .iter()
+                .filter(|p| p.enabled)
+                .flat_map(|p| p.supports.iter().flatten())
+                .filter(|s| {
+                    !s.name.contains("觸媒")
+                        && !s.name.contains("華貴")
+                        && !s.name.contains("崇高")
+                })
+                .count()
+                + ctx
+                    .main_skill
+                    .support_names
+                    .iter()
+                    .filter(|n| {
+                        !n.contains("觸媒") && !n.contains("華貴") && !n.contains("崇高")
+                    })
+                    .count();
+            let lich_bonus = ((non_exc_sup_count as f64) * 2.0).min(50.0);
+            if lich_bonus > 0.0 {
+                agg.aura_effect_pct += lich_bonus;
+                push_stat_src(
+                    &mut agg,
+                    "光環效果",
+                    "巫妖的悼言",
+                    &format!("每裝備 1 個非專屬輔助技能 +2%（{} 個，上限 50%）", non_exc_sup_count),
+                    format!("+{:.0}%", lich_bonus),
+                );
+            }
+        }
+        let _ = spec_seal_comp_map;
     }
 
     // 7. Passive / Aura Skills (with Sealed Mana / Life Compensation & Aura Effect)
@@ -5104,30 +4946,23 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
     let mut total_sealed_life_pct = 0.0_f64;
     let mut aura_statuses: Vec<PassiveAuraStatus> = Vec::new();
 
-    // 裝備/詞綴直接封印魔力（如「不軌律」：封印 10% 最大魔力，獲得慾求無厭）
+    // 裝備/詞綴直接封印魔力（零 Regex，支援 `(1–5)%` 範圍與 100% clamp）
     {
-        static GEAR_SEAL_MANA_RE: OnceLock<Regex> = OnceLock::new();
-        let re = GEAR_SEAL_MANA_RE.get_or_init(|| {
-            Regex::new(r"封印\s*(\d+(?:\.\d+)?)%\s*最大魔力").unwrap()
-        });
         let global_comp = agg.sealed_mana_comp_pct / 100.0;
         for block in &all_active_texts {
             for seg in block.split(|c| c == '；' || c == ';' || c == '\n') {
                 let seg = seg.trim();
-                if let Some(caps) = re.captures(seg) {
-                    if let Ok(base_pct) = caps[1].parse::<f64>() {
-                        if base_pct > 0.0 {
-                            let actual = base_pct / (1.0 + global_comp).max(0.05);
-                            total_sealed_mana_pct += actual;
-                            push_stat_src(
-                                &mut agg,
-                                "已封印魔力",
-                                "裝備/詞綴",
-                                seg,
-                                format!("{:.1}%", actual),
-                            );
-                        }
-                    }
+                let base_pct = crate::effects::scan_sealed_mana_pct(seg);
+                if base_pct > 0.0 {
+                    let actual = base_pct / (1.0 + global_comp).max(0.05);
+                    total_sealed_mana_pct = (total_sealed_mana_pct + actual).min(100.0);
+                    push_stat_src(
+                        &mut agg,
+                        "已封印魔力",
+                        "裝備/詞綴",
+                        seg,
+                        format!("{:.1}%", actual),
+                    );
                 }
             }
         }
@@ -5148,74 +4983,41 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         .count();
     let enabled_aura_count = slot_enabled_aura_count + extra_granted_aura_count;
 
-
+    // 修復舊版過度縮放：絕不將秒數、米數、層數、等級、固定上限誤乘光環倍率
     let scale_aura_text = |raw: &str, mult: f64| -> String {
         if (mult - 1.0).abs() < 1e-4 {
             return raw.to_string();
         }
-        let mut out_parts: Vec<String> = Vec::new();
-        for seg in raw.split(|c| c == '；' || c == ';' || c == '\n') {
-            let seg = seg.trim();
-            if seg.is_empty() {
-                continue;
-            }
-            if seg.contains("不受光環效果影響") {
-                out_parts.push(seg.to_string());
-                continue;
-            }
-            let mut scaled = String::with_capacity(seg.len() + 8);
-            let chars: Vec<char> = seg.chars().collect();
-            let mut i = 0;
-            while i < chars.len() {
-                if chars[i].is_ascii_digit() {
-                    let start = i;
-                    while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.') {
-                        i += 1;
-                    }
-                    let num_str: String = chars[start..i].iter().collect();
-                    if let Ok(v) = num_str.parse::<f64>() {
-                        let s = if v.fract().abs() < 1e-6 && (v * mult).fract().abs() < 1e-2 {
-                            format!("{:.0}", v * mult)
-                        } else {
-                            format!("{:.2}", v * mult)
-                        };
-                        scaled.push_str(&s);
-                    } else {
-                        scaled.push_str(&num_str);
-                    }
+        raw.split(|c| c == '；' || c == ';' || c == '\n')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|seg| {
+                if seg.contains("不受光環效果影響") {
+                    seg.to_string()
                 } else {
-                    scaled.push(chars[i]);
-                    i += 1;
+                    crate::effects::scale_aura_stat_numbers(seg, mult)
                 }
-            }
-            out_parts.push(scaled);
-        }
-        out_parts.join("；")
+            })
+            .collect::<Vec<_>>()
+            .join("；")
     };
 
-    // 偵測「輔助技能魔力倍率固定為 X%」（如 巫妖·獨闢蹊徑 95%、巫妖的悼言 88%）
-    // 依官方編年史：被動技能實際魔力封印 = 初始魔力封印 / (1 + 魔力封印補償) × ∏(輔助技能魔力倍率)
+    // 偵測「輔助技能魔力倍率固定為 X%」（如 巫妖·獨闢蹊徑 95%、巫妖的悼言 88%，零 Regex）
     let fixed_support_mana_mult: Option<(f64, String)> = {
-        static FIXED_SUP_MANA_RE: OnceLock<Regex> = OnceLock::new();
-        let re = FIXED_SUP_MANA_RE.get_or_init(|| {
-            Regex::new(r"[輔辅]助技能魔力倍率固定[為为]\s*(\d+(?:\.\d+)?)%").unwrap()
-        });
         let mut best: Option<(f64, String)> = None;
         for block in &all_active_texts {
-            if let Some(caps) = re.captures(block) {
-                if let Ok(pct) = caps[1].parse::<f64>() {
-                    if pct > 0.0 {
-                        let mult = pct / 100.0;
-                        let label = if block.contains("巫妖的悼言") {
-                            format!("巫妖的悼言 固定 {:.0}%", pct)
-                        } else if block.contains("獨闢蹊徑") || block.contains("独辟蹊径") {
-                            format!("獨闢蹊徑 固定 {:.0}%", pct)
-                        } else {
-                            format!("固定 {:.0}%", pct)
-                        };
-                        if best.as_ref().map(|(m, _)| mult < *m).unwrap_or(true) {
-                            best = Some((mult, label));
-                        }
+            if let Some(pct) = crate::effects::parse_fixed_support_mana_mult_pct(block) {
+                if pct > 0.0 {
+                    let mult = pct / 100.0;
+                    let label = if block.contains("巫妖的悼言") {
+                        format!("巫妖的悼言 固定 {:.0}%", pct)
+                    } else if block.contains("獨闢蹊徑") || block.contains("独辟蹊径") {
+                        format!("獨闢蹊徑 固定 {:.0}%", pct)
+                    } else {
+                        format!("固定 {:.0}%", pct)
+                    };
+                    if best.as_ref().map(|(m, _)| mult < *m).unwrap_or(true) {
+                        best = Some((mult, label));
                     }
                 }
             }
@@ -5751,111 +5553,64 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
             .any(|s| s.affixes.iter().any(|a| text_has_towering_presence(&a.raw_text)))
         || text_has_towering_presence(&ctx.custom_mods_text);
 
-    static MAINHAND_MORE_RE: OnceLock<Regex> = OnceLock::new();
-    let mainhand_more_re = MAINHAND_MORE_RE.get_or_init(|| {
-        Regex::new(r"[額额]外\s*\+?(\d+(?:\.\d+)?)\s*%\s*主手武器[傷伤]害").unwrap()
-    });
-    static OFFHAND_MORE_RE: OnceLock<Regex> = OnceLock::new();
-    let offhand_more_re = OFFHAND_MORE_RE.get_or_init(|| {
-        Regex::new(r"[額额]外\s*\+?(\d+(?:\.\d+)?)\s*%\s*副手武器基[礎础][傷伤]害").unwrap()
-    });
-    static OFFHAND_TO_FINAL_RE: OnceLock<Regex> = OnceLock::new();
-    let offhand_to_final_re = OFFHAND_TO_FINAL_RE.get_or_init(|| {
-        Regex::new(r"附加\s*(\d+(?:\.\d+)?)\s*%\s*副手武器[傷伤]害至主手武器最[終终][傷伤]害").unwrap()
-    });
+    // 主副手武器連動（由 `effects::WeaponCrossSlotBonuses` 統一掃描，零 Regex）
+    let w_cross = crate::effects::WeaponCrossSlotBonuses::scan(&all_active_texts);
+    let main_is_two_handed = ctx
+        .equipped
+        .get(&GearSlot::WeaponMain)
+        .map(|w| w.is_two_handed)
+        .unwrap_or(false);
+    let mainhand_more_pct = w_cross.mainhand_more_pct
+        + if main_is_two_handed {
+            w_cross.two_handed_base_more_pct
+        } else {
+            0.0
+        };
+    let offhand_more_pct = w_cross.offhand_more_pct;
 
-    let mainhand_more_vals: Vec<f64> = all_active_texts
-        .iter()
-        .flat_map(|t| mainhand_more_re.captures_iter(t))
-        .filter_map(|c| c[1].parse::<f64>().ok())
-        .collect();
-    let mainhand_more_pct = (product_more(&mainhand_more_vals) - 1.0) * 100.0;
-    let offhand_more_vals: Vec<f64> = all_active_texts
-        .iter()
-        .flat_map(|t| offhand_more_re.captures_iter(t))
-        .filter_map(|c| c[1].parse::<f64>().ok())
-        .collect();
-    let offhand_more_pct = (product_more(&offhand_more_vals) - 1.0) * 100.0;
+    let has_conspire = w_cross.has_conspire
+        || talent_eval.entries.iter().any(|(src, txt)| {
+            crate::effects::text_has_conspire(src) || crate::effects::text_has_conspire(txt)
+        })
+        || board_eval.active_entries.iter().any(|e| {
+            crate::effects::text_has_conspire(&e.display_text)
+                || crate::effects::text_has_conspire(&e.source_label)
+        })
+        || ctx.slates.iter().filter(|s| s.enabled).any(|s| {
+            s.affixes
+                .iter()
+                .any(|a| crate::effects::text_has_conspire(&a.raw_text))
+        });
 
-    let text_has_conspire = |t: &str| -> bool {
-        t.contains("合謀")
-            || t.contains("合谋")
-            || t.contains("附加 100% 副手武器傷害至主手武器基礎傷害")
-            || t.contains("附加 100% 副手武器伤害至主手武器基础伤害")
-    };
-    let text_has_together = |t: &str| -> bool {
-        t.contains("刀鋒行者·合力")
-            || t.contains("刀锋行者·合力")
-            || t.contains("[合力]")
-            || t.contains("【合力】")
-            || t.trim() == "合力"
-            || t.contains("附加 60% 副手武器傷害至主手武器最終傷害")
-            || t.contains("附加 60% 副手武器伤害至主手武器最终伤害")
-    };
-
-    let has_conspire = all_active_texts.iter().any(|t| text_has_conspire(t))
-        || talent_eval
-            .entries
-            .iter()
-            .any(|(src, txt)| text_has_conspire(src) || text_has_conspire(txt))
-        || board_eval
-            .active_entries
-            .iter()
-            .any(|e| text_has_conspire(&e.display_text) || text_has_conspire(&e.source_label))
-        || ctx
-            .slates
-            .iter()
-            .filter(|s| s.enabled)
-            .any(|s| s.affixes.iter().any(|a| text_has_conspire(&a.raw_text)));
-
-    let has_together_60 = all_active_texts.iter().any(|t| text_has_together(t))
-        || talent_eval
-            .entries
-            .iter()
-            .any(|(src, txt)| {
-                src.ends_with("合力") || src.contains("·合力") || text_has_together(txt)
-            })
+    let has_together_60 = w_cross.has_together
+        || talent_eval.entries.iter().any(|(src, txt)| {
+            src.ends_with("合力") || src.contains("·合力") || crate::effects::text_has_together(txt)
+        })
         || board_eval.active_entries.iter().any(|e| {
             e.talent_id.as_deref() == Some("core_hunting_297")
                 || e.source_label.contains("合力")
-                || text_has_together(&e.display_text)
+                || crate::effects::text_has_together(&e.display_text)
         })
-        || ctx
-            .slates
-            .iter()
-            .filter(|s| s.enabled)
-            .any(|s| s.affixes.iter().any(|a| text_has_together(&a.raw_text)));
-
-    // 斷腕等額外非 60% 的「附加 X% 副手武器傷害至主手武器最終傷害」可與合力疊加
-    let mut extra_final_offhand_pct = 0.0_f64;
-    for t in &all_active_texts {
-        for cap in offhand_to_final_re.captures_iter(t) {
-            if let Ok(v) = cap[1].parse::<f64>() {
-                if (v - 60.0).abs() > 0.01 {
-                    extra_final_offhand_pct += v;
-                }
-            }
-        }
-    }
-    let together_final_pct = (if has_together_60 { 60.0 } else { 0.0 }) + extra_final_offhand_pct;
-
-    if !ctx.main_skill.is_spell && mainhand_more_pct.abs() > 1e-6 {
-        agg.more_mods.push(ElemModEntry {
-            elem_mask: 0x1F,
-            value_pct: mainhand_more_pct,
-            group_key: None,
+        || ctx.slates.iter().filter(|s| s.enabled).any(|s| {
+            s.affixes
+                .iter()
+                .any(|a| crate::effects::text_has_together(&a.raw_text))
         });
-        agg.sources.more.push(BucketSourceItem {
-            source: "主手武器傷害".to_string(),
-            detail: format!("高塔序列/裝備：額外 {:+.1}% 主手武器傷害", mainhand_more_pct),
-            value_text: format!("×{:.3}", (1.0 + mainhand_more_pct / 100.0).max(0.0)),
-        });
-    }
 
-    // 攻擊技能基礎傷害：依火炬編年史規則，攻擊技能以武器傷害 × 技能傷害倍率 (effective_added_dmg_eff) 為基礎點傷
+    // 修正舊版誤殺不詳饋贈侵蝕上限 60% 的問題：合力與裝備詞條皆正常加總
+    let together_final_pct =
+        (if has_together_60 { 60.0 } else { 0.0 }) + w_cross.offhand_to_final_pct;
+
+    // 攻擊技能基礎傷害：依 Q1 決策，mainhand_more_pct / two_handed_base_more_pct 僅放大主手武器本地基礎傷害
+    // （不再錯進全域 agg.more_mods 放大飾品/技能附加點傷），與武器面板與法術盛氣凌人分支一致！
     if !ctx.main_skill.is_spell {
         if let Some(main_w) = ctx.equipped.get(&GearSlot::WeaponMain) {
-            let (mut main_dmg, main_detail) = compute_weapon_damage(main_w, 0.0);
+            let (mut main_dmg, main_detail) = compute_weapon_damage(main_w, mainhand_more_pct);
+            if w_cross.mainhand_added_phys.0 > 0.0 || w_cross.mainhand_added_phys.1 > 0.0 {
+                let mh_mult = (1.0 + mainhand_more_pct / 100.0).max(0.0);
+                main_dmg[ElemIdx::Phys as usize].0 += w_cross.mainhand_added_phys.0 * mh_mult;
+                main_dmg[ElemIdx::Phys as usize].1 += w_cross.mainhand_added_phys.1 * mh_mult;
+            }
             let off_computed = if !offhand_locked {
                 ctx.equipped
                     .get(&GearSlot::WeaponOff)
@@ -5865,15 +5620,23 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
                 None
             };
             let mut note_parts: Vec<String> = Vec::new();
+            if mainhand_more_pct.abs() > 1e-6 {
+                note_parts.push(format!("主手/雙手基礎 {:+.1}%", mainhand_more_pct));
+            }
             if has_conspire {
                 if let Some((off_dmg, off_detail)) = &off_computed {
                     let (mut main_base, main_local_pct, _) = compute_weapon_base_and_local_pct(main_w);
+                    let mh_mult = (1.0 + mainhand_more_pct / 100.0).max(0.0);
                     for i in 0..5 {
                         main_base[i].0 += off_dmg[i].0;
                         main_base[i].1 += off_dmg[i].1;
-                        let scale = (1.0 + main_local_pct[i] / 100.0).max(0.0);
+                        let scale = (1.0 + main_local_pct[i] / 100.0).max(0.0) * mh_mult;
                         main_dmg[i].0 = main_base[i].0 * scale;
                         main_dmg[i].1 = main_base[i].1 * scale;
+                    }
+                    if w_cross.mainhand_added_phys.0 > 0.0 || w_cross.mainhand_added_phys.1 > 0.0 {
+                        main_dmg[ElemIdx::Phys as usize].0 += w_cross.mainhand_added_phys.0 * mh_mult;
+                        main_dmg[ElemIdx::Phys as usize].1 += w_cross.mainhand_added_phys.1 * mh_mult;
                     }
                     note_parts.push(format!("合謀 +100% 副手至基礎 {}", off_detail));
                 }
@@ -5885,7 +5648,7 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
                         main_dmg[i].0 += off_dmg[i].0 * ratio;
                         main_dmg[i].1 += off_dmg[i].1 * ratio;
                     }
-                    note_parts.push(format!("合力/斷腕 +{:.0}% 副手至最終 {}", together_final_pct, off_detail));
+                    note_parts.push(format!("合力/不詳饋贈 +{:.0}% 副手至最終 {}", together_final_pct, off_detail));
                 }
             } else if !has_conspire {
                 // 常規雙持武器輪替攻擊：取主副手武器平均傷害（若副手為盾牌則 off_computed 為 None，不影響主手）
@@ -6938,121 +6701,43 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         }
     }
 
-    // 冰結 (Frostbite) 與 冰封 (Freeze) 計算（依火炬編年史 TLIDB SS11–SS14 官方規則）：
-    // - 基礎冰結值 = 10，預設上限 120（冰結之心·雪上加霜可突破至 150 / 200）
-    // - 每有 1 點冰結值，敵人額外 +1% 受到的冰冷傷害（受 冰結效果 Inc/More 放大）
-    // - 冰結值達到 100 點時，進入【冰封】狀態
-    static FROSTBITE_MAX_RE: OnceLock<Regex> = OnceLock::new();
-    let frostbite_max_re = FROSTBITE_MAX_RE.get_or_init(|| {
-        Regex::new(r"([+-]?\s*\d+(?:\.\d+)?)\s*冰結值\s*上限").unwrap()
-    });
-    static FROSTBITE_EFF_RE: OnceLock<Regex> = OnceLock::new();
-    let frostbite_eff_re = FROSTBITE_EFF_RE.get_or_init(|| {
-        Regex::new(r"(額外\s*)?([+-]?\s*\d+(?:\.\d+)?)\s*%\s*冰結效果").unwrap()
-    });
-    let mut cannot_frostbite = false;
-    let mut frostbite_hard_cap = 120.0_f64;
-    let mut frostbite_max_bonus = 0.0_f64;
-    let mut frostbite_eff_inc_pct = 0.0_f64;
-    let mut frostbite_eff_more_mult = 1.0_f64;
-    let mut has_explicit_frostbite_source = false;
-    let mut has_prophet_dirge_fb = false;
-
-    for block in &all_active_texts {
-        if block.contains("無法造成冰結") || block.contains("无法造成冰结") {
-            cannot_frostbite = true;
-        }
-        if block.contains("冰結值可以突破最大上限") || block.contains("冰結值可突破最大上限") {
-            if block.contains("200") {
-                frostbite_hard_cap = frostbite_hard_cap.max(200.0);
-            } else if block.contains("150") {
-                frostbite_hard_cap = frostbite_hard_cap.max(150.0);
-            }
-        }
-        if block.contains("施加冰結")
-            || block.contains("造成冰結")
-            || block.contains("使敵人冰結")
-            || block.contains("敵人被冰結")
-            || block.contains("冰結機率")
-            || block.contains("凍傷")
-            || block.contains("凜冽冰凍")
-            || block.contains("先知的悼言")
-            || block.contains("冰結之心")
-        {
-            has_explicit_frostbite_source = true;
-        }
-        if block.contains("先知的悼言") && block.contains("冰結值上限") {
-            has_prophet_dirge_fb = true;
-        }
-        for line in block.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if !trimmed.contains("每有") && !trimmed.contains("每造成") {
-                for caps in frostbite_max_re.captures_iter(trimmed) {
-                    if let Ok(v) = caps[1].replace(' ', "").parse::<f64>() {
-                        frostbite_max_bonus += v;
-                    }
-                }
-            }
-            for caps in frostbite_eff_re.captures_iter(trimmed) {
-                if let Ok(v) = caps[2].replace(' ', "").parse::<f64>() {
-                    if caps.get(1).is_some() {
-                        frostbite_eff_more_mult *= (1.0 + v / 100.0).max(0.0);
-                    } else {
-                        frostbite_eff_inc_pct += v;
-                    }
-                }
-            }
-        }
-    }
-    for act in &ctx.active_skills {
-        if act.enabled
-            && (act.name.contains("寒霜地面")
-                || act.name.contains("冰環術")
-                || act.name.contains("極寒衝擊")
-                || act.name.contains("冰錐術"))
-        {
-            has_explicit_frostbite_source = true;
-        }
-        if act.enabled {
-            for s in act.supports.iter().flatten() {
-                if s.name.contains("凜冽冰凍") {
-                    has_explicit_frostbite_source = true;
-                }
-            }
-        }
-    }
-    for p in &ctx.passive_skills {
-        if p.enabled && p.name.contains("寒冰貫注") {
-            has_explicit_frostbite_source = true;
-        }
-    }
-    if has_prophet_dirge_fb {
-        let mut elem_types = 0usize;
-        for e in ElemIdx::ALL {
-            if slices.iter().any(|(fe, _, mn, mx)| *fe == e && (mn + mx) > 0.0) {
-                elem_types += 1;
-            }
-        }
-        frostbite_max_bonus += (elem_types.max(1) as f64) * 20.0;
-    }
-
+    // 冰結 (Frostbite) 與 冰封 (Freeze) 計算（由 `effects::FrostbiteEvaluation` 驅動，零 Regex）
     let has_cold_output = skill.primary_elem == ElemIdx::Cold
         || slices.iter().any(|(e, _, mn, mx)| *e == ElemIdx::Cold && (mn + mx) > 0.0);
-    let frostbite_rating = (10.0 + frostbite_max_bonus).clamp(0.0, frostbite_hard_cap);
-    let frostbite_active = !cannot_frostbite
-        && (has_explicit_frostbite_source || (frostbite_max_bonus > 0.0 && has_cold_output));
-    let freeze_active = frostbite_active && frostbite_rating >= 100.0;
-    let frostbite_effect_mult =
-        (1.0 + frostbite_eff_inc_pct / 100.0).max(0.0) * frostbite_eff_more_mult;
-    let frostbite_effect_pct = (frostbite_effect_mult - 1.0) * 100.0;
-    let frostbite_cold_taken_pct = if frostbite_active {
-        frostbite_rating * frostbite_effect_mult
-    } else {
-        0.0
-    };
+    let active_enemy_status_count = curse_sys.active_curses.len() + usize::from(has_cold_output);
+    let (
+        frostbite_active,
+        mut frostbite_rating,
+        frostbite_hard_cap,
+        frostbite_effect_pct,
+        mut frostbite_cold_taken_pct,
+        mut freeze_active,
+    ) = crate::effects::FrostbiteEvaluation::evaluate(
+        &all_active_texts,
+        focus_blessing_max,
+        active_enemy_status_count,
+        has_cold_output,
+    );
+    let frostbite_effect_mult = (1.0 + frostbite_effect_pct / 100.0).max(0.0);
+    let cannot_frostbite = all_active_texts
+        .iter()
+        .any(|b| b.contains("無法造成冰結") || b.contains("无法造成冰结"));
+    let frostbite_max_bonus = (frostbite_rating - 10.0).max(0.0);
+    if all_active_texts
+        .iter()
+        .any(|b| b.contains("先知的悼言") && b.contains("冰結值上限"))
+        && frostbite_active
+    {
+        let elem_types = ElemIdx::ALL
+            .iter()
+            .filter(|e| slices.iter().any(|(fe, _, mn, mx)| fe == *e && (mn + mx) > 0.0))
+            .count()
+            .max(1);
+        frostbite_rating =
+            (frostbite_rating + (elem_types as f64) * 20.0).clamp(0.0, frostbite_hard_cap);
+        frostbite_cold_taken_pct = frostbite_rating * frostbite_effect_mult;
+        freeze_active = frostbite_rating >= 100.0;
+    }
 
     if frostbite_cold_taken_pct > 0.0 {
         let freeze_note = if freeze_active { "；已觸發【冰封】" } else { "" };
@@ -7107,16 +6792,21 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
     //       特例【盛氣凌人】（異度稜鏡／神格石板）：附加主手武器暴擊值的 75% 至法術技能基礎暴擊值；
     //       最終暴擊值 = (基礎暴擊值 + 基礎暴擊值加成) × (1 + 暴擊值%加算) × Π(1 + 額外暴擊值%)；
     //       最終暴擊率(%) = (基礎暴擊值合計 / 100) × (1 + 暴擊值%加算) × Π(1 + 額外暴擊值%) = 最終暴擊值 / 100，上限 100%）
-    // 群魔之手等裝備詞條：+(24–32)% 主手武器暴擊值
-    static MAINHAND_CRIT_PCT_RE: OnceLock<Regex> = OnceLock::new();
-    let mainhand_crit_pct_re = MAINHAND_CRIT_PCT_RE.get_or_init(|| {
-        Regex::new(r"([+-]?\s*\d+(?:\.\d+)?)\s*%\s*主手武器(?:攻擊|攻击)?(?:暴[擊击]|爆[擊击])值").unwrap()
-    });
-    let mainhand_crit_pct: f64 = all_active_texts
-        .iter()
-        .flat_map(|t| mainhand_crit_pct_re.captures_iter(t))
-        .filter_map(|c| c[1].replace(' ', "").parse::<f64>().ok())
-        .sum();
+    // 群魔之手等裝備詞條：主手武器暴擊值（由 `w_cross.mainhand_crit_pct` 權威提供，零 Regex）
+    let mainhand_crit_pct = w_cross.mainhand_crit_pct;
+    // Q2：雙持武器且無合謀/合力時，攻速與暴擊值亦取主副手平均
+    let is_regular_dual_wield = !ctx.main_skill.is_spell
+        && !offhand_locked
+        && !has_conspire
+        && together_final_pct <= 0.0
+        && ctx
+            .equipped
+            .get(&GearSlot::WeaponOff)
+            .map(|ow| {
+                let (d, _) = compute_weapon_damage(ow, 0.0);
+                d.iter().any(|&(mn, mx)| mn > 0.0 || mx > 0.0)
+            })
+            .unwrap_or(false);
 
     let (skill_base_crit_rating, crit_base_src, crit_base_detail) = if ctx.main_skill.is_spell {
         if has_towering_presence {
@@ -7157,11 +6847,22 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
             (fixed_c, format!("主手武器:{}", weapon.name), format!("武器暴擊值固定為 {:.0}", fixed_c))
         } else {
             let (base_w, mut w_detail) = compute_weapon_crit_rating(weapon, include_unverified);
-            let w_crit = (base_w * (1.0 + mainhand_crit_pct / 100.0)).max(0.0);
+            let main_c = (base_w * (1.0 + mainhand_crit_pct / 100.0)).max(0.0);
             if mainhand_crit_pct.abs() > 1e-6 {
                 w_detail.push_str(&format!(" × (1{:+.0}% 主手武器暴擊值)", mainhand_crit_pct));
             }
-            (w_crit, format!("主手武器:{}", weapon.name), w_detail)
+            if is_regular_dual_wield {
+                if let Some(off_w) = ctx.equipped.get(&GearSlot::WeaponOff) {
+                    let off_c = compute_weapon_crit_rating(off_w, include_unverified).0;
+                    let avg_c = (main_c + off_c) * 0.5;
+                    w_detail.push_str(&format!("；雙持輪替均攤副手 {:.0} → {:.0}", off_c, avg_c));
+                    (avg_c, format!("雙持武器:{}/{}", weapon.name, off_w.name), w_detail)
+                } else {
+                    (main_c, format!("主手武器:{}", weapon.name), w_detail)
+                }
+            } else {
+                (main_c, format!("主手武器:{}", weapon.name), w_detail)
+            }
         }
     } else {
         (
@@ -7172,15 +6873,27 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
     };
     // 暴擊乘區與雙倍傷害移至 C3（後置動態縮放，如至臻冥王法術等級暴擊縮放）之後結算，避免漏計後置縮放詞綴
 
-    // Attack / Cast Speed（Inc 加算 × More 疊乘）
+    // Attack / Cast Speed（Inc 加算 × More 疊乘，含 Q2 雙持攻速平均與主手武器攻擊速度）
     let total_speed_inc_pct = ctx.baseline.increased_speed_pct + agg.speed_pct;
     let speed_more_factor = product_more(&agg.more_speed_pct);
     let base_speed_used = if !skill.is_spell {
         agg.fixed_weapon_speed.unwrap_or_else(|| {
-            ctx.equipped
+            let main_s = ctx
+                .equipped
                 .get(&GearSlot::WeaponMain)
                 .and_then(|w| compute_weapon_attack_speed(w).map(|(s, _)| s))
                 .unwrap_or(ctx.main_skill.base_speed)
+                * (1.0 + w_cross.mainhand_aspd_pct / 100.0).max(0.1);
+            if is_regular_dual_wield {
+                if let Some(off_s) = ctx
+                    .equipped
+                    .get(&GearSlot::WeaponOff)
+                    .and_then(|w| compute_weapon_attack_speed(w).map(|(s, _)| s))
+                {
+                    return (main_s + off_s) * 0.5;
+                }
+            }
+            main_s
         })
     } else {
         ctx.main_skill.base_speed
@@ -7362,12 +7075,8 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         .iter()
         .any(|b| b.contains("法術迸發上限減半") || b.contains("法术迸发上限减半"));
 
-    // 冰海漣漪：移動速度不高於基礎值的 (200~280)% 時，法術迸發上限 +1
+    // 冰海漣漪：移動速度不高於基礎值的 (200~280)% 時，法術迸發上限 +1（零 Regex）
     {
-        static ICE_SEA_BURST_RE: OnceLock<Regex> = OnceLock::new();
-        let re = ICE_SEA_BURST_RE.get_or_init(|| {
-            Regex::new(r"移[動动]速度不高於基[礎础]值的\s*(\d+(?:\.\d+)?)%\s*[時时][，,]?\s*法[術术]迸[發发]上限\s*\+(\d+)").unwrap()
-        });
         let cur_ms_pct_of_base = if let Some(fixed_ms) = agg.fixed_move_speed_pct {
             fixed_ms
         } else {
@@ -7376,18 +7085,16 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         for block in &all_active_texts {
             for seg in block.split(|c| c == '；' || c == ';' || c == '\n') {
                 let seg = seg.trim();
-                if let Some(caps) = re.captures(seg) {
-                    if let (Ok(cap_pct), Ok(add_n)) = (caps[1].parse::<f64>(), caps[2].parse::<i32>()) {
-                        if cur_ms_pct_of_base <= cap_pct + 1e-4 {
-                            agg.spell_burst_max += add_n;
-                            push_stat_src(
-                                &mut agg,
-                                "法術迸發上限",
-                                "冰海漣漪",
-                                &format!("{}（當前移速 {:.0}% ≤ {:.0}%）", seg, cur_ms_pct_of_base, cap_pct),
-                                format!("{:+}", add_n),
-                            );
-                        }
+                if let Some((cap_pct, add_n)) = crate::effects::parse_ms_cap_spell_burst_bonus(seg) {
+                    if cur_ms_pct_of_base <= cap_pct + 1e-4 {
+                        agg.spell_burst_max += add_n;
+                        push_stat_src(
+                            &mut agg,
+                            "法術迸發上限",
+                            "冰海漣漪",
+                            &format!("{}（當前移速 {:.0}% ≤ {:.0}%）", seg, cur_ms_pct_of_base, cap_pct),
+                            format!("{:+}", add_n),
+                        );
                     }
                 }
             }
@@ -7407,25 +7114,8 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         );
     }
 
-    // 彩墨朵朵（魷型大爆發）：
-    // 編年史官方規則：消耗法術迸發時，若至少擁有 4 層法術迸發上限，獲得 1 層魷型大爆發
-    //   - 魷型大爆發基礎：法術迸發施放的技能額外 +16% 擊中傷害（吃 +25%/+50% 魷型大爆發效果）
-    //   - Lv.3–4：額外 +4% 法術傷害；Lv.5–6：額外 +8% 法術傷害
-    //   - Lv.6：擁有魷型大爆發時，法術迸發上限 +1
+    // 彩墨朵朵（魷型大爆發，由 `effects::spell_burst` 驅動，零 Regex）
     {
-        static SQUID_EFF_RE: OnceLock<Regex> = OnceLock::new();
-        let squid_eff_re = SQUID_EFF_RE.get_or_init(|| {
-            Regex::new(r"\+?(\d+(?:\.\d+)?)%\s*[魷鱿]型大爆[發发]\s*效果").unwrap()
-        });
-        static SQUID_SPELL_MORE_RE: OnceLock<Regex> = OnceLock::new();
-        let squid_spell_more_re = SQUID_SPELL_MORE_RE.get_or_init(|| {
-            Regex::new(r"[擁拥]有\s*[魷鱿]型大爆[發发]\s*[時时][，,]?\s*(?:[額额]外)\s*\+?(\d+(?:\.\d+)?)%\s*法[術术][傷伤]害").unwrap()
-        });
-        static SQUID_MAX_ADD_RE: OnceLock<Regex> = OnceLock::new();
-        let squid_max_add_re = SQUID_MAX_ADD_RE.get_or_init(|| {
-            Regex::new(r"[擁拥]有\s*[魷鱿]型大爆[發发]\s*[時时][，,]?\s*法[術术]迸[發发]\s*上限\s*\+(\d+)").unwrap()
-        });
-
         let mut has_squidnova_source = false;
         let mut squidnova_eff_pct = 0.0_f64;
         let mut squidnova_spell_more_pct = 0.0_f64;
@@ -7438,24 +7128,14 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
                     continue;
                 }
                 if seg.contains("魷型大爆發") || seg.contains("鱿型大爆發") || seg.contains("鱿型大爆发") {
-                    if seg.contains("獲得") || seg.contains("获得") {
+                    if seg.contains("獲得 1 層") || seg.contains("獲得魷型") || seg.contains("获得 1 层") {
                         has_squidnova_source = true;
                     }
-                    if let Some(caps) = squid_eff_re.captures(seg) {
-                        if let Ok(v) = caps[1].parse::<f64>() {
-                            squidnova_eff_pct = squidnova_eff_pct.max(v);
-                        }
-                    }
-                    if let Some(caps) = squid_spell_more_re.captures(seg) {
-                        if let Ok(v) = caps[1].parse::<f64>() {
-                            squidnova_spell_more_pct = squidnova_spell_more_pct.max(v);
-                        }
-                    }
-                    if let Some(caps) = squid_max_add_re.captures(seg) {
-                        if let Ok(v) = caps[1].parse::<i32>() {
-                            squidnova_burst_max_add = squidnova_burst_max_add.max(v);
-                        }
-                    }
+                    squidnova_eff_pct = squidnova_eff_pct.max(crate::effects::scan_squidnova_effect_pct(seg));
+                    squidnova_spell_more_pct =
+                        squidnova_spell_more_pct.max(crate::effects::scan_squidnova_more_dmg_pct(seg));
+                    squidnova_burst_max_add =
+                        squidnova_burst_max_add.max(crate::effects::scan_squidnova_cap_bonus(seg));
                 }
             }
         }
@@ -7580,23 +7260,21 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         0.0
     };
 
-    // 自動滿充能觸發法術迸發偵測（凝河門檻 / 放逐：迸發 / 效果：迸發 / 激活介質自動迸發）
+    // 自動滿充能觸發法術迸發偵測（零 Regex，修正 else if 遮蔽無條件迸發的 Bug）
     let auto_spell_burst_active = if skill.is_spell && spell_burst_max > 0 {
-        static SOLID_RIVER_THRESH_RE: OnceLock<Regex> = OnceLock::new();
-        let sr_thresh_re = SOLID_RIVER_THRESH_RE.get_or_init(|| {
-            Regex::new(r"迸[發发]充能[恢回][復复]速度不低[於于]基[礎础]值的\s*(\d+(?:\.\d+)?)%").unwrap()
-        });
         let mut unconditional_auto = false;
         let mut solid_river_threshold: Option<f64> = None;
         for block in &all_active_texts {
-            if let Some(caps) = sr_thresh_re.captures(block) {
-                if let Ok(th) = caps[1].parse::<f64>() {
-                    solid_river_threshold = Some(solid_river_threshold.map(|p| p.min(th)).unwrap_or(th));
+            for line in block.lines() {
+                let l = line.trim();
+                if let Some(th) = crate::effects::parse_solid_river_threshold_pct(l) {
+                    solid_river_threshold =
+                        Some(solid_river_threshold.map(|p| p.min(th)).unwrap_or(th));
+                } else if (l.contains("法術迸發充能達到上限") || l.contains("法术迸发充能达到上限"))
+                    && (l.contains("觸發核心") || l.contains("觸發被輔助技能") || l.contains("触发核心"))
+                {
+                    unconditional_auto = true;
                 }
-            } else if (block.contains("法術迸發充能達到上限") || block.contains("法术迸发充能达到上限"))
-                && (block.contains("觸發核心") || block.contains("觸發被輔助技能") || block.contains("触发核心"))
-            {
-                unconditional_auto = true;
             }
         }
         if unconditional_auto {
@@ -7646,17 +7324,8 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         false
     };
 
-    // 法術迸發動態縮放詞綴（不軌律 / 異度稜鏡 / 冰海漣漪 / 凝河）
+    // 法術迸發動態縮放詞綴（零 Regex，修正凝河改吃總充能速度含 More）
     {
-        static PER_SB_MAX_RE: OnceLock<Regex> = OnceLock::new();
-        let per_sb_max_re = PER_SB_MAX_RE.get_or_init(|| {
-            Regex::new(r"每有\s*1\s*[層层]法[術术]迸[發发]上限[，,]?\s*(?:(額外|额外)\s*)?\+?(\d+(?:\.\d+)?)%\s*(法[術术][傷伤]害|[傷伤]害|技能[範范][圍围]|投射物速度|移[動动]速度)(?:[，,]\s*最多(?:額外|额外)?\s*\+?(\d+(?:\.\d+)?)%)?").unwrap()
-        });
-        static SOLID_RIVER_RE: OnceLock<Regex> = OnceLock::new();
-        let solid_river_re = SOLID_RIVER_RE.get_or_init(|| {
-            Regex::new(r"每\s*\+?(\d+(?:\.\d+)?)%\s*法[術术]迸[發发]充能速度[，,]\s*法[術术]迸[發发][施釋]放的技能(?:額外|额外)\s*\+?(\d+(?:\.\d+)?)%\s*[擊击]中[傷伤]害(?:[，,]\s*最多(?:額外|额外)?\s*\+?(\d+(?:\.\d+)?)%)?").unwrap()
-        });
-
         for block in &all_active_texts {
             for seg in block.split(|c| c == '；' || c == ';' || c == '\n') {
                 let seg = seg.trim();
@@ -7664,82 +7333,86 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
                     continue;
                 }
                 if spell_burst_max > 0 {
-                    if let Some(caps) = per_sb_max_re.captures(seg) {
-                        let is_more = caps.get(1).is_some();
-                        if let Ok(per_v) = caps[2].parse::<f64>() {
-                            let stat_kind = &caps[3];
-                            let cap_v = caps.get(4).and_then(|m| m.as_str().parse::<f64>().ok());
-                            let raw_gain = per_v * spell_burst_max as f64;
-                            let gain = cap_v.map(|c| raw_gain.min(c)).unwrap_or(raw_gain);
-                            if gain > 1e-4 {
-                                let det = format!("{}（當前 {} 層上限）", seg, spell_burst_max);
-                                if stat_kind.contains("傷害") || stat_kind.contains("伤害") {
-                                    let is_spell_only = stat_kind.contains("法術") || stat_kind.contains("法术");
-                                    if !is_spell_only || skill.is_spell {
-                                        if is_more {
-                                            agg.more_mods.push(ElemModEntry {
-                                                elem_mask: 0x1F,
-                                                value_pct: gain,
-                                                group_key: None,
-                                            });
-                                            agg.sources.more.push(BucketSourceItem {
-                                                source: "法術迸發縮放".to_string(),
-                                                detail: det,
-                                                value_text: format!("×{:.3} (額外 +{:.1}%)", 1.0 + gain / 100.0, gain),
-                                            });
-                                        } else {
-                                            agg.inc_mods.push(ElemModEntry {
-                                                elem_mask: 0x1F,
-                                                value_pct: gain,
-                                                group_key: None,
-                                            });
-                                            agg.sources.inc.push(BucketSourceItem {
-                                                source: "法術迸發縮放".to_string(),
-                                                detail: det,
-                                                value_text: format!("+{:.1}% (Inc)", gain),
-                                            });
-                                        }
-                                    }
-                                } else if stat_kind.contains("技能範圍") || stat_kind.contains("技能范围") {
-                                    agg.skill_area_pct += gain;
-                                    push_stat_src(&mut agg, "技能範圍加成", "法術迸發縮放", &det, format!("+{:.1}%", gain));
-                                } else if stat_kind.contains("移動速度") || stat_kind.contains("移动速度") {
-                                    agg.move_speed_inc += gain;
-                                    let val = format!("+{:.1}%", gain);
-                                    push_stat_src(&mut agg, "移動速度 (增加)", "法術迸發縮放", &det, val.clone());
-                                    push_stat_src(&mut agg, "移動速度加成", "法術迸發縮放", &det, val);
-                                } else if stat_kind.contains("投射物速度") {
-                                    if is_more {
-                                        agg.proj_speed_more_pct.push(gain);
+                    for rule in crate::effects::scan_per_sb_max_rules(seg) {
+                        let raw_gain = rule.per_stack_pct * spell_burst_max as f64;
+                        let gain = rule.cap_pct.map(|c| raw_gain.min(c)).unwrap_or(raw_gain);
+                        if gain <= 1e-4 {
+                            continue;
+                        }
+                        let det = format!("{}（當前 {} 層上限）", seg, spell_burst_max);
+                        match rule.target {
+                            crate::effects::PerSbMaxTarget::SpellDamage
+                            | crate::effects::PerSbMaxTarget::AllDamage => {
+                                let is_spell_only =
+                                    rule.target == crate::effects::PerSbMaxTarget::SpellDamage;
+                                if !is_spell_only || skill.is_spell {
+                                    if rule.is_more {
+                                        agg.more_mods.push(ElemModEntry {
+                                            elem_mask: 0x1F,
+                                            value_pct: gain,
+                                            group_key: None,
+                                        });
+                                        agg.sources.more.push(BucketSourceItem {
+                                            source: "法術迸發縮放".to_string(),
+                                            detail: det,
+                                            value_text: format!("×{:.3} (額外 +{:.1}%)", 1.0 + gain / 100.0, gain),
+                                        });
                                     } else {
-                                        agg.proj_speed_inc_pct += gain;
+                                        agg.inc_mods.push(ElemModEntry {
+                                            elem_mask: 0x1F,
+                                            value_pct: gain,
+                                            group_key: None,
+                                        });
+                                        agg.sources.inc.push(BucketSourceItem {
+                                            source: "法術迸發縮放".to_string(),
+                                            detail: det,
+                                            value_text: format!("+{:.1}% (Inc)", gain),
+                                        });
                                     }
-                                    push_stat_src(&mut agg, "投射物速度", "法術迸發縮放", &det, format!("+{:.1}%", gain));
                                 }
+                            }
+                            crate::effects::PerSbMaxTarget::SkillArea => {
+                                agg.skill_area_pct += gain;
+                                push_stat_src(&mut agg, "技能範圍加成", "法術迸發縮放", &det, format!("+{:.1}%", gain));
+                            }
+                            crate::effects::PerSbMaxTarget::MoveSpeed => {
+                                agg.move_speed_inc += gain;
+                                let val = format!("+{:.1}%", gain);
+                                push_stat_src(&mut agg, "移動速度 (增加)", "法術迸發縮放", &det, val.clone());
+                                push_stat_src(&mut agg, "移動速度加成", "法術迸發縮放", &det, val);
+                            }
+                            crate::effects::PerSbMaxTarget::ProjSpeed => {
+                                if rule.is_more {
+                                    agg.proj_speed_more_pct.push(gain);
+                                } else {
+                                    agg.proj_speed_inc_pct += gain;
+                                }
+                                push_stat_src(&mut agg, "投射物速度", "法術迸發縮放", &det, format!("+{:.1}%", gain));
                             }
                         }
                     }
                 }
                 if skill.is_spell && spell_burst_max > 0 {
-                    if let Some(caps) = solid_river_re.captures(seg) {
-                        if let (Ok(step), Ok(per_v)) = (caps[1].parse::<f64>(), caps[2].parse::<f64>()) {
-                            if step > 0.0 {
-                                let cap_v = caps.get(3).and_then(|m| m.as_str().parse::<f64>().ok());
-                                let stacks = (sb_charge_inc_pct.max(0.0) / step).floor();
-                                let raw_gain = stacks * per_v;
-                                let gain = cap_v.map(|c| raw_gain.min(c)).unwrap_or(raw_gain);
-                                if gain > 1e-4 {
-                                    agg.more_mods.push(ElemModEntry {
-                                        elem_mask: 0x1F,
-                                        value_pct: gain,
-                                        group_key: None,
-                                    });
-                                    agg.sources.more.push(BucketSourceItem {
-                                        source: "凝河".to_string(),
-                                        detail: format!("{}（充能速度 Inc +{:.1}% → {:.0} 層）", seg, sb_charge_inc_pct, stacks),
-                                        value_text: format!("×{:.3} (額外 +{:.1}%)", 1.0 + gain / 100.0, gain),
-                                    });
-                                }
+                    if let Some((step, per_v, cap_v)) = crate::effects::parse_charge_speed_to_hit_more(seg) {
+                        if step > 0.0 {
+                            let total_charge_bonus_pct = (sb_charge_mult - 1.0) * 100.0;
+                            let stacks = (total_charge_bonus_pct.max(0.0) / step).floor();
+                            let raw_gain = stacks * per_v;
+                            let gain = cap_v.map(|c| raw_gain.min(c)).unwrap_or(raw_gain);
+                            if gain > 1e-4 {
+                                agg.more_mods.push(ElemModEntry {
+                                    elem_mask: 0x1F,
+                                    value_pct: gain,
+                                    group_key: None,
+                                });
+                                agg.sources.more.push(BucketSourceItem {
+                                    source: "凝河".to_string(),
+                                    detail: format!(
+                                        "{}（總充能速度加成 {:+.1}% → {:.0} 層）",
+                                        seg, total_charge_bonus_pct, stacks
+                                    ),
+                                    value_text: format!("×{:.3} (額外 +{:.1}%)", 1.0 + gain / 100.0, gain),
+                                });
                             }
                         }
                     }
@@ -8222,15 +7895,14 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
             slice_more_factor *= (1.0 + sum_pct / 100.0).max(0.0);
         }
 
-        // Taken（敵人承受傷害：全域 Taken + 冰結專屬冰冷額外承傷 + 元素專屬詛咒承傷）
-        let slice_taken_pct = base_taken_pct
-            + curse_sys.elem_taken_pct(*final_elem)
-            + if *final_elem == ElemIdx::Cold {
-                frostbite_cold_taken_pct
-            } else {
-                0.0
-            };
-        let slice_taken_factor = (1.0 + slice_taken_pct / 100.0).max(0.0);
+        // Q4：Taken 乘區：全域/元素詛咒為承受桶，冰結冰冷承受改採獨立乘區疊乘
+        let slice_taken_pct = base_taken_pct + curse_sys.elem_taken_pct(*final_elem);
+        let fb_mult = if *final_elem == ElemIdx::Cold {
+            (1.0 + frostbite_cold_taken_pct / 100.0).max(0.0)
+        } else {
+            1.0
+        };
+        let slice_taken_factor = (1.0 + slice_taken_pct / 100.0).max(0.0) * fb_mult;
 
         // 抗性、護甲減傷與穿透（依火炬編年史 TLIDB 官方公式，人物與敵人相同算法）：
         // - 物理擊中：受敵人護甲減傷（有效率 100%）影響，並扣除護甲減傷穿透
@@ -8305,14 +7977,13 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         for sum_pct in grouped_more.values() {
             fallback_more *= (1.0 + sum_pct / 100.0).max(0.0);
         }
-        let fallback_taken_pct = base_taken_pct
-            + curse_sys.elem_taken_pct(skill.primary_elem)
-            + if skill.primary_elem == ElemIdx::Cold {
-                frostbite_cold_taken_pct
-            } else {
-                0.0
-            };
-        let fallback_taken_factor = (1.0 + fallback_taken_pct / 100.0).max(0.0);
+        let fallback_taken_pct = base_taken_pct + curse_sys.elem_taken_pct(skill.primary_elem);
+        let fallback_fb_mult = if skill.primary_elem == ElemIdx::Cold {
+            (1.0 + frostbite_cold_taken_pct / 100.0).max(0.0)
+        } else {
+            1.0
+        };
+        let fallback_taken_factor = (1.0 + fallback_taken_pct / 100.0).max(0.0) * fallback_fb_mult;
         (fallback_inc, fallback_more, fallback_taken_pct, fallback_taken_factor, fallback_res, fallback_pen)
     };
     let eff_inc_factor = (1.0 + eff_inc_pct / 100.0).max(0.0);
@@ -8370,110 +8041,39 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         }
     };
 
-    // 影襲（Shadow Strike）幻影數量與幻影傷害結算（依官方 TLIDB 規則）：
-    // - 初始幻影數量為 0；每個幻影使用相同攻擊技能，且與本體傷害各自獨立
-    // - 單目標散彈衰減：首隻幻影 100%，第 2 隻起每隻額外 -70%（即 30%）
-    // - 本體 + 幻影合計倍率 = 1.0 + [min(N, 1) + max(N - 1, 0) × 0.30] × M_幻影
+    // 影襲（Shadow Strike）幻影數量與幻影傷害結算（由 `effects::PhantomMods` 驅動，零 Regex）
     let shadow_strike_phantom_mult = if skill.tags_display.contains("影襲") {
-        static PHANTOM_PROB_CNT_RE: OnceLock<Regex> = OnceLock::new();
-        let phantom_prob_cnt_re = PHANTOM_PROB_CNT_RE.get_or_init(|| {
-            Regex::new(r"有\s*(\d+(?:\.\d+)?)%\s*[機机]率\s*\+?(\d+(?:\.\d+)?)\s*幻影[數数]量").unwrap()
-        });
-        static PHANTOM_CNT_RE: OnceLock<Regex> = OnceLock::new();
-        let phantom_cnt_re = PHANTOM_CNT_RE.get_or_init(|| {
-            Regex::new(r"([+-]?\s*\d+(?:\.\d+)?)\s*幻影[數数]量").unwrap()
-        });
-        static PHANTOM_MORE_RE: OnceLock<Regex> = OnceLock::new();
-        let phantom_more_re = PHANTOM_MORE_RE.get_or_init(|| {
-            Regex::new(r"(?:額外|额外)\s*([+-]?\s*\d+(?:\.\d+)?)%\s*幻影[傷伤]害").unwrap()
-        });
-        static PHANTOM_INC_RE: OnceLock<Regex> = OnceLock::new();
-        let phantom_inc_re = PHANTOM_INC_RE.get_or_init(|| {
-            Regex::new(r"(?:^|[；;，,\n\s])([+-]?\d+(?:\.\d+)?)%\s*幻影[傷伤]害").unwrap()
-        });
-
-        let mut phantom_count = 0.0_f64;
-        let mut phantom_inc_pct = 0.0_f64;
-        let mut phantom_more_list: Vec<f64> = Vec::new();
-
-        // 1) 主技能串聯輔助（如惑影重重 +2 幻影數量、碎冰刺擊：冰裂（崇高）冰封時額外 +51% 幻影傷害）
+        let mut ph = crate::effects::PhantomMods::default();
         for (idx, sup_name) in ctx.main_skill.support_names.iter().enumerate() {
             if sup_name == "碎冰刺擊：冰裂（崇高）" {
                 if freeze_active {
-                    let raw_m = ctx
-                        .main_skill
-                        .support_more_multipliers_pct
-                        .get(idx)
-                        .copied()
-                        .unwrap_or(81.2);
-                    let ph_more = if raw_m > 25.0 {
-                        (((1.0 + raw_m / 100.0) / 1.20) - 1.0) * 100.0
-                    } else {
-                        51.0
-                    };
-                    phantom_more_list.push(ph_more);
+                    if let Some(&raw_m) = ctx.main_skill.support_more_multipliers_pct.get(idx) {
+                        let ph_more = (((1.0 + raw_m / 100.0) / 1.20) - 1.0) * 100.0;
+                        if ph_more > 0.0 {
+                            ph.more_pct_list.push(ph_more);
+                        }
+                    }
                 }
                 continue;
             }
             if let Some(entry) = FULL_SUPPORT_SKILLS.iter().find(|s| s.name == sup_name.as_str()) {
                 for seg in entry.desc.split(|c| c == '；' || c == ';' || c == '\n') {
-                    let seg = seg.trim();
-                    if let Some(caps) = phantom_cnt_re.captures(seg) {
-                        if let Ok(v) = caps[1].replace(' ', "").parse::<f64>() {
-                            phantom_count += v;
-                        }
-                    }
-                    if let Some(caps) = phantom_more_re.captures(seg) {
-                        if let Ok(v) = caps[1].replace(' ', "").parse::<f64>() {
-                            phantom_more_list.push(v);
-                        }
-                    } else if let Some(caps) = phantom_inc_re.captures(seg) {
-                        if let Ok(v) = caps[1].parse::<f64>() {
-                            phantom_inc_pct += v;
-                        }
-                    }
+                    ph.accumulate_from_segment(seg.trim());
                 }
             }
         }
-
-        // 2) 裝備 / 天賦 / 石板 / 稜鏡 / 自訂詞條中的幻影數量與幻影傷害
         for block in &all_active_texts {
             for seg in block.split(|c| c == '；' || c == ';' || c == '\n') {
-                let seg = seg.trim();
-                if !seg.contains("幻影") {
-                    continue;
-                }
-                if let Some(caps) = phantom_prob_cnt_re.captures(seg) {
-                    if let (Ok(prob), Ok(cnt)) = (caps[1].parse::<f64>(), caps[2].parse::<f64>()) {
-                        phantom_count += (prob / 100.0).clamp(0.0, 1.0) * cnt;
-                    }
-                } else if let Some(caps) = phantom_cnt_re.captures(seg) {
-                    if let Ok(v) = caps[1].replace(' ', "").parse::<f64>() {
-                        phantom_count += v;
-                    }
-                }
-                if let Some(caps) = phantom_more_re.captures(seg) {
-                    if let Ok(v) = caps[1].replace(' ', "").parse::<f64>() {
-                        phantom_more_list.push(v);
-                    }
-                } else if let Some(caps) = phantom_inc_re.captures(seg) {
-                    if let Ok(v) = caps[1].parse::<f64>() {
-                        phantom_inc_pct += v;
-                    }
-                }
+                ph.accumulate_from_segment(seg.trim());
             }
         }
 
-        let phantom_count = phantom_count.max(0.0);
+        let phantom_count = ph.count_expected.max(0.0);
         if phantom_count > 1e-4 {
+            let total_mult = ph.total_multiplier();
+            let phantom_hit_equiv = phantom_count.min(1.0) + (phantom_count - 1.0).max(0.0) * 0.30;
             let phantom_dmg_mult =
-                (1.0 + phantom_inc_pct / 100.0).max(0.0) * product_more(&phantom_more_list);
-            let phantom_hit_equiv = if phantom_count <= 1.0 {
-                phantom_count
-            } else {
-                1.0 + (phantom_count - 1.0) * 0.30
-            };
-            let total_mult = 1.0 + phantom_hit_equiv * phantom_dmg_mult;
+                (1.0 + ph.inc_pct / 100.0).max(0.0) * product_more(&ph.more_pct_list);
             agg.sources.more.push(BucketSourceItem {
                 source: "影襲·幻影".to_string(),
                 detail: format!(
@@ -8504,145 +8104,28 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
     let estimated_dps = avg_hit * dps_effective_speed * (hit_count_per_cast as f64);
 
     // =========================================================================
-    // D2. 獨立子引擎：持續傷害 / 異常 / 加劇 / 收割 (DoT) 與 召喚物 / 哨衛 (Minion / Sentry)
+    // D2. 獨立子引擎（由 `effects::subengines` 驅動，零 Regex、根除雙算與假 DPS）
     // =========================================================================
-    let estimated_dot_dps = {
-        static DOT_INC_RE: OnceLock<Regex> = OnceLock::new();
-        let dot_inc_re = DOT_INC_RE.get_or_init(|| {
-            Regex::new(r"(?:^|[；;，,\n\s])([+-]?\d+(?:\.\d+)?)%\s*(?:持續傷害|持續火焰傷害|持續腐蝕傷害|持續物理傷害|點燃傷害|創傷傷害|凋零傷害|異常傷害)").unwrap()
-        });
-        static DOT_MORE_RE: OnceLock<Regex> = OnceLock::new();
-        let dot_more_re = DOT_MORE_RE.get_or_init(|| {
-            Regex::new(r"(?:額外|额外)\s*([+-]?\d+(?:\.\d+)?)%\s*(?:持續傷害|持續火焰傷害|持續腐蝕傷害|持續物理傷害|點燃傷害|創傷傷害|凋零傷害|異常傷害)").unwrap()
-        });
-        static REAP_SEC_RE: OnceLock<Regex> = OnceLock::new();
-        let reap_sec_re = REAP_SEC_RE.get_or_init(|| {
-            Regex::new(r"收割\s*(\d+(?:\.\d+)?)\s*秒的持續傷害").unwrap()
-        });
+    let dot_sub = crate::effects::DotSubEngineResult::evaluate(
+        &all_active_texts,
+        &skill.tags_display,
+        pre_global_hit_sum,
+        affliction_max_pct,
+        dot_curse_taken_pct,
+        agg.reap_recovery_pct,
+    );
+    let estimated_dot_dps = dot_sub.estimated_dps;
 
-        let mut dot_inc_pct = 0.0_f64;
-        let mut dot_more_list: Vec<f64> = Vec::new();
-        let mut reap_sec = 0.0_f64;
-        let mut has_dot_mech = skill.tags_display.contains("持續")
-            || skill.tags_display.contains("異常")
-            || skill.tags_display.contains("腐蝕")
-            || skill.tags_display.contains("點燃")
-            || skill.tags_display.contains("凋零")
-            || skill.tags_display.contains("創傷")
-            || skill.tags_display.contains("收割")
-            || agg.reap_recovery_pct > 0.0
-            || affliction_max_pct > 0.0
-            || dot_curse_taken_pct > 0.0;
-
-        for block in &all_active_texts {
-            for caps in dot_more_re.captures_iter(block) {
-                if let Ok(v) = caps[1].parse::<f64>() {
-                    dot_more_list.push(v);
-                    has_dot_mech = true;
-                }
-            }
-            for caps in dot_inc_re.captures_iter(block) {
-                if let Ok(v) = caps[1].parse::<f64>() {
-                    dot_inc_pct += v;
-                    has_dot_mech = true;
-                }
-            }
-            for caps in reap_sec_re.captures_iter(block) {
-                if let Ok(v) = caps[1].parse::<f64>() {
-                    reap_sec = reap_sec.max(v);
-                    has_dot_mech = true;
-                }
-            }
-        }
-        if has_dot_mech && pre_global_hit_sum > 0.0 {
-            let dot_inc_mult = (1.0 + dot_inc_pct / 100.0).max(0.0);
-            let dot_more_mult = product_more(&dot_more_list);
-            let affliction_mult = (1.0 + (affliction_max_pct + dot_curse_taken_pct) / 100.0).max(0.0);
-            let reap_mult = if reap_sec > 0.0 {
-                1.0 + reap_sec * (1.0 + agg.reap_recovery_pct / 100.0).max(0.1) * 0.25
-            } else if agg.reap_recovery_pct > 0.0 {
-                1.0 + (agg.reap_recovery_pct / 100.0) * 0.30
-            } else {
-                1.0
-            };
-            pre_global_hit_sum * dot_inc_mult * dot_more_mult * affliction_mult * reap_mult
-        } else {
-            0.0
-        }
-    };
-
-    let estimated_minion_dps = {
-        static MINION_INC_RE: OnceLock<Regex> = OnceLock::new();
-        let minion_inc_re = MINION_INC_RE.get_or_init(|| {
-            Regex::new(r"(?:^|[；;，,\n\s])([+-]?\d+(?:\.\d+)?)%\s*(?:召喚物傷害|哨衛傷害|魔靈傷害|智械傷害)").unwrap()
-        });
-        static MINION_MORE_RE: OnceLock<Regex> = OnceLock::new();
-        let minion_more_re = MINION_MORE_RE.get_or_init(|| {
-            Regex::new(r"(?:額外|额外)\s*([+-]?\d+(?:\.\d+)?)%\s*(?:召喚物傷害|哨衛傷害|魔靈傷害|智械傷害)").unwrap()
-        });
-        static MINION_SPD_RE: OnceLock<Regex> = OnceLock::new();
-        let minion_spd_re = MINION_SPD_RE.get_or_init(|| {
-            Regex::new(r"([+-]?\d+(?:\.\d+)?)%\s*(?:召喚物攻擊和施法速度|召喚物攻擊速度|召喚物施法速度|哨衛攻擊和施法速度|哨衛施法頻率|哨衛攻擊速度)").unwrap()
-        });
-        static MINION_CNT_RE: OnceLock<Regex> = OnceLock::new();
-        let minion_cnt_re = MINION_CNT_RE.get_or_init(|| {
-            Regex::new(r"([+-]?\d+)\s*(?:最大)?(?:召喚物數量上限|哨衛數量上限|魔靈數量上限|智械數量上限)").unwrap()
-        });
-
-        let is_sentry_skill = skill.tags_display.contains("哨衛")
-            || all_active_texts.iter().any(|b| b.contains("哨衛") || b.contains("同頻共振"));
-        let is_minion_skill = skill.tags_display.contains("召喚")
-            || skill.tags_display.contains("魔靈")
-            || skill.tags_display.contains("智械")
-            || all_active_texts.iter().any(|b| b.contains("召喚物傷害") || b.contains("魔靈傷害") || b.contains("智械傷害"));
-
-        if (is_sentry_skill || is_minion_skill) && avg_hit > 0.0 {
-            let mut m_inc_pct = 0.0_f64;
-            let mut m_more_list: Vec<f64> = Vec::new();
-            let mut m_spd_inc_pct = 0.0_f64;
-            let mut m_count_bonus: i32 = 0;
-            let mut has_co_resonance = false;
-            for block in &all_active_texts {
-                if block.contains("同頻共振") || block.contains("對攻擊和施法速度加成的 100% 同樣作用於哨衛") {
-                    has_co_resonance = true;
-                }
-                for caps in minion_more_re.captures_iter(block) {
-                    if let Ok(v) = caps[1].parse::<f64>() {
-                        m_more_list.push(v);
-                    }
-                }
-                for caps in minion_inc_re.captures_iter(block) {
-                    if let Ok(v) = caps[1].parse::<f64>() {
-                        m_inc_pct += v;
-                    }
-                }
-                for caps in minion_spd_re.captures_iter(block) {
-                    if let Ok(v) = caps[1].parse::<f64>() {
-                        m_spd_inc_pct += v;
-                    }
-                }
-                for caps in minion_cnt_re.captures_iter(block) {
-                    if let Ok(v) = caps[1].parse::<i32>() {
-                        m_count_bonus += v;
-                    }
-                }
-            }
-            let base_count = if is_sentry_skill { 2 } else { 3 };
-            let eff_count = (base_count + m_count_bonus).max(1) as f64;
-            let eff_spd = if is_sentry_skill && has_co_resonance {
-                (base_speed_used * (1.0 + (total_speed_inc_pct + m_spd_inc_pct) / 100.0).max(0.01) * speed_more_factor).max(0.01)
-            } else {
-                (base_speed_used * (1.0 + m_spd_inc_pct / 100.0).max(0.01)).max(0.01)
-            };
-            avg_hit
-                * eff_spd
-                * eff_count
-                * (1.0 + m_inc_pct / 100.0).max(0.0)
-                * product_more(&m_more_list)
-        } else {
-            0.0
-        }
-    };
+    let minion_sub = crate::effects::MinionSubEngineResult::evaluate(
+        &all_active_texts,
+        &skill.tags_display,
+        skill.is_spell,
+        avg_hit,
+        base_speed_used,
+        total_speed_inc_pct,
+        speed_more_factor,
+    );
+    let estimated_minion_dps = minion_sub.estimated_dps;
 
     // =========================================================================
     // E. 生存、資源、護甲公式（依火炬編年史 TLIDB 官方公式）與 91TOB 完整屬性面板
@@ -8743,15 +8226,10 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
     let non_phys_eff_ratio = (0.60 + agg.non_phys_armor_eff_pct / 100.0).clamp(0.0, 1.0);
     let armor_non_phys_mit = (armor_phys_mit * non_phys_eff_ratio).clamp(0.0, 0.85);
 
-    // 閃避率估算（預設上限 75%，僅特殊詞綴/天賦可增減閃避上限）
-    static DODGE_CAP_RE: OnceLock<Regex> = OnceLock::new();
-    let dodge_cap_re = DODGE_CAP_RE.get_or_init(|| {
-        Regex::new(r"([+-]?\s*\d+(?:\.\d+)?)\s*%\s*[閃闪]避(?:率|[機机]率)?上限").unwrap()
-    });
+    // 閃避率估算（預設上限 75%，零 Regex，支援 `(2–3)%` 範圍）
     let dodge_cap_add: f64 = all_active_texts
         .iter()
-        .flat_map(|t| dodge_cap_re.captures_iter(t))
-        .filter_map(|c| c[1].replace(' ', "").parse::<f64>().ok())
+        .map(|t| crate::effects::parse_helpers::scan_dodge_cap_bonus_pct(t))
         .sum();
     let dodge_cap_pct = (75.0 + dodge_cap_add).clamp(0.0, 100.0);
     let dodge_chance_raw = if final_evasion > 0.0 {
@@ -8866,14 +8344,9 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         atk_block = (1.0 - (1.0 - ab) * (1.0 - ab)) * 100.0;
         spl_block = (1.0 - (1.0 - sb) * (1.0 - sb)) * 100.0;
     }
-    static BLOCK_RATIO_CAP_RE: OnceLock<Regex> = OnceLock::new();
-    let block_ratio_cap_re = BLOCK_RATIO_CAP_RE.get_or_init(|| {
-        Regex::new(r"([+-]?\s*\d+(?:\.\d+)?)\s*%\s*格[擋挡]比例(?:[與与和]格[擋挡]比例)?上限").unwrap()
-    });
     let block_ratio_cap_add: f64 = all_active_texts
         .iter()
-        .flat_map(|t| block_ratio_cap_re.captures_iter(t))
-        .filter_map(|c| c[1].replace(' ', "").parse::<f64>().ok())
+        .map(|t| crate::effects::parse_helpers::scan_block_ratio_cap_bonus_pct(t, tenacity_blessing_stacks))
         .sum();
     let block_ratio_cap_pct = (60.0 + block_ratio_cap_add).clamp(0.0, 80.0);
     let block_ratio_uncapped_pct = (30.0 + agg.block_ratio_pct).max(0.0);
@@ -9882,11 +9355,6 @@ fn compute_elixir_effect_info_from_texts(all_active_texts: &[String]) -> (f64, f
     let mut more_mult = 1.0_f64;
     let mut has_pharmacology = false;
 
-    static ELIXIR_CAP_RE: OnceLock<Regex> = OnceLock::new();
-    let cap_re = ELIXIR_CAP_RE.get_or_init(|| {
-        Regex::new(r"(?:上限|最多)\s*(\d+)\s*(?:次|層|层)").unwrap()
-    });
-
     for block in all_active_texts {
         if block.contains("基礎藥理學抄本") || block.contains("基礎藥香瓶附加的藥材效果") {
             has_pharmacology = true;
@@ -9906,11 +9374,9 @@ fn compute_elixir_effect_info_from_texts(all_active_texts: &[String]) -> (f64, f
             if let Some(mut v) = parsed {
                 // 例如「最近每施放一次靈藥技能， +12% 靈藥技能效果，上限 3 次」→ 取滿層 3 次
                 if seg.contains("每施放") || seg.contains("每使用") {
-                    if let Some(caps) = cap_re.captures(seg) {
-                        if let Ok(n) = caps[1].parse::<f64>() {
-                            if n >= 1.0 && n <= 20.0 {
-                                v *= n;
-                            }
+                    if let Some(n) = crate::effects::parse_helpers::parse_elixir_cap(seg) {
+                        if (1.0..=20.0).contains(&n) {
+                            v *= n;
                         }
                     }
                 }
