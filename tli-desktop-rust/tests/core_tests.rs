@@ -773,9 +773,10 @@ fn test_tlidb_revival_affixes_lv1_extra_slot_and_trait_icons() {
 }
 
 #[test]
-fn test_llm_providers_presets_vision_prompt_and_ollama_url() {
+fn test_llm_providers_presets_prompt_and_ollama_url() {
     use tli_assistant::llm::{
-        build_analysis_prompt, models_list_endpoint, ollama_tags_url, LlmConfig, LlmProviderKind,
+        build_analysis_prompt, build_analysis_prompt_with_focus, build_analysis_system_prompt,
+        models_list_endpoint, ollama_tags_url, AnalysisPromptFocus, LlmConfig, LlmProviderKind,
     };
 
     // 1. Every provider (including Anthropic) has up-to-date presets and valid defaults
@@ -791,36 +792,27 @@ fn test_llm_providers_presets_vision_prompt_and_ollama_url() {
     assert_eq!(LlmProviderKind::Anthropic.default_model(), "claude-sonnet-5-6");
     assert_eq!(LlmProviderKind::DeepSeek.default_model(), "deepseek-flash");
 
-    // 2. Connection readiness & vision check
+    // 2. Connection readiness check
     let mut cfg = LlmConfig::default();
     assert_eq!(cfg.provider, LlmProviderKind::Gemini);
     assert!(!cfg.is_connected());
     cfg.api_key = "AIzaTestKey123".to_string();
     assert!(cfg.is_connected());
-    assert!(cfg.supports_vision());
     assert!(models_list_endpoint(&cfg).contains("/models?key=AIzaTestKey123"));
 
     // Anthropic direct provider
     cfg.provider = LlmProviderKind::Anthropic;
     cfg.base_url = LlmProviderKind::Anthropic.default_base_url().to_string();
     cfg.model = LlmProviderKind::Anthropic.default_model().to_string();
-    assert!(cfg.supports_vision());
+    assert!(cfg.is_connected());
     assert_eq!(models_list_endpoint(&cfg), "https://api.anthropic.com/v1/models");
 
-    // DeepSeek text-only models must report supports_vision == false
-    cfg.provider = LlmProviderKind::DeepSeek;
-    cfg.model = "deepseek-flash".to_string();
-    assert!(!cfg.supports_vision());
-
-    // Ollama does not require API key; vision depends on model
+    // Ollama does not require API key
     cfg.provider = LlmProviderKind::Ollama;
     cfg.api_key.clear();
     cfg.base_url = "http://localhost:11434/v1".to_string();
-    cfg.model = "qwen2.5vl:7b".to_string();
-    assert!(cfg.is_connected());
-    assert!(cfg.supports_vision());
     cfg.model = "qwen3:8b".to_string();
-    assert!(!cfg.supports_vision());
+    assert!(cfg.is_connected());
 
     // 3. Ollama /api/tags URL normalization
     assert_eq!(
@@ -832,8 +824,14 @@ fn test_llm_providers_presets_vision_prompt_and_ollama_url() {
         "http://127.0.0.1:11434/api/tags"
     );
 
-    // 4. Shared analysis prompt contains required sections and summary (all 4 focuses)
-    use tli_assistant::llm::{build_analysis_prompt_with_focus, AnalysisPromptFocus};
+    // 4. Shared SS14 guardrail system prompt and all 5 focus prompts
+    let sys = build_analysis_system_prompt();
+    assert!(sys.contains("SS14"));
+    assert!(sys.contains("禁止重算 DPS"));
+    assert!(sys.contains("[實算基準]"));
+    assert!(sys.contains("[未驗證／手動模擬]"));
+    assert!(sys.contains("待確認問題"));
+
     let sample = "英雄: 冰焰吉瑪\nDPS: 123456";
     let prompt = build_analysis_prompt(sample);
     assert!(prompt.contains("火炬之光：無限"));
@@ -842,12 +840,18 @@ fn test_llm_providers_presets_vision_prompt_and_ollama_url() {
     assert!(prompt.contains("邊際效應遞減"));
     assert!(prompt.contains("冰焰吉瑪"));
 
+    assert_eq!(AnalysisPromptFocus::all().len(), 5);
     for &focus in AnalysisPromptFocus::all() {
         let p = build_analysis_prompt_with_focus(sample, focus);
         assert!(p.contains("火炬之光：無限"));
         assert!(p.contains("冰焰吉瑪"));
         assert!(p.contains("問題類別｜現況數值｜建議調整｜優先級"));
+        assert!(p.contains("待確認問題"));
     }
+    assert!(
+        build_analysis_prompt_with_focus(sample, AnalysisPromptFocus::CompareDiff)
+            .contains("基準快照 vs 沙盒試裝")
+    );
     assert!(
         build_analysis_prompt_with_focus(sample, AnalysisPromptFocus::OverflowAudit)
             .contains("已溢出屬性清單")
@@ -862,6 +866,82 @@ fn test_llm_providers_presets_vision_prompt_and_ollama_url() {
     let parsed: LlmConfig = serde_json::from_str(legacy_json).expect("legacy LlmConfig deserializes");
     assert_eq!(parsed.provider, LlmProviderKind::OpenAI);
     assert!(parsed.is_connected());
+}
+
+#[test]
+fn test_analysis_prompt_zero_truncation_and_dynamic_marginal_probe() {
+    use tli_assistant::analysis_prompt::{
+        build_diff_section, build_full_analysis_summary, estimate_tokens,
+    };
+    use tli_assistant::calculator::{calculate_marginal_gains, compare_builds};
+    use tli_assistant::models::BuildContext;
+
+    // 1. Estimate tokens sanity
+    assert!(estimate_tokens("測試 Hello World 1234") > 5);
+
+    // 2. Cold/non-fire build must select Cold (or dominant) flat probe, never hardcoded Fire
+    let mut cold_bd = BuildContext::default();
+    cold_bd.main_skill.name = "寒冰射擊".to_string();
+    cold_bd.custom_mods_text =
+        "+400% 冰冷傷害\n+50% 冰冷抗性穿透\n額外 +20% 冰冷傷害\n-100% 火焰傷害".to_string();
+    cold_bd.follower.enabled = true;
+    cold_bd.follower.exclusive_skill = "寒霜脈衝".to_string();
+    // Inject >16 More multipliers to verify zero truncation in summary
+    for i in 1..=18 {
+        cold_bd.custom_mods_text.push_str(&format!("\n額外 +{}% 傷害", i));
+    }
+
+    let gains = calculate_marginal_gains(&cold_bd, false);
+    let flat_entry = gains
+        .iter()
+        .find(|g| g.label.contains("主傷屬性實測"))
+        .expect("should contain dynamic flat damage probe");
+    assert!(
+        flat_entry.label.contains("冰冷"),
+        "expected cold probe for cold-scaling build, got: {}",
+        flat_entry.label
+    );
+    assert!(
+        flat_entry.mod_text.contains("冰冷"),
+        "expected mod_text to match cold probe, got: {}",
+        flat_entry.mod_text
+    );
+
+    // 3. Full summary includes baseline, unverified/custom warning, follower, sustain, and zero truncation
+    let mut diff = compare_builds(&cold_bd, &cold_bd, false);
+    for i in 1..=20 {
+        diff.sandbox_result
+            .sources
+            .more
+            .push(tli_assistant::calculator::BucketSourceItem {
+                source: format!("測試來源_{:02}", i),
+                detail: String::new(),
+                value_text: format!("+{}%", i),
+            });
+    }
+    let summary = build_full_analysis_summary(&cold_bd, &cold_bd, &diff, &gains);
+    assert!(summary.contains("敵人基礎抗性"));
+    assert!(summary.contains("手動模擬覆寫詞條"));
+    assert!(summary.contains("資源續航"));
+    assert!(summary.contains("追隨者："));
+    assert!(summary.contains("寒霜脈衝"));
+    assert!(summary.contains("完整 10 桶乘區來源明細（零截斷）"));
+    assert!(
+        summary.contains("測試來源_20=+20%"),
+        "expected item #20 in More sources to be preserved without 16-item truncation"
+    );
+
+    // 4. CompareDiff section detects identical baseline vs sandbox clearly
+    let same_diff_sec = build_diff_section(&cold_bd, &cold_bd, &diff);
+    assert!(same_diff_sec.contains("無配置差異"));
+
+    // 5. CompareDiff section reports real delta when sandbox differs
+    let mut upgraded_bd = cold_bd.clone();
+    upgraded_bd.custom_mods_text.push_str("\n額外 +25% 傷害");
+    let real_diff = compare_builds(&cold_bd, &upgraded_bd, false);
+    let real_diff_sec = build_diff_section(&cold_bd, &upgraded_bd, &real_diff);
+    assert!(real_diff_sec.contains("變更明細"));
+    assert!(real_diff_sec.contains("自訂模擬詞條"));
 }
 
 #[test]
@@ -4528,6 +4608,7 @@ fn test_phase3_buffs_curses_scaling_and_linkage_domain_models() {
             primary_elem: tli_assistant::calculator::ElemIdx::Fire,
             elem_damage_weights: [0.0, 0.0, 0.0, 1.0, 0.0],
             is_dot_focus: false,
+            is_two_handed: true,
         },
     );
     assert_eq!(c_sys.max_curses, 1);
@@ -4759,4 +4840,154 @@ fn test_phase4_zero_regex_calibration_and_subengine_fixes() {
     assert_eq!(min_ok.more_list.len(), 1);
     assert!((min_ok.speed_inc_pct - 20.0).abs() < 1e-4);
     assert_eq!(min_ok.count_bonus, 1);
+}
+
+#[test]
+fn test_dummy_dynamic_stack_snapshot_mana_spend() {
+    let mut ctx = BuildContext::blank();
+    ctx.main_skill.name = "裂變火球".to_string();
+    ctx.main_skill.is_spell = true;
+    ctx.main_skill.base_flat_min = 100.0;
+    ctx.main_skill.base_flat_max = 100.0;
+    ctx.defense.max_mana = 12000.0;
+    let mut slot = tli_assistant::models::SkillLinkSlot::empty(false);
+    slot.name = "裂變火球".to_string();
+    slot.enabled = true;
+    slot.level = 20;
+    ctx.active_skills.push(slot);
+    ctx.custom_mods_text = [
+        "+120 技能消耗",
+        "+300% 魔力自然恢復速度",
+        "最近每消耗 100 魔力，附加 2 - 4 點物理傷害",
+        "最近每消耗 200 魔力，+5% 暴擊值和暴擊傷害，最多疊加 8 層",
+    ]
+    .join("\n");
+
+    let res = calculate_build_dps(&ctx, false);
+    assert!(
+        res.sheet.recent_4s_mana_spent > 0.0,
+        "應記錄穩態近 4 秒耗藍，實際 {}",
+        res.sheet.recent_4s_mana_spent
+    );
+    assert!(
+        res.sheet.dynamic_stacks.len() >= 2,
+        "應產出至少 2 筆動態消耗疊加快照，實際 {}",
+        res.sheet.dynamic_stacks.len()
+    );
+    let uncapped = res
+        .sheet
+        .dynamic_stacks
+        .iter()
+        .find(|d| d.rule_text.contains("100"))
+        .expect("應含每消耗 100 魔力之無上限疊加條目");
+    assert_eq!(uncapped.resource, "mana");
+    assert!(uncapped.stack_cap.is_none(), "無上限詞條 stack_cap 應為 None");
+    assert!(uncapped.delta_flat_avg > 0.0, "穩態應有正值附加點傷");
+
+    let capped = res
+        .sheet
+        .dynamic_stacks
+        .iter()
+        .find(|d| d.rule_text.contains("200"))
+        .expect("應含最多疊加 8 層之有上限疊加條目");
+    assert_eq!(capped.stack_cap, Some(8.0));
+}
+
+#[test]
+fn test_review_fixes_utf8_curse_immunity_and_situational_wiring() {
+    use std::borrow::Cow;
+    use tli_assistant::effects::parse_helpers::{normalize_zh_tw, parse_range_inner, split_range_dash};
+    use tli_assistant::effects::{
+        AggressionQuicknessSystem, BuffsEvalInput, Condition, ConditionEvalState, CurseEvalInput,
+        CurseKind, CurseSystem, ElemIdx,
+    };
+
+    // 1. S1: 多字節 UTF-8 範圍切片絕不 panic
+    assert_eq!(split_range_dash("火焰-10%"), Some(("火焰", "10%")));
+    assert_eq!(parse_range_inner("火焰-10%"), None);
+    assert_eq!(parse_range_inner("中-10"), None);
+    assert_eq!(parse_range_inner("-20–-10"), Some(-15.0));
+    assert_eq!(parse_range_inner("10-20"), Some(15.0));
+    assert!(tli_assistant::models::parse_template_ranges("詞條 (火焰-10%) 與 (-20–-10)%").len() == 1);
+
+    // 2. S5: 共用繁簡正規化對純繁體零配置（Cow::Borrowed），且不誤傷「回合／回氣」
+    assert!(matches!(normalize_zh_tw("每回合增加 20% 傷害"), Cow::Borrowed(_)));
+    let conv = normalize_zh_tw("额外 +10% 伤害，快速回气");
+    assert!(matches!(conv, Cow::Owned(_)));
+    assert_eq!(conv.as_ref(), "額外 +10% 傷害，快速回气");
+
+    // 3. Sp2: 猛襲者的悼言（雙手＋額外詛咒上限仍免疫其他詛咒；單手完全不觸發）
+    let dirge_texts = vec![
+        "你可以施加 1 個額外詛咒".to_string(),
+        "對敵人造成傷害時，觸發 20 級熾熱詛咒，冷卻時間為 0.5 秒".to_string(),
+        "對敵人造成傷害時，觸發 28 級膽怯詛咒，冷卻時間為 0.5 秒".to_string(),
+        "猛襲者的悼言：持雙手武器時，周圍 15 公尺內敵人受到 25 級膽怯詛咒，且免疫詛咒".to_string(),
+    ];
+    let c_2h = CurseSystem::evaluate(
+        &dirge_texts,
+        &CurseEvalInput {
+            is_two_handed: true,
+            primary_elem: ElemIdx::Fire,
+            elem_damage_weights: [0.0, 0.0, 0.0, 1.0, 0.0],
+            ..Default::default()
+        },
+    );
+    assert_eq!(c_2h.max_curses, 2);
+    assert_eq!(c_2h.active_curses.len(), 1, "雙手悼言應攔截其他詛咒");
+    assert_eq!(c_2h.active_curses[0].kind, CurseKind::Timid);
+    assert_eq!(c_2h.active_curses[0].effective_level, 25);
+    assert!(c_2h.active_curses[0].is_aura);
+    assert!(
+        c_2h.dropped_curses
+            .iter()
+            .any(|c| c.kind == CurseKind::Blazing
+                && c.dropped_reason
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("免疫其他詛咒")),
+        "熾熱應因敵人免疫其他詛咒而被排除"
+    );
+
+    let c_1h = CurseSystem::evaluate(
+        &dirge_texts,
+        &CurseEvalInput {
+            is_two_handed: false,
+            primary_elem: ElemIdx::Fire,
+            elem_damage_weights: [0.0, 0.0, 0.0, 1.0, 0.0],
+            ..Default::default()
+        },
+    );
+    assert!(c_1h.enemy_immunity_notes.is_empty(), "單手不應觸發猛襲者的悼言");
+    assert_eq!(c_1h.active_curses.len(), 2, "單手時兩個觸發詛咒應正常生效");
+    assert!(c_1h.active_curses.iter().any(|c| c.kind == CurseKind::Blazing));
+    assert!(c_1h
+        .active_curses
+        .iter()
+        .any(|c| c.kind == CurseKind::Timid && c.effective_level == 28));
+
+    // 4. Sp3: DualKismetActive、貓用興奮劑與啟動糾纏
+    let cond_off = ConditionEvalState::default();
+    assert!(cond_off.check(&Condition::DualKismetActive).is_err());
+    let cond_on = ConditionEvalState::default().with_dual_kismet_pair_active(true);
+    assert!(cond_on.check(&Condition::DualKismetActive).is_ok());
+
+    let buff_texts = vec![
+        "貓用興奮劑層數達到上限時，擁有攻擊激進".to_string(),
+        "每有一個啟動糾纏，+25%法術激進效果".to_string(),
+    ];
+    let b_off = AggressionQuicknessSystem::evaluate(&buff_texts, &BuffsEvalInput::default());
+    assert!(!b_off.attack_aggression.active);
+    assert_eq!(b_off.spell_aggression.effect_pct, 0.0);
+
+    let b_on = AggressionQuicknessSystem::evaluate(
+        &buff_texts,
+        &BuffsEvalInput {
+            is_spell: true,
+            cat_stimulant_at_cap: true,
+            active_entanglement_count: 3,
+            ..Default::default()
+        },
+    );
+    assert!(b_on.attack_aggression.active);
+    assert!((b_on.spell_aggression.effect_pct - 75.0).abs() < 1e-4);
 }

@@ -1,8 +1,44 @@
 //! 領域核心骨架（`effects`）
 //!
-//! 將遊戲詞條抽象為型別安全的結構化 `Effect` 物件，取代計算引擎中
-//! 脆弱的正則與斷句字串猜測。目前第一階段完整落地 `status`（異常與控制狀態防禦），
-//! 後續可依相同骨架擴充傷害、防禦、祝福與條件縮放等子系統。
+//! 將遊戲詞條抽象為型別安全的結構化領域模型，取代計算引擎中脆弱的正則與斷句字串猜測。
+//! 目前已完整落地 17 個子模組（`aura`、`blessing`、`buffs`、`catalog`、`conditions`、
+//! `curses`、`fervor`、`frostbite`、`linkage`、`parse_helpers`、`phantom`、`scaling`、
+//! `spell_burst`、`status`、`subengines`、`weapon` 等），使 `calculator.rs` 達成零 `Regex::new`。
+
+/// 5 大傷害類型（依火炬編年史官方轉化優先級：物理 → 閃電 → 冰冷 → 火焰 → 腐蝕）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ElemIdx {
+    Phys = 0,
+    Lightning = 1,
+    Cold = 2,
+    Fire = 3,
+    Erosion = 4,
+}
+
+impl ElemIdx {
+    pub const ALL: [ElemIdx; 5] = [
+        ElemIdx::Phys,
+        ElemIdx::Lightning,
+        ElemIdx::Cold,
+        ElemIdx::Fire,
+        ElemIdx::Erosion,
+    ];
+
+    pub fn from_tag(tag: &str) -> Option<Self> {
+        match tag {
+            "phys" => Some(Self::Phys),
+            "lightning" => Some(Self::Lightning),
+            "cold" => Some(Self::Cold),
+            "fire" => Some(Self::Fire),
+            "erosion" => Some(Self::Erosion),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn bit(self) -> u8 {
+        1u8 << (self as u8)
+    }
+}
 
 pub mod aura;
 pub mod blessing;
@@ -34,6 +70,7 @@ pub use curses::{AppliedCurse, CurseEvalInput, CurseKind, CurseSystem};
 pub use fervor::{FervorScalingRule, FervorSystem};
 pub use frostbite::FrostbiteEvaluation;
 pub use linkage::{AfflictionState, LinkageEvaluation};
+pub(crate) use parse_helpers::parse_target_res_reduction;
 pub use phantom::PhantomMods;
 pub use scaling::{
     parse_scaling_rule, resolve_attr_value, AttrSource, ScalingKind, ScalingRule, SealResource,
@@ -141,11 +178,18 @@ pub struct ConditionEvalState {
     pub spell_block_pct: f64,
     /// 天賦板稜鏡範圍內啟動的傳奇中型天賦數量（最大值，自動計算）
     pub prism_legendary_active_max: usize,
+    /// 契約板是否存在已配對生效的雙生天命（供直接呼叫 `classify_status_text` / `extract_status_effects` 使用；正常管線亦已由 `pacts.rs` 先行剝離標題並閘門）
+    pub dual_kismet_pair_active: bool,
     /// 來自右側「條件」分頁的情境手動開關
     pub situational: SituationalToggles,
 }
 
 impl ConditionEvalState {
+    pub fn with_dual_kismet_pair_active(mut self, active: bool) -> Self {
+        self.dual_kismet_pair_active = active;
+        self
+    }
+
     /// 直接從權威的 `BlessingSystem`、`FervorSystem`、天賦稜鏡與情境開關建構條件評估快照
     #[allow(clippy::too_many_arguments)]
     pub fn from_context_and_systems(
@@ -169,6 +213,7 @@ impl ConditionEvalState {
             attack_block_pct,
             spell_block_pct,
             prism_legendary_active_max,
+            dual_kismet_pair_active: false,
             situational,
         }
     }
@@ -299,7 +344,13 @@ impl ConditionEvalState {
                     ))
                 }
             }
-            Condition::DualKismetActive => Err("需契約板同時存在兩個該雙重宿命".to_string()),
+            Condition::DualKismetActive => {
+                if self.dual_kismet_pair_active {
+                    Ok(())
+                } else {
+                    Err("需契約板同時存在兩個該雙重宿命".to_string())
+                }
+            }
             Condition::Unresolved(reason) => Err((*reason).to_string()),
         }
     }

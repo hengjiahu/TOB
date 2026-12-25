@@ -2243,12 +2243,12 @@ impl SlateEditorUiState {
                     }
                 }
 
-                // 5. Optional Custom / OCR Affix Override
+                // 5. Optional Custom Affix Override
                 ui.add_space(6.0);
                 ui.separator();
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new("自訂 / OCR 附加詞條（選填，一行一條，支援限1去重）：")
+                        egui::RichText::new("自訂附加詞條（選填，一行一條，支援限1去重）：")
                             .small()
                             .color(TEXT_MUTED),
                     )

@@ -17,7 +17,6 @@ pub enum LlmProviderKind {
 pub struct ModelPreset {
     pub id: &'static str,
     pub display_name: &'static str,
-    pub supports_vision: bool,
     pub note: &'static str,
 }
 
@@ -90,37 +89,31 @@ impl LlmProviderKind {
                 ModelPreset {
                     id: "gemini-3.8-flash",
                     display_name: "Gemini 3.8 Flash",
-                    supports_vision: true,
-                    note: "最新 Flash 主力・快速均衡・支援截圖 OCR（推薦）",
+                    note: "最新 Flash 主力・快速均衡（推薦）",
                 },
                 ModelPreset {
                     id: "gemini-3.5-flash-lite",
                     display_name: "Gemini 3.5 Flash-Lite",
-                    supports_vision: true,
-                    note: "極速超省額度・支援截圖 OCR",
+                    note: "極速超省額度",
                 },
                 ModelPreset {
                     id: "gemini-4-hydrogen",
                     display_name: "Gemini 4 Hydrogen",
-                    supports_vision: true,
-                    note: "Gemini 4 高效能多模態主力",
+                    note: "Gemini 4 高效能主力",
                 },
                 ModelPreset {
                     id: "gemini-4-neon",
                     display_name: "Gemini 4 Neon",
-                    supports_vision: true,
                     note: "Gemini 4 均衡推理・適合深度 BD 診斷",
                 },
                 ModelPreset {
                     id: "gemini-4-carbon",
                     display_name: "Gemini 4 Carbon",
-                    supports_vision: true,
                     note: "Gemini 4 旗艦深度分析",
                 },
                 ModelPreset {
                     id: "gemini-4-argon",
                     display_name: "Gemini 4 Argon",
-                    supports_vision: true,
                     note: "Gemini 4 高階推理模型",
                 },
             ],
@@ -128,31 +121,26 @@ impl LlmProviderKind {
                 ModelPreset {
                     id: "gpt-5.6-luna",
                     display_name: "GPT-5.6 Luna",
-                    supports_vision: true,
-                    note: "高性價比日常主力・支援截圖 OCR（推薦）",
+                    note: "高性價比日常主力（推薦）",
                 },
                 ModelPreset {
                     id: "gpt-5.6-terra",
                     display_name: "GPT-5.6 Terra",
-                    supports_vision: true,
-                    note: "均衡多模態分析・支援截圖",
+                    note: "均衡分析主力",
                 },
                 ModelPreset {
                     id: "gpt-5.6-sol",
                     display_name: "GPT-5.6 Sol",
-                    supports_vision: true,
                     note: "深度推理旗艦・複雜 BD 乘區計算強",
                 },
                 ModelPreset {
                     id: "gpt-6-luna",
                     display_name: "GPT-6 Luna",
-                    supports_vision: true,
                     note: "GPT-6 世代高效率主力",
                 },
                 ModelPreset {
                     id: "gpt-6.2-sol",
                     display_name: "GPT-6.2 Sol",
-                    supports_vision: true,
                     note: "最新旗艦推理模型",
                 },
             ],
@@ -160,25 +148,21 @@ impl LlmProviderKind {
                 ModelPreset {
                     id: "claude-sonnet-5-6",
                     display_name: "Claude Sonnet 5.6",
-                    supports_vision: true,
-                    note: "最新均衡主力・分析細緻・支援截圖 OCR（推薦）",
+                    note: "最新均衡主力・分析細緻（推薦）",
                 },
                 ModelPreset {
                     id: "claude-haiku-5-5",
                     display_name: "Claude Haiku 5.5",
-                    supports_vision: true,
-                    note: "高速低成本・支援截圖 OCR",
+                    note: "高速低成本",
                 },
                 ModelPreset {
                     id: "claude-opus-5-6",
                     display_name: "Claude Opus 5.6",
-                    supports_vision: true,
                     note: "最高階深度推理・適合極限配裝分析",
                 },
                 ModelPreset {
                     id: "claude-fable-5-2",
                     display_name: "Claude Fable 5.2",
-                    supports_vision: true,
                     note: "進階綜合推理與說明",
                 },
             ],
@@ -186,92 +170,78 @@ impl LlmProviderKind {
                 ModelPreset {
                     id: "deepseek-flash",
                     display_name: "DeepSeek V4.1 Flash (deepseek-flash)",
-                    supports_vision: false,
-                    note: "最新主力・原生支援思考模式・僅文字（不支援截圖）",
+                    note: "最新主力・原生支援思考模式・性價比高",
                 },
                 ModelPreset {
                     id: "deepseek-v4-pro",
                     display_name: "DeepSeek V4 Pro (deepseek-v4-pro)",
-                    supports_vision: false,
-                    note: "高階深度推理・僅文字（不支援截圖 OCR）",
+                    note: "高階深度推理・適合複雜 BD 診斷",
                 },
             ],
             LlmProviderKind::OpenRouter => &[
                 ModelPreset {
                     id: "openrouter/auto",
                     display_name: "OpenRouter Auto（自動路由）",
-                    supports_vision: true,
                     note: "自動挑選當下最佳模型・永不過時（推薦）",
                 },
                 ModelPreset {
                     id: "google/gemini-4-hydrogen",
                     display_name: "Gemini 4 Hydrogen (via OpenRouter)",
-                    supports_vision: true,
-                    note: "速度快・支援截圖 OCR",
+                    note: "速度快・適合即時診斷",
                 },
                 ModelPreset {
                     id: "openai/gpt-6-luna",
                     display_name: "GPT-6 Luna (via OpenRouter)",
-                    supports_vision: true,
-                    note: "高性價比・支援截圖 OCR",
+                    note: "高性價比主力",
                 },
                 ModelPreset {
                     id: "anthropic/claude-sonnet-5.5",
                     display_name: "Claude Sonnet 5.5 (via OpenRouter)",
-                    supports_vision: true,
-                    note: "分析細緻・支援截圖 OCR",
+                    note: "分析細緻・結構嚴謹",
                 },
                 ModelPreset {
                     id: "anthropic/claude-opus-5.5",
                     display_name: "Claude Opus 5.5 (via OpenRouter)",
-                    supports_vision: true,
-                    note: "旗艦深度診斷・支援截圖 OCR",
+                    note: "旗艦深度診斷",
                 },
                 ModelPreset {
                     id: "deepseek/deepseek-v4.1-flash",
                     display_name: "DeepSeek V4.1 Flash (via OpenRouter)",
-                    supports_vision: false,
-                    note: "超高性價比純文字分析",
+                    note: "超高性價比文字分析",
                 },
             ],
             LlmProviderKind::CustomOpenAI => &[
                 ModelPreset {
                     id: "gpt-5.6-luna",
                     display_name: "自訂模型（建議直接按下方即時拉取清單）",
-                    supports_vision: true,
                     note: "適用於中轉站、Groq、SiliconFlow、LM Studio 等",
                 },
             ],
             LlmProviderKind::Ollama => &[
                 ModelPreset {
-                    id: "qwen2.5vl:7b",
-                    display_name: "Qwen 2.5 VL 7B",
-                    supports_vision: true,
-                    note: "中文強・支援截圖 OCR（需約 6GB 顯存）",
-                },
-                ModelPreset {
-                    id: "gemma3:12b",
-                    display_name: "Gemma 3 12B",
-                    supports_vision: true,
-                    note: "多模態均衡・支援截圖 OCR",
-                },
-                ModelPreset {
                     id: "qwen3:8b",
                     display_name: "Qwen 3 8B",
-                    supports_vision: false,
-                    note: "新一代輕量純文字分析・速度快",
+                    note: "新一代輕量中文 BD 分析・速度快（推薦）",
                 },
                 ModelPreset {
                     id: "qwen3:14b",
                     display_name: "Qwen 3 14B",
-                    supports_vision: false,
-                    note: "新一代高階純文字 BD 分析（需約 10GB 顯存）",
+                    note: "新一代高階 BD 分析（需約 10GB 顯存）",
+                },
+                ModelPreset {
+                    id: "gemma3:12b",
+                    display_name: "Gemma 3 12B",
+                    note: "均衡中文分析",
+                },
+                ModelPreset {
+                    id: "qwen2.5vl:7b",
+                    display_name: "Qwen 2.5 VL 7B",
+                    note: "中文表現佳（需約 6GB 顯存）",
                 },
                 ModelPreset {
                     id: "llama3.2-vision:11b",
                     display_name: "Llama 3.2 Vision 11B",
-                    supports_vision: true,
-                    note: "支援截圖 OCR",
+                    note: "本機通用模型",
                 },
             ],
         }
@@ -322,10 +292,10 @@ impl LlmProviderKind {
                 "注意：ChatGPT Plus / Pro 網頁月費與 API 分開計費，需於 OpenAI Platform 另外儲值。支援直接點下方按鈕即時同步最新 GPT 模型清單。"
             }
             LlmProviderKind::Anthropic => {
-                "注意：Claude Pro / Max 網頁月費與 API 分開計費，需於 Anthropic Console 儲值。原生支援 Claude 5.x 與裝備截圖 OCR。"
+                "注意：Claude Pro / Max 網頁月費與 API 分開計費，需於 Anthropic Console 儲值。原生支援 Claude 5.x 深度 BD 診斷。"
             }
             LlmProviderKind::DeepSeek => {
-                "單價極低、中文 BD 分析品質佳；但官方模型目前僅支援純文字，無法用於裝備截圖 OCR。"
+                "單價極低、中文 BD 數值分析與推理品質佳，適合搭配本軟體全量摘要進行深度診斷。"
             }
             LlmProviderKind::OpenRouter => {
                 "單一金鑰即可切換 Gemini / GPT / Claude / DeepSeek 等數百種最新模型，亦可點下方按鈕即時拉取全站清單。"
@@ -370,58 +340,21 @@ impl LlmConfig {
             has_model && has_url
         }
     }
-
-    /// 判斷目前選用的模型是否支援多模態影像（裝備截圖 OCR）
-    pub fn supports_vision(&self) -> bool {
-        let model_id = self.model.trim();
-        if let Some(preset) = self
-            .provider
-            .model_presets()
-            .iter()
-            .find(|p| p.id.eq_ignore_ascii_case(model_id))
-        {
-            return preset.supports_vision;
-        }
-        let lower = model_id.to_ascii_lowercase();
-        if matches!(self.provider, LlmProviderKind::DeepSeek)
-            || lower.contains("deepseek-flash")
-            || lower.contains("deepseek-v4")
-            || lower.contains("deepseek-chat")
-            || lower.contains("deepseek-reasoner")
-            || lower.contains("deepseek-r1")
-        {
-            return false;
-        }
-        if matches!(
-            self.provider,
-            LlmProviderKind::Gemini | LlmProviderKind::Anthropic
-        ) {
-            return true;
-        }
-        if matches!(self.provider, LlmProviderKind::Ollama) {
-            return lower.contains("vl")
-                || lower.contains("vision")
-                || lower.contains("llava")
-                || lower.contains("gemma3")
-                || lower.contains("gemma4")
-                || lower.contains("minicpm-v")
-                || lower.contains("moondream");
-        }
-        true
-    }
 }
 
 /// AI 構築分析的提問主題（用於一鍵複製提示詞與軟體內直連 AI 診斷）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AnalysisPromptFocus {
-    /// 全面深度診斷：最缺短板 + 溢出檢查 + 邊際遞減 + 升級順序 + 生存短板
+    /// 全面體檢：核心瓶頸 + 溢出/無效 + 邊際稀釋 + 升級順序 + 生存與續航
     #[default]
     Comprehensive,
-    /// 專攻輸出瓶頸與邊際效應稀釋
+    /// 專攻輸出瓶頸、邊際效應稀釋與詞條替換優先級
     DamageMarginal,
-    /// 專攻屬性溢出、達上限浪費與詞綴挪用
+    /// 基準快照 vs 沙盒試裝改裝評測（自動帶入 BuildDiff 與配置差異）
+    CompareDiff,
+    /// 專攻屬性溢出、未驗證詞條、石板/宿命無效與續航異常稽核
     OverflowAudit,
-    /// 專攻生存防禦、抗性上限、EHP 與 Max Hit 暴斃風險
+    /// 專攻生存防禦、抗性上限、異常防禦、EHP/Max Hit 與資源續航
     SurvivalEhp,
 }
 
@@ -430,6 +363,7 @@ impl AnalysisPromptFocus {
         &[
             Self::Comprehensive,
             Self::DamageMarginal,
+            Self::CompareDiff,
             Self::OverflowAudit,
             Self::SurvivalEhp,
         ]
@@ -437,70 +371,102 @@ impl AnalysisPromptFocus {
 
     pub fn short_label(self) -> &'static str {
         match self {
-            Self::Comprehensive => "🎯 全面診斷",
-            Self::DamageMarginal => "📈 傷害與邊際",
-            Self::OverflowAudit => "⚠ 溢出檢查",
-            Self::SurvivalEhp => "🛡 生存 EHP",
+            Self::Comprehensive => "全面體檢",
+            Self::DamageMarginal => "傷害與邊際",
+            Self::CompareDiff => "基準 vs 試裝",
+            Self::OverflowAudit => "溢出與無效稽核",
+            Self::SurvivalEhp => "生存與續航",
         }
     }
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::Comprehensive => "一次問完：最缺哪塊提升最大、溢出浪費、邊際稀釋、Top 升級方案與生存短板",
-            Self::DamageMarginal => "專攻 8 大傷害乘區稀釋、邊際遞減嚴重區，以及單位詞綴 DPS 提升最高的補法",
-            Self::OverflowAudit => "專抓暴擊率/雙倍/抗性/格擋/封印/能量溢出，建議如何挪出詞綴格換有效屬性",
-            Self::SurvivalEhp => "專攻血盾池、護甲非物理有效率、抗性上限與各屬性 Max Hit 暴斃短板",
+            Self::Comprehensive => "嚴格審計核心瓶頸、溢出/無效詞條、邊際稀釋、Top 升級方案與生存續航",
+            Self::DamageMarginal => "專攻 8 大傷害乘區稀釋、動態邊際實測排行與詞條替換最高報酬方案",
+            Self::CompareDiff => "對比「基準快照 vs 沙盒試裝」DPS、8 乘區、EHP 與裝備差異，評估改裝划不划算",
+            Self::OverflowAudit => "專抓屬性溢出、未驗證詞條、石板違規/失效、雙重宿命覆蓋與續航異常",
+            Self::SurvivalEhp => "專攻血盾池、護甲非物理有效率、異常防禦、Max Hit 暴斃短板與魔力/生命續航",
         }
     }
 }
 
-/// 依指定主題產生《火炬之光：無限》BD 深度分析提示詞（供免 Key 一鍵複製給外部 AI 與軟體內直連共用）
-pub fn build_analysis_prompt_with_focus(
-    build_summary: &str,
-    focus: AnalysisPromptFocus,
-) -> String {
-    let instructions = match focus {
+/// TLI SS14 共用系統護欄（站內直連走 system / systemInstruction；外部複製併於頂部）
+pub fn build_analysis_system_prompt() -> &'static str {
+    "你是《火炬之光：無限》（SS14 賽季）資深 BD 數據審計師與構築顧問。請使用繁體中文（台灣習慣用語），嚴格遵守以下防幻覺護欄：\n\
+1. 【術語與機制護欄】嚴格區分 `Inc`（增加，同區加算）與 `More`（額外，逐條疊乘）；切勿套用 PoE / D4 / 舊賽季規則或不存在的詞條。標註「限 1」的詞條僅生效一次；侵蝕詞條不可覆寫或重洗；雙重宿命若未成對或超上限不會生效。\n\
+2. 【禁止重算 DPS】嚴禁自行心算或覆寫總 DPS、暴擊倍率或 EHP，必須以附帶的模擬器實算數值與計算基準（敵人抗性/護甲）為唯一依據。\n\
+3. 【證據分層標記】回覆中明確區分三類資訊：\n\
+   - `[實算基準]`：模擬器直接輸出的數值與生效詞條；\n\
+   - `[未驗證／手動模擬]`：清單中標記的 `unverified_notes` 或 `custom_mods_text`，不可當成遊戲內必然生效；\n\
+   - `[推論建議]`：你推導的調整方向；缺乏數據支撐或涉及跨賽季細節時，必須明確註明「需遊戲內驗證」。\n\
+4. 【禁止憑空推薦】建議替換或補強時，必須指向下方已列出的具體裝備槽位、技能輔助、追憶、天賦盤、神格石板、契靈天命或追隨者。\n\
+5. 【固定輸出結構】請依序輸出：\n\
+   一、結論摘要（3～5 行重點）\n\
+   二、數據核對與計算限制（點出敵人基準、未驗證／手動覆寫詞條與邊際探針限制）\n\
+   三、分級診斷與具體改法（依 `P0 立刻修` / `P1 高報酬` / `P2 進階優化` 分層）\n\
+   四、精簡摘要表（欄位：`問題類別｜現況數值｜建議調整｜優先級`）\n\
+   五、待確認問題（結尾主動反問玩家 2～3 個影響建議排序的關鍵條件：目標內容/層數、預算區間、目前最常卡關點或手感偏好）"
+}
+
+/// 依指定主題組裝 user 任務與全量 BD 數據
+pub fn build_analysis_user_prompt(build_summary: &str, focus: AnalysisPromptFocus) -> String {
+    let task = match focus {
         AnalysisPromptFocus::Comprehensive => {
-            "你是《火炬之光：無限》資深 BD 構築與數值分析師。請嚴格依據下方提供的完整角色屬性、8 大傷害乘區計算、系統實測邊際收益與溢出檢測數據（不要憑空猜測未提供的數值），使用繁體中文輸出結構化、具體可執行的深度診斷：\n\
-1. 【核心瓶頸診斷：目前最缺哪一塊、提升最大】\n\
-   - 對照 8 大傷害乘區（基礎點傷 / Inc 加算 / More 疊乘 / 敵人承受 Taken / 暴擊率與暴傷 / 雙倍傷害 / 攻施速 / 穿透降抗）與系統實測邊際收益排行，點出目前最稀缺、投資報酬率最高的 1～2 個乘區，並說明原因與預估提升幅度。\n\
-2. 【屬性溢出與無效投資檢查】\n\
-   - 逐項檢查暴擊率（是否超過 100%）、雙倍傷害機率（是否超過 100%）、元素/腐蝕抗性（是否超出上限過多或未達標）、攻擊/法術格擋、魔力/生命封印是否超載、能量點數與限 1 詞條衝突風險；明確列出「已經溢出浪費的數值」與可騰出的詞綴空間。\n\
-3. 【邊際效應遞減（過度稀釋區）診斷】\n\
-   - 指出目前堆疊過高、再堆單位詞條收益已經很低的乘區（對照邊際收益排行墊底項與當前總加成），說明為何應該停止繼續堆該區，並建議將資源轉移到哪一區。\n\
-4. 【最優先 3～5 個可執行升級方案（按性價比排序）】\n\
-   - 結合目前裝備詞綴、主/輔助技能、英雄追憶、天賦盤、神格石板與契靈天命，給出具體的「替換哪件/哪條詞綴 → 換成什麼」建議。\n\
-5. 【生存防禦與暴斃短板（EHP / Max Hit）】\n\
-   - 檢視生命/護盾池、護甲與非物理護甲有效率、抗性上限、格擋/閃避/減傷/承受傷害轉化，指出物理/火/冰/電/蝕五種傷害中 Max Hit 最低、最容易被秒殺的弱點與補救方式。"
+            "【本次任務：全面體檢】\n\
+1. 【核心瓶頸診斷】對照 8 大傷害乘區（含完整 10 桶來源明細）與系統實測邊際收益排行，找出目前最稀缺、投資報酬率最高的 1～2 個乘區與原因。\n\
+2. 【屬性溢出與無效投資檢查】檢查暴擊率/雙倍/四抗/格擋/避免異常/護甲減免/閃避/減傷/封印/能量，並核對 `unverified_notes`、失效/違規石板、被覆蓋天命。\n\
+3. 【邊際效應遞減】指出過度堆疊稀釋的乘區（對照邊際排行墊底項），說明應停手並把詞綴轉往哪一區。\n\
+4. 【最優先 3～5 個可執行升級方案】直接指定「哪個槽位／系統 → 改什麼 → 預期補哪個短板」。\n\
+5. 【生存防禦、暴斃短板與資源續航】檢視五系 EHP / Max Hit、異常防禦、`sustain` 資源淨收支與可持續覆蓋率。"
         }
         AnalysisPromptFocus::DamageMarginal => {
-            "你是《火炬之光：無限》傷害數值與乘區優化專家。請嚴格依據下方 8 大傷害乘區計算與邊際收益實測數據，使用繁體中文進行深度輸出診斷：\n\
-1. 【核心瓶頸診斷（最缺哪一塊）】找出目前占比最弱、再補一條詞綴 DPS 增幅最大的 2 個乘區，並對照系統實測邊際收益 Top 排序驗證。\n\
-2. 【邊際效應遞減（稀釋最嚴重區）】指出 Inc 加算、暴傷、點傷、攻施速或穿透中已嚴重稀釋的區塊，量化說明繼續堆疊的報酬率衰退。\n\
-3. 【More 疊乘與獨立乘區健檢】檢查目前 More 來源清單與輔助技能搭配，是否漏掉高性價比的獨立 More、敵人承受傷害（Taken）或雙倍傷害來源。\n\
-4. 【輸出最大化改裝清單】給出 3～5 個最直接的詞綴/輔助/石板/契靈調整方案，並標註預期提升優先順序。"
+            "【本次任務：傷害瓶頸與詞條替換】\n\
+1. 【核心瓶頸診斷】找出占比最弱、再補一條詞綴增幅最大的 2 個乘區，並與動態主傷邊際收益實測排行交叉驗證。\n\
+2. 【邊際效應遞減】從 10 桶來源明細找出堆疊過高的稀釋區（如大量 Inc / 暴傷 / 攻施速 / 單系點傷）。\n\
+3. 【獨立乘區與輔助健檢】檢查 `More`、`Taken`、雙倍傷害、冰結/凍結、詛咒上限與主技能輔助串／模組化詞綴是否有更好選擇。\n\
+4. 【高報酬替換清單】給出 3～5 項最直接的詞綴／輔助／石板／契靈替換方向並排定優先級。"
+        }
+        AnalysisPromptFocus::CompareDiff => {
+            "【本次任務：基準快照 vs 沙盒試裝評測】\n\
+1. 【改裝前後總評】依【零、基準快照 vs 沙盒試裝對比明細】評估 DPS、8 大乘區變化與生存 EHP 得失（若無差異請直接提醒玩家先固定基準快照再試裝，並轉為健檢當前構築）。\n\
+2. 【變化歸因】拆解哪項裝備／技能／詞條變更造成最大提升或負面衰退（特別檢查是否引發新溢出、掉抗、斷續航或失效詞條）。\n\
+3. 【決策建議】明確回答「這套試裝值不值得換？」，並指出若要保留該改動還需補哪 1～2 個配套缺口。"
         }
         AnalysisPromptFocus::OverflowAudit => {
-            "你是《火炬之光：無限》BD 資源配置審計師。請嚴格依據下方「溢出與上限自動檢測」與完整屬性/配裝數據，使用繁體中文找出所有浪費掉的屬性與詞綴格：\n\
-1. 【已溢出屬性清單】逐一核對暴擊值（超過 100% 暴擊率的部分）、雙倍傷害機率（超過 100%）、火/冰/電/蝕抗性（超出各自上限的冗餘值）、攻/法格擋率、避免異常（超過 100%）、魔力/生命封印超載與能量點數浪費。\n\
-2. 【邊際過低＝變相浪費】點出邊際收益排行墊底、投入多條詞綴卻換不到顯著 DPS/EHP 的區塊。\n\
-3. 【詞綴挪用與替換建議】針對上述每一項溢出或低效詞條，直接指出可以從哪件裝備、石板或天賦挪出空間，並改換成當前最缺的短板屬性（參考邊際收益 Top 項）。"
+            "【本次任務：溢出與無效詞條稽核】\n\
+1. 【已溢出屬性清單】逐一核對暴擊值、雙倍傷害、四抗（相對上限）、攻法格擋與格擋比例、避免異常、護甲減免、閃避、各類減傷、魔力/生命封印與技能能量。\n\
+2. 【無效與衝突風險稽核】檢查 `unverified_notes`、失效/違規石板（`invalid_slate_reasons` / `warnings`）、被覆蓋或未配對的雙重宿命、被擠掉的詛咒、未解鎖的特性節點，以及 `sustain` 資源續航是否崩潰。\n\
+3. 【邊際過低＝變相浪費】點出邊際排行墊底、投入過多詞綴卻收益低落的乘區。\n\
+4. 【詞綴挪用方案】指出可從哪件裝備／石板／天賦抽回浪費空間，轉補當前最缺的短板屬性。"
         }
         AnalysisPromptFocus::SurvivalEhp => {
-            "你是《火炬之光：無限》高難生存與防禦架構分析師。請嚴格依據下方角色生存屬性、EHP 與 Max Hit 數據，使用繁體中文輸出防禦診斷：\n\
-1. 【暴斃短板診斷】對比物理、火焰、冰冷、閃電、腐蝕五種傷害的 Max Hit 與 EHP，找出最低的 1～2 項並說明高難深空/幽邃最容易暴斃的情境（單次重擊 vs 持續傷害 vs 穿透/減抗）。\n\
-2. 【抗性與減傷層級健檢】檢查四抗是否達標、抗性上限、護甲物理/非物理減傷與非物理護甲有效率、承受傷害轉化、格擋/閃避、受傷緩衝與避免異常狀態的缺口。\n\
-3. 【生存升級優先序】在不大幅犧牲核心輸出的前提下，給出 3～5 個性價比最高的防禦補強方案（裝備詞綴、光環、石板、天賦或契靈），並標註是否可挪用溢出屬性來換生存。"
+            "【本次任務：生存 EHP 與資源續航】\n\
+1. 【暴斃短板診斷】比較物理、火、冰、電、蝕五系 Max Hit 與 EHP，找出最弱 1～2 系與高難最易暴斃情境（單次重擊 vs 持續傷害 vs 穿透/減抗）。\n\
+2. 【防禦層級健檢】檢查四抗與上限、護甲與非物理有效率、承受傷害轉化、格擋/閃避/受傷緩衝、異常與控制防禦（`status_defense`）。\n\
+3. 【資源續航診斷】檢視 `sustain`（未封印血魔、每秒消耗 vs 回復/偷取/擊回、淨收支與覆蓋率）是否導致關鍵時刻斷技或吸不回來。\n\
+4. 【低損耗補強優先序】在不大幅犧牲輸出的前提下，給出 3～5 個最划算的防禦/續航補強建議，優先挪用溢出屬性。"
         }
     };
 
     format!(
-        "{}\n\n請最後附上一張精簡摘要表（欄位：問題類別｜現況數值｜建議調整｜優先級）。\n\n=== 當前角色完整 BD 屬性與計算數據 ===\n{}",
-        instructions, build_summary
+        "{}\n\n=== 當前角色完整 BD 屬性與計算數據 ===\n{}",
+        task, build_summary
     )
 }
 
-/// 統一產生《火炬之光：無限》BD 全面深度分析提示詞（預設全面診斷模式）
+/// 依指定主題產生完整單塊提示詞（供外部 LLM 一鍵複製貼上使用）
+pub fn build_analysis_prompt_with_focus(
+    build_summary: &str,
+    focus: AnalysisPromptFocus,
+) -> String {
+    format!(
+        "{}\n\n---\n\n{}",
+        build_analysis_system_prompt(),
+        build_analysis_user_prompt(build_summary, focus)
+    )
+}
+
+/// 統一產生《火炬之光：無限》BD 全面體檢提示詞（預設全面體檢模式）
 pub fn build_analysis_prompt(build_summary: &str) -> String {
     build_analysis_prompt_with_focus(build_summary, AnalysisPromptFocus::Comprehensive)
 }
@@ -849,7 +815,8 @@ pub fn analyze_build_with_llm_focus(
         .timeout(Duration::from_secs(60))
         .build()
         .map_err(|e| e.to_string())?;
-    let prompt = build_analysis_prompt_with_focus(build_summary, focus);
+    let system_prompt = build_analysis_system_prompt();
+    let user_prompt = build_analysis_user_prompt(build_summary, focus);
 
     match config.provider {
         LlmProviderKind::Gemini => {
@@ -860,7 +827,12 @@ pub fn analyze_build_with_llm_focus(
                 config.api_key.trim()
             );
             let body = json!({
-                "contents": [{ "parts": [{ "text": prompt }] }]
+                "systemInstruction": { "parts": [{ "text": system_prompt }] },
+                "contents": [{ "parts": [{ "text": user_prompt }] }],
+                "generationConfig": {
+                    "temperature": 0.2,
+                    "maxOutputTokens": 4096
+                }
             });
             let resp = client
                 .post(url)
@@ -886,8 +858,10 @@ pub fn analyze_build_with_llm_focus(
             );
             let body = json!({
                 "model": config.model.trim(),
-                "max_tokens": 2048,
-                "messages": [{ "role": "user", "content": prompt }]
+                "system": system_prompt,
+                "max_tokens": 4096,
+                "temperature": 0.2,
+                "messages": [{ "role": "user", "content": user_prompt }]
             });
             let resp = client
                 .post(url)
@@ -920,8 +894,11 @@ pub fn analyze_build_with_llm_focus(
             let model_trim = config.model.trim();
             let mut body = json!({
                 "model": model_trim,
-                "temperature": 0.3,
-                "messages": [{ "role": "user", "content": prompt }]
+                "temperature": 0.2,
+                "messages": [
+                    { "role": "system", "content": system_prompt },
+                    { "role": "user", "content": user_prompt }
+                ]
             });
             if model_trim.starts_with("o1")
                 || model_trim.starts_with("o3")
@@ -953,145 +930,4 @@ pub fn analyze_build_with_llm_focus(
                 .to_string())
         }
     }
-}
-
-/// 呼叫可抽換的多模態 LLM 解析遊戲截圖中的裝備詞綴或角色面板
-pub fn extract_tooltip_lines_from_image(
-    config: &LlmConfig,
-    image_base64: &str,
-) -> Result<Vec<String>, String> {
-    if !config.is_connected() {
-        return Err("尚未設定 AI 連線，請先至「⚙ 設定」填寫 API Key 或本地 Ollama。".to_string());
-    }
-    if !config.supports_vision() {
-        return Err(format!(
-            "目前模型「{}」僅支援純文字，無法進行截圖 OCR。請至「⚙ 設定」切換支援圖片的模型（例如 Gemini 3.8 Flash、GPT-5.6 Luna、Claude Sonnet 5.6 或 Ollama qwen2.5vl:7b）。",
-            config.model
-        ));
-    }
-
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(45))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let prompt = "請從這張《火炬之光：無限》截圖中提取裝備或石板上的所有詞綴文字。\
-                  每行一條詞綴，只輸出純文字詞綴列表，不要額外解釋；若字跡模糊無法確認請加上 [模糊] 標記。";
-
-    let raw_text = match config.provider {
-        LlmProviderKind::Gemini => {
-            let url = format!(
-                "{}/models/{}:generateContent?key={}",
-                config.base_url.trim().trim_end_matches('/'),
-                config.model.trim(),
-                config.api_key.trim()
-            );
-            let body = json!({
-                "contents": [{
-                    "parts": [
-                        { "text": prompt },
-                        { "inline_data": { "mime_type": "image/png", "data": image_base64 } }
-                    ]
-                }]
-            });
-            let resp = client
-                .post(url)
-                .json(&body)
-                .send()
-                .map_err(|e| friendly_network_error(config.provider, &e))?;
-            if !resp.status().is_success() {
-                let st = resp.status();
-                let txt = resp.text().unwrap_or_default();
-                return Err(friendly_http_error(config.provider, st, &txt));
-            }
-            let v: serde_json::Value = resp.json().map_err(|e| e.to_string())?;
-            v["candidates"][0]["content"]["parts"][0]["text"]
-                .as_str()
-                .unwrap_or("")
-                .to_string()
-        }
-        LlmProviderKind::Anthropic => {
-            let url = format!(
-                "{}/messages",
-                config.base_url.trim().trim_end_matches('/')
-            );
-            let body = json!({
-                "model": config.model.trim(),
-                "max_tokens": 1024,
-                "messages": [{
-                    "role": "user",
-                    "content": [
-                        {
-                            "type": "image",
-                            "source": {
-                                "type": "base64",
-                                "media_type": "image/png",
-                                "data": image_base64
-                            }
-                        },
-                        { "type": "text", "text": prompt }
-                    ]
-                }]
-            });
-            let resp = client
-                .post(url)
-                .header("x-api-key", config.api_key.trim())
-                .header("anthropic-version", ANTHROPIC_API_VERSION)
-                .json(&body)
-                .send()
-                .map_err(|e| friendly_network_error(config.provider, &e))?;
-            if !resp.status().is_success() {
-                let st = resp.status();
-                let txt = resp.text().unwrap_or_default();
-                return Err(friendly_http_error(config.provider, st, &txt));
-            }
-            let v: serde_json::Value = resp.json().map_err(|e| e.to_string())?;
-            v["content"][0]["text"]
-                .as_str()
-                .unwrap_or("")
-                .to_string()
-        }
-        LlmProviderKind::OpenAI
-        | LlmProviderKind::DeepSeek
-        | LlmProviderKind::OpenRouter
-        | LlmProviderKind::CustomOpenAI
-        | LlmProviderKind::Ollama => {
-            let url = format!(
-                "{}/chat/completions",
-                config.base_url.trim().trim_end_matches('/')
-            );
-            let body = json!({
-                "model": config.model.trim(),
-                "messages": [{
-                    "role": "user",
-                    "content": [
-                        { "type": "text", "text": prompt },
-                        { "type": "image_url", "image_url": { "url": format!("data:image/png;base64,{}", image_base64) } }
-                    ]
-                }]
-            });
-            let mut req = client.post(url).json(&body);
-            if !config.api_key.trim().is_empty() {
-                req = req.bearer_auth(config.api_key.trim());
-            }
-            let resp = req
-                .send()
-                .map_err(|e| friendly_network_error(config.provider, &e))?;
-            if !resp.status().is_success() {
-                let st = resp.status();
-                let txt = resp.text().unwrap_or_default();
-                return Err(friendly_http_error(config.provider, st, &txt));
-            }
-            let v: serde_json::Value = resp.json().map_err(|e| e.to_string())?;
-            v["choices"][0]["message"]["content"]
-                .as_str()
-                .unwrap_or("")
-                .to_string()
-        }
-    };
-
-    Ok(raw_text
-        .lines()
-        .map(|l| l.trim().trim_start_matches('-').trim().to_string())
-        .filter(|l| !l.is_empty())
-        .collect())
 }

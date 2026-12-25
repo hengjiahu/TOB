@@ -696,6 +696,15 @@ pub fn draw(ui: &mut egui::Ui, kind: IconKind, size: f32, color: Color32) -> egu
     resp
 }
 
+/// 在 UI layout 中配置固定大小的圖示並以專屬雙色盤繪製（零 Emoji 缺字風險）
+#[allow(dead_code)]
+pub fn draw_duo(ui: &mut egui::Ui, kind: IconKind, size: f32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
+    let (p_col, a_col) = palette(kind);
+    paint_duo(ui.painter(), rect, kind, p_col, a_col);
+    resp
+}
+
 /// 繪製「圖示 + 文字」水平標籤
 #[allow(dead_code)]
 pub fn label(ui: &mut egui::Ui, kind: IconKind, size: f32, icon_color: Color32, text: impl Into<egui::WidgetText>) {
@@ -721,12 +730,36 @@ pub fn button(
     padding: Vec2,
     enabled: bool,
 ) -> egui::Response {
+    button_min_width(
+        ui, kind, text, icon_size, text_size, fg, fill, stroke, rounding, padding, 0.0, enabled,
+    )
+}
+
+/// 繪製可指定最小寬度並將圖文置中的雙色向量圖示按鈕
+#[allow(clippy::too_many_arguments)]
+pub fn button_min_width(
+    ui: &mut egui::Ui,
+    kind: IconKind,
+    text: &str,
+    icon_size: f32,
+    text_size: f32,
+    fg: Color32,
+    fill: Color32,
+    stroke: Stroke,
+    rounding: Rounding,
+    padding: Vec2,
+    min_width: f32,
+    enabled: bool,
+) -> egui::Response {
     let font_id = egui::FontId::proportional(text_size);
     let galley = ui.fonts(|f| f.layout_no_wrap(text.to_owned(), font_id, fg));
     let gap = 5.5;
     let content_w = icon_size + gap + galley.size().x;
     let content_h = icon_size.max(galley.size().y);
-    let desired = Vec2::new(content_w + padding.x * 2.0, content_h + padding.y * 2.0);
+    let desired = Vec2::new(
+        (content_w + padding.x * 2.0).max(min_width),
+        content_h + padding.y * 2.0,
+    );
     let sense = if enabled {
         egui::Sense::click()
     } else {

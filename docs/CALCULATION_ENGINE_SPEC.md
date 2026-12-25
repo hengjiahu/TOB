@@ -123,7 +123,7 @@
 
 ### Phase D2：獨立子引擎（DoT 與 召喚物/哨衛）
 1. **持續傷害 / 異常 / 加劇 / 收割子引擎（`sheet.estimated_dot_dps`）**：
-   - 不吃暴擊（`pre_global_hit_sum` 基底），乘以 DoT Inc/More、`taken_factor`、`(1 + (affliction_max_pct + dot_curse_taken_pct) / 100)` 與收割倍率（含 `收割 X 秒的持續傷害` 與 `reap_recovery_pct`）。
+   - 不吃暴擊（`pre_global_hit_sum` 基底），乘以 DoT Inc/More、獨立疊乘 `(1 + affliction_max_pct / 100) × (1 + dot_curse_taken_pct / 100)`（Q4 校準決策：加劇與苦痛糾纏各自為獨立乘區，與 `effects/subengines.rs` 及 `core_tests` 一致）與收割倍率（含 `收割 X 秒的持續傷害` 與 `reap_recovery_pct`）。
 2. **召喚物 / 哨衛子引擎（`sheet.estimated_minion_dps`）**：
    - 解析召喚物/哨衛/魔靈/智械的 Inc/More 傷害、攻施速與數量上限加成。
    - 支援 **`[同頻共振]`**：哨衛頻率完整繼承角色的 `total_speed_inc_pct` 與 `speed_more_factor`。

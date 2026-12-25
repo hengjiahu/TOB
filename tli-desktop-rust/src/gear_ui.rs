@@ -58,9 +58,6 @@ pub enum GearModalAction {
         remove_vorax_slot: Option<GearSlot>,
     },
     Unequip,
-    RequestClipboardOcr,
-    RequestScreenOcr,
-    OpenAiSettings,
     Close,
 }
 
@@ -208,30 +205,6 @@ impl GearEditorState {
             self.picker_kind = PickerKindFilter::All;
             self.view = GearEditorView::BasePicker;
         }
-    }
-
-    pub fn load_ocr_result(&mut self, slot: GearSlot, lines: &[String]) {
-        self.name = format!("OCR {}", slot.label_zh());
-        self.icon_url = default_gear_slot_icon_url(slot).to_string();
-        self.kind = GearKind::Crafted;
-        self.ocr_text = lines.join("\n");
-        self.ocr_preview = parse_affix_block(&self.ocr_text, 0.80, 0.85);
-        self.entries = self
-            .ocr_preview
-            .iter()
-            .map(|a| {
-                GearAffixEntry::from_template(
-                    GearAffixSection::Prefix,
-                    "T0",
-                    "OCR",
-                    &a.raw_text,
-                    "",
-                    false,
-                    None,
-                )
-            })
-            .collect();
-        self.view = GearEditorView::OcrText;
     }
 
     pub fn load_legendary(&mut self, slot: GearSlot, preset: &TlidbLegendaryGear) {
@@ -388,8 +361,6 @@ pub fn show_gear_editor_modal(
     icon_cache: &mut IconCache,
     is_currently_equipped: bool,
     vorax_conflict_slot: Option<GearSlot>,
-    ai_connected: bool,
-    ai_supports_vision: bool,
     inner_w: f32,
     inner_h: f32,
 ) -> GearModalAction {
@@ -412,8 +383,6 @@ pub fn show_gear_editor_modal(
                 state,
                 icon_cache,
                 is_currently_equipped,
-                ai_connected,
-                ai_supports_vision,
                 inner_w,
                 inner_h,
                 &mut action,
@@ -440,8 +409,6 @@ pub fn show_gear_editor_modal(
                 slot,
                 state,
                 is_currently_equipped,
-                ai_connected,
-                ai_supports_vision,
                 inner_h,
                 &mut action,
             );
@@ -459,8 +426,6 @@ fn show_base_picker_view(
     state: &mut GearEditorState,
     icon_cache: &mut IconCache,
     is_currently_equipped: bool,
-    ai_connected: bool,
-    ai_supports_vision: bool,
     inner_w: f32,
     inner_h: f32,
     action: &mut GearModalAction,
@@ -494,23 +459,12 @@ fn show_base_picker_view(
             state.picker_search.clear();
         }
         ui.separator();
-        let ocr_ready = ai_connected && ai_supports_vision;
-        let ocr_tab_lbl = if ocr_ready {
-            "📷 截圖 OCR / 文字"
-        } else {
-            "🔒 截圖 OCR / 文字"
-        };
-        let resp = ui.button(ocr_tab_lbl);
-        if resp.clicked() {
+        if ui
+            .button("📝 純文字詞條")
+            .on_hover_text("直接貼上純文字詞條（一行一條），自動解析並驗證")
+            .clicked()
+        {
             state.view = GearEditorView::OcrText;
-        }
-        if !ocr_ready {
-            let tip = if !ai_connected {
-                "截圖 OCR 需先至「⚙ 設定」連接 AI 模型才可使用（手動貼上文字詞綴仍可使用）"
-            } else {
-                "目前選用的 AI 模型僅支援文字，請切換支援圖片的模型才可使用截圖 OCR"
-            };
-            resp.on_hover_text(tip);
         }
     });
     ui.separator();
@@ -1015,7 +969,7 @@ fn show_item_editor_view(
             if ui.button("✖ 關閉").clicked() {
                 *action = GearModalAction::Close;
             }
-            if ui.button("📷 OCR/文字").clicked() {
+            if ui.button("📝 純文字").clicked() {
                 state.ocr_text = state
                     .entries
                     .iter()
@@ -2782,19 +2736,10 @@ fn show_ocr_view(
     slot: GearSlot,
     state: &mut GearEditorState,
     is_currently_equipped: bool,
-    ai_connected: bool,
-    ai_supports_vision: bool,
     body_h: f32,
     action: &mut GearModalAction,
 ) {
-    let ocr_ready = ai_connected && ai_supports_vision;
-    let disabled_tip = if !ai_connected {
-        "尚未連接 AI 模型，請先至「⚙ 設定」填入 API Key 或啟動本機 Ollama 才可使用截圖 OCR。"
-    } else {
-        "目前選用的 AI 模型僅支援純文字，請至「⚙ 設定」切換支援圖片的模型（如 Gemini / GPT / Claude / Ollama VL）。"
-    };
-
-    // Row 1: 返回 + 裝上/卸下（避免 OCR 按鈕過長擠壓右側裝上按鈕）
+    // Row 1: 返回 + 裝上/卸下
     ui.horizontal(|ui| {
         if ui.button("⬅ 返回裝備列表").clicked() {
             state.view = GearEditorView::BasePicker;
@@ -2815,54 +2760,11 @@ fn show_ocr_view(
             }
         });
     });
-    // Row 2: OCR 擷取按鈕（自動換行）
-    ui.horizontal_wrapped(|ui| {
-        let clip_btn = egui::Button::new(if ocr_ready {
-            "📋 剪貼簿截圖 OCR (Win+Shift+S)"
-        } else {
-            "🔒 剪貼簿截圖 OCR (需連接 AI)"
-        });
-        if ui
-            .add_enabled(ocr_ready, clip_btn)
-            .on_disabled_hover_text(disabled_tip)
-            .clicked()
-        {
-            *action = GearModalAction::RequestClipboardOcr;
-        }
-        let screen_btn = egui::Button::new(if ocr_ready {
-            "🖥 主螢幕擷取 OCR"
-        } else {
-            "🔒 主螢幕擷取 OCR (需連接 AI)"
-        });
-        if ui
-            .add_enabled(ocr_ready, screen_btn)
-            .on_disabled_hover_text(disabled_tip)
-            .clicked()
-        {
-            *action = GearModalAction::RequestScreenOcr;
-        }
-    });
-
-    if !ocr_ready {
-        ui.add_space(4.0);
-        egui::Frame::none()
-            .fill(egui::Color32::from_rgb(38, 26, 20))
-            .stroke(egui::Stroke::new(1.0_f32, crate::ui_widgets::BRONZE_BORDER))
-            .rounding(egui::Rounding::same(5.0))
-            .inner_margin(egui::Margin::same(6.0))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(
-                        EMBER_GOLD,
-                        egui::RichText::new(format!("🔒 {}", disabled_tip)).small(),
-                    );
-                    if ui.small_button("⚙ 前往設定連接 AI").clicked() {
-                        *action = GearModalAction::OpenAiSettings;
-                    }
-                });
-            });
-    }
+    ui.colored_label(
+        TEXT_MUTED,
+        egui::RichText::new("可直接貼上純文字詞條（一行一條），系統將自動解析詞條乘區與驗證狀態。")
+            .small(),
+    );
     ui.separator();
     ui.horizontal(|ui| {
         ui.label("裝備名稱:");

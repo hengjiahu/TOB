@@ -321,3 +321,100 @@ fn test_ui_regression_equipment_modal_and_status_bar_no_overflow() {
         }
     }
 }
+
+#[test]
+fn test_ui_regression_docked_dummy_panel_keeps_right_panel_and_no_overflow() {
+    let ctx = egui::Context::default();
+    let mut app = TliDesktopApp::new_for_ctx(&ctx);
+    app.sandbox_bd_mut().slate_board = tli_assistant::slates::SlateBoard::default();
+    app.set_dummy_dock_open(true);
+
+    fn collect_text_shapes<'a>(
+        shapes: &'a [egui::epaint::ClippedShape],
+        out: &mut Vec<(String, egui::Rect)>,
+    ) {
+        for cs in shapes {
+            match &cs.shape {
+                egui::Shape::Text(ts) => {
+                    out.push((ts.galley.text().to_string(), ts.visual_bounding_rect()));
+                }
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        if let egui::Shape::Text(ts) = s {
+                            out.push((ts.galley.text().to_string(), ts.visual_bounding_rect()));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let viewports = [(1180.0_f32, 720.0_f32), (1480.0, 880.0), (1920.0, 1080.0)];
+    let font_scales = [1.0_f32, 1.25, 1.40];
+    let pages = [NavPage::Armory, NavPage::Talents];
+
+    for &(w, h) in &viewports {
+        for &scale in &font_scales {
+            app.set_font_scale(&ctx, scale);
+            for &page in &pages {
+                app.set_nav_page(page);
+                let _ = run_headless_frame(&ctx, &mut app, w, h);
+                let (used, out) = run_headless_frame(&ctx, &mut app, w, h);
+
+                if used.right() > w + 4.0 || used.bottom() > h + 4.0 {
+                    let culprits: Vec<_> = out
+                        .shapes
+                        .iter()
+                        .filter_map(|cs| {
+                            let r = cs.shape.visual_bounding_rect();
+                            if r.right() > w + 2.0 || r.bottom() > h + 2.0 {
+                                let label = match &cs.shape {
+                                    egui::Shape::Text(ts) => ts.galley.text().to_string(),
+                                    _ => format!("{:?}", std::mem::discriminant(&cs.shape)),
+                                };
+                                Some(format!("{} [y={:.0}..{:.0} x={:.0}..{:.0}]", label, r.top(), r.bottom(), r.left(), r.right()))
+                            } else {
+                                None
+                            }
+                        })
+                        .take(10)
+                        .collect();
+                    panic!(
+                        "Docked Dummy overflow on {:?} at {}x{} scale={}: used={:?}; culprits={:?}",
+                        page, w, h, scale, used, culprits
+                    );
+                }
+
+                let mut texts = Vec::new();
+                collect_text_shapes(&out.shapes, &mut texts);
+
+                let right_panel_hdr = texts
+                    .iter()
+                    .find(|(t, _)| t.contains("數值與計算面板"))
+                    .expect("右側「數值與計算面板」必須在打樁開啟時全程保持可見");
+                assert!(
+                    right_panel_hdr.1.left() > w * 0.55,
+                    "右側「數值與計算面板」位置異常 at {}x{} scale={}: {:?}",
+                    w, h, scale, right_panel_hdr.1
+                );
+
+                let dummy_hdr = texts
+                    .iter()
+                    .find(|(t, _)| t.contains("無敵二號 · 模擬打樁"))
+                    .expect("停靠式打樁面板標題必須可見");
+                assert!(
+                    dummy_hdr.1.right() < right_panel_hdr.1.left() + 8.0,
+                    "打樁面板不可覆蓋右側「數值與計算面板」 at {}x{} scale={}: dummy={:?} right={:?}",
+                    w, h, scale, dummy_hdr.1, right_panel_hdr.1
+                );
+
+                assert!(
+                    texts.iter().any(|(t, _)| t.contains("實戰狀態與疊加監控")),
+                    "「實戰狀態與疊加監控」區塊必須存在 at {}x{} scale={}",
+                    w, h, scale
+                );
+            }
+        }
+    }
+}

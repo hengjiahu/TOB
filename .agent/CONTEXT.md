@@ -106,3 +106,7 @@
   - Phase 1–3：`status`/`catalog`、`blessing`/`fervor`、`conditions`、`buffs`/`curses`（7 種詛咒 TLIDB `20+(Lv-1)×1%`）、`scaling`/`linkage`。
   - Phase 4：`weapon`/`aura`/`frostbite`/`spell_burst`/`phantom`/`subengines`/`parse_helpers`；校準 `精密 律己`（+35% 補償/-19% 效）、`精密 多則能成`（+6% 效）、`mainhand_more_pct` 僅乘主手武器基礎傷害、雙持攻速/暴擊平均、根除 DoT/召喚雙算與假 DPS 輸出、冰結獨立乘區疊乘、補齊 `雙手武器基礎傷害`/`主手攻速`/`刀槍不入`/`第一片畸雪飄落時`/`收割 X 秒持續傷害`/`惡化傷害`/`魔靈最大數量上限`、`scale_aura_stat_numbers` 防過度縮放、凝河吃總充能速度（含 More）並修 `else if` 遮蔽。
 - 驗證：`cargo test`（`lib` 21/21、`core_tests` 60/60、`ui_regression_tests` 3/3）0 warnings；Phase 5 候選：`ocr.rs`（63 個 Regex）靜態詞條解析結構化。
+
+### 停靠式無敵二號打樁面板與動態監控（`combat_dummy_panel_layout`，2026-12-25）
+- 移除置中遮蔽彈窗 `ActiveModal::DummySim`，改由 `DummySimState::dock_open` 停靠覆蓋左＋中欄（~61%），右側 `數值與計算面板` 全程可見可操作；`calculator.rs` 新增 `TriggerEffectSnapshot`、`DynamicStackSnapshot` 等結構化快照（零改動公式），`DummySimState` 維護近 4 秒滑動消耗視窗做零卡頓爬坡／斷藍衰減縮放與「無上限／上限層數」進度條。
+- 驗證：`cargo test`（`lib` 21/21、`core_tests` 61/61、`ui_regression_tests` 4/4）與 `--verify-ui` 真實截圖 `19_dummy_docked.png` / `20_dummy_docked_140.png` 確認三卡像素對齊、零裁切／零溢位；`dist/tli-assistant.exe` 已更新。

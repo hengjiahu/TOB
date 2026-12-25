@@ -9,7 +9,8 @@
 //!   超過上限時依對當前主技能收益由高至低保留前 N 種，其餘透明記錄於 `dropped_curses`。
 //! - 嚴格隔離召喚物專屬觸發，並註記 `敵人受到...且免疫詛咒`（如 `猛襲者的悼言`）。
 
-use crate::calculator::ElemIdx;
+use super::parse_helpers::normalize_zh_tw;
+use super::ElemIdx;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -96,6 +97,8 @@ pub struct CurseEvalInput {
     pub elem_damage_weights: [f64; 5],
     /// 是否偏持續傷害流派
     pub is_dot_focus: bool,
+    /// 主手是否持有雙手武器（供「猛襲者的悼言」等雙手條件詛咒檢查）
+    pub is_two_handed: bool,
 }
 
 impl Default for CurseEvalInput {
@@ -105,6 +108,7 @@ impl Default for CurseEvalInput {
             primary_elem: ElemIdx::Fire,
             elem_damage_weights: [0.0, 0.0, 0.0, 1.0, 0.0],
             is_dot_focus: false,
+            is_two_handed: false,
         }
     }
 }
@@ -124,6 +128,8 @@ impl CurseSystem {
         let mut extra_limit: usize = 0;
         let mut best_by_kind: BTreeMap<CurseKind, (u32, bool, String)> = BTreeMap::new();
         let mut enemy_immunity_notes: Vec<String> = Vec::new();
+        let mut enemy_immune_other_curses = false;
+        let mut immune_override_auras: BTreeMap<CurseKind, (u32, String)> = BTreeMap::new();
 
         for block in texts {
             for raw_seg in block.split(|c| c == '；' || c == ';' || c == '\n') {
@@ -131,24 +137,32 @@ impl CurseSystem {
                 if seg.is_empty() {
                     continue;
                 }
-                let seg_norm = seg.replace('级', "級").replace("额外", "額外");
+                let seg_norm = normalize_zh_tw(seg);
+
+                // 條件閘門：「持雙手武器時」（例如猛襲者的悼言）
+                if seg_norm.contains("持雙手武器時") && !input.is_two_handed {
+                    continue;
+                }
 
                 // 詛咒上限加成（排除純「召喚物可以施加」）
                 if !is_minion_only_curse_clause(&seg_norm) {
                     extra_limit += parse_extra_curse_limit(&seg_norm);
                 }
 
-                // 敵人免疫詛咒（例如猛襲者的悼言：「周圍 15 公尺內敵人受到 25 級膽怯詛咒，且免疫詛咒」）
-                if seg_norm.contains("且免疫詛咒") && seg_norm.contains("敵人") {
+                // 隔離純召喚物觸發詛咒
+                if is_minion_only_curse_clause(&seg_norm) {
+                    continue;
+                }
+
+                // 敵人免疫詛咒（例如猛襲者的悼言：「持雙手武器時，周圍 15 公尺內敵人受到 25 級膽怯詛咒，且免疫詛咒」）
+                let grants_immunity_override =
+                    seg_norm.contains("且免疫詛咒") && seg_norm.contains("敵人");
+                if grants_immunity_override {
+                    enemy_immune_other_curses = true;
                     let note = "猛襲者的悼言：敵人僅受該光環膽怯且免疫其他詛咒".to_string();
                     if !enemy_immunity_notes.contains(&note) {
                         enemy_immunity_notes.push(note);
                     }
-                }
-
-                // 隔離純召喚物觸發詛咒
-                if is_minion_only_curse_clause(&seg_norm) {
-                    continue;
                 }
 
                 // 解析「觸發…」與「周圍…敵人受到…」詛咒
@@ -158,6 +172,16 @@ impl CurseSystem {
                     } else {
                         format!("觸發：{}詛咒 Lv.{}", kind.label_zh(), lv)
                     };
+                    if grants_immunity_override && is_aura {
+                        immune_override_auras
+                            .entry(kind)
+                            .and_modify(|prev| {
+                                if lv > prev.0 {
+                                    *prev = (lv, note.clone());
+                                }
+                            })
+                            .or_insert((lv, note.clone()));
+                    }
                     best_by_kind
                         .entry(kind)
                         .and_modify(|prev| {
@@ -196,20 +220,44 @@ impl CurseSystem {
         }
 
         // 依對主技能的收益權重降序排列，平手時以 kind 順序穩定排序
-        candidates.sort_by(|a, b| {
-            b.0.partial_cmp(&a.0)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.1.kind.cmp(&b.1.kind))
-        });
+        candidates.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.kind.cmp(&b.1.kind)));
 
         let mut active_curses = Vec::new();
         let mut dropped_curses = Vec::new();
-        for (idx, (_, mut c)) in candidates.into_iter().enumerate() {
-            if idx < max_curses {
-                active_curses.push(c);
-            } else {
-                c.dropped_reason = Some(format!("超過詛咒上限（{}）", max_curses));
+        if enemy_immune_other_curses {
+            // 若敵人受「猛襲者的悼言」免疫詛咒，強制僅保留免疫條款本身授予的光環詛咒；
+            // 其餘候選詛咒（含更高階觸發型同名詛咒）皆移入 dropped_curses。
+            for (kind, (lv, source_note)) in immune_override_auras {
+                let eff_lv = lv.clamp(1, 60);
+                let taken_pct = CurseKind::base_taken_pct(eff_lv);
+                active_curses.push(AppliedCurse {
+                    kind,
+                    base_level: lv,
+                    effective_level: eff_lv,
+                    is_aura: true,
+                    taken_pct,
+                    source_note,
+                    dropped_reason: None,
+                });
+            }
+            for (_, mut c) in candidates {
+                let is_same_override = active_curses.iter().any(|a| {
+                    a.kind == c.kind && a.is_aura == c.is_aura && a.base_level == c.base_level
+                });
+                if is_same_override {
+                    continue;
+                }
+                c.dropped_reason = Some("敵人免疫其他詛咒（猛襲者的悼言）".to_string());
                 dropped_curses.push(c);
+            }
+        } else {
+            for (_, mut c) in candidates {
+                if active_curses.len() < max_curses {
+                    active_curses.push(c);
+                } else {
+                    c.dropped_reason = Some(format!("超過詛咒上限（{}）", max_curses));
+                    dropped_curses.push(c);
+                }
             }
         }
 

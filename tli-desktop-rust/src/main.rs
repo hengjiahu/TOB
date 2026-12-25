@@ -15,7 +15,8 @@ fn main() -> eframe::Result<()> {
         });
 
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([1480.0, 880.0])
+        .with_position([0.0, 0.0])
+        .with_inner_size([1440.0, 800.0])
         .with_min_inner_size([1180.0, 720.0]);
     if let Some(icon) = load_app_icon() {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
