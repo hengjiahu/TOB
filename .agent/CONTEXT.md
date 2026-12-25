@@ -107,9 +107,10 @@
   - Phase 4：`weapon`/`aura`/`frostbite`/`spell_burst`/`phantom`/`subengines`/`parse_helpers`；校準 `精密 律己`（+35% 補償/-19% 效）、`精密 多則能成`（+6% 效）、`mainhand_more_pct` 僅乘主手武器基礎傷害、雙持攻速/暴擊平均、根除 DoT/召喚雙算與假 DPS 輸出、冰結獨立乘區疊乘、補齊 `雙手武器基礎傷害`/`主手攻速`/`刀槍不入`/`第一片畸雪飄落時`/`收割 X 秒持續傷害`/`惡化傷害`/`魔靈最大數量上限`、`scale_aura_stat_numbers` 防過度縮放、凝河吃總充能速度（含 More）並修 `else if` 遮蔽。
 - 驗證：`cargo test`（`lib` 21/21、`core_tests` 60/60、`ui_regression_tests` 3/3）0 warnings；Phase 5 候選：`ocr.rs`（63 個 Regex）靜態詞條解析結構化。
 
-### 停靠式無敵二號打樁面板與動態監控（`combat_dummy_panel_layout`，2026-12-25）
+### 停靠式無敵二號打樁面板與動態監控（`combat_dummy_panel_layout` → `fix/combat-dummy-interaction-lag`，2026-12-25）
 - 移除置中遮蔽彈窗 `ActiveModal::DummySim`，改由 `DummySimState::dock_open` 停靠覆蓋左＋中欄（~61%），右側 `數值與計算面板` 全程可見可操作；`calculator.rs` 新增 `TriggerEffectSnapshot`、`DynamicStackSnapshot` 等結構化快照（零改動公式），`DummySimState` 維護近 4 秒滑動消耗視窗做零卡頓爬坡／斷藍衰減縮放與「無上限／上限層數」進度條。
-- 驗證：`cargo test`（`lib` 21/21、`core_tests` 61/61、`ui_regression_tests` 4/4）與 `--verify-ui` 真實截圖 `19_dummy_docked.png` / `20_dummy_docked_140.png` 確認三卡像素對齊、零裁切／零溢位；`dist/tli-assistant.exe` 已更新。
+- **切換流暢度與關閉直覺性優化**：頂部按鈕開啟後改為紅色 `✕ 關閉打樁` 並取消左側導覽高亮避免誤導；所有關閉路徑統一清空重置（`close_dummy_dock`），重開一律從 0s 自動開打；無變更秒開零重算、有變更（`calc_pending`）或切等級改背景非同步計算（`BgCalcMsg` 先回傳 `compare_builds` 再補算 `calculate_marginal_gains`），`cached_diff` 改 `Arc<BuildDiff>` 並快取「分析」頁摘要，消除每幀深拷貝與長字串重建。
+- 驗證：`cargo test`（`lib` 22/22、`core_tests` 64/64、`ui_regression_tests` 5/5）與 `--verify-ui` 真實截圖 `01_armory.png` / `18_analysis_panel.png` / `19_dummy_docked.png` / `20_dummy_docked_140.png` 確認紅色關閉鈕、零溢位與三卡對齊；`dist/tli-assistant.exe` 已更新。
 
 ### 全系統詞綴與面板顯示深度稽核（`audit_affix_effects`，2026-12-25）
 - **生效缺口與詞庫校正**：`ocr.rs` 補齊 `攻擊和法術`（flat/inc/more/expand）、`額外 -X% 受到的(元素/物理)傷害`、`淘汰生命[值]?低於`、`EsRechargeSpeedPct`/`CullThresholdPct`、`ReapRecoveryPct`（恢/復）、`taken_dot` 隔離與 `生命[值]?低於...時` 條件偵測；防具＋副手盾牌改採逐件局部護甲/閃避/護盾計算（屏蔽盾牌副手攻速平均）；純哨衛納 `has_minion`、子引擎隔離主池同桶防雙算；石板/天賦/追憶/契靈統一經過 `should_expose_as_condition` 閘門；補齊 `能量壁壘`/`元素抵抗`/`領域擴張`、`致命掠影` Lv.1/`嬉戲` Lv.45/`顧此失彼`、`all_attr_t1~t3`/`int_spell_crit_t1~t3`、`甘草前調` 2 號槽位檢查＋`萬靈藥的副作用`、`MODULAR_AFFIX_POOL` 召喚模組與追隨者可疊加滑桿翻譯（`follower_stackable_calc_and_preview`）。
