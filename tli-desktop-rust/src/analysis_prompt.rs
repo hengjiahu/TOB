@@ -114,30 +114,82 @@ pub fn build_full_analysis_summary(
             sandbox.hero.trait_raw_text.trim().replace('\n', "；")
         );
     }
-    let selected_nodes: Vec<String> = sandbox
+    let trait_levels = crate::calculator::compute_hero_trait_levels(sandbox);
+    let moon_active = sandbox
         .hero
-        .selected_trait_nodes
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, choice)| {
-            let lv = match idx {
-                0 => "Lv.45",
-                1 => "Lv.60",
-                _ => "Lv.75",
-            };
-            let mem_ok = sandbox.hero.is_memory_equipped(idx);
-            choice.map(|c| {
-                format!(
-                    "{}=節點#{}{}",
-                    lv,
-                    c + 1,
-                    if mem_ok { "" } else { "(未裝對應追憶未解鎖)" }
-                )
+        .lv1_extra_slot_grant()
+        .is_some_and(|g| g.is_artificial_moon);
+    let _ = writeln!(
+        out,
+        "- 英雄特性等級：Lv.1 核心={}｜Lv.45 本源={}｜Lv.60 守己={}｜Lv.75 奮進={}{}",
+        trait_levels[0],
+        trait_levels[1],
+        trait_levels[2],
+        trait_levels[3],
+        if moon_active { "（🌙 人造月亮已啟用）" } else { "" }
+    );
+    if let Some(spec) =
+        crate::tlidb_traits::find_hero_trait_spec(&sandbox.hero.hero_name, &sandbox.hero.trait_name)
+    {
+        let lv1_desc = spec.lv1.format_desc_with_moon(trait_levels[0], moon_active);
+        let _ = writeln!(
+            out,
+            "- 核心特性 [{} Lv.{}]：{}",
+            spec.lv1.name,
+            trait_levels[0],
+            lv1_desc.replace('\n', "；")
+        );
+        let mut node_lines = Vec::new();
+        for (idx, choice) in sandbox.hero.selected_trait_nodes.iter().enumerate() {
+            let tier_lbl = ["Lv.45", "Lv.60", "Lv.75"][idx];
+            let nodes = spec.tier_nodes(idx);
+            if nodes.is_empty() {
+                continue;
+            }
+            let picked = choice.unwrap_or(0).min(nodes.len() - 1);
+            let node = &nodes[picked];
+            let tier_lv = trait_levels[idx + 1];
+            if sandbox.hero.is_trait_tier_unlocked(idx) && tier_lv > 0 {
+                node_lines.push(format!(
+                    "{} {} (Lv.{})：{}",
+                    tier_lbl,
+                    node.name,
+                    tier_lv,
+                    node.desc_at(tier_lv)
+                ));
+            } else {
+                node_lines.push(format!("{} {} (未裝對應追憶未解鎖)", tier_lbl, node.name));
+            }
+        }
+        if !node_lines.is_empty() {
+            let _ = writeln!(out, "- 已選特性節點：{}", node_lines.join("｜"));
+        }
+    } else {
+        let selected_nodes: Vec<String> = sandbox
+            .hero
+            .selected_trait_nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, choice)| {
+                let lv = match idx {
+                    0 => "Lv.45",
+                    1 => "Lv.60",
+                    _ => "Lv.75",
+                };
+                let mem_ok = sandbox.hero.is_memory_equipped(idx);
+                choice.map(|c| {
+                    format!(
+                        "{}=節點#{}{}",
+                        lv,
+                        c + 1,
+                        if mem_ok { "" } else { "(未裝對應追憶未解鎖)" }
+                    )
+                })
             })
-        })
-        .collect();
-    if !selected_nodes.is_empty() {
-        let _ = writeln!(out, "- 已選特性節點：{}", selected_nodes.join("、"));
+            .collect();
+        if !selected_nodes.is_empty() {
+            let _ = writeln!(out, "- 已選特性節點：{}", selected_nodes.join("、"));
+        }
     }
     let herbs: Vec<String> = sandbox
         .hero

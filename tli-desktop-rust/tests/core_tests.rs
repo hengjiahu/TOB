@@ -1947,10 +1947,10 @@ fn test_gear_slot_order_and_law_of_greed_and_spell_burst() {
         "不軌律 3 層迸發上限應提供 +240% Inc，實際為 {}",
         res.buckets.total_inc_pct
     );
-    // 賓 Lv.1 (+20% More) × 穩紮穩打 (+40% More，不重複計入) = 1.68
+    // 賓 Lv.1 僅提供法術迸發上限 +1（無額外 +20% 法術傷害），故此處僅計穩紮穩打 (+40% More，不重複計入) = 1.40
     assert!(
-        (res.buckets.more_factor - (1.20 * 1.40)).abs() < 1e-3,
-        "穩紮穩打 +40% 擊中傷害不可重複計入，預期 ×1.68，實際 ×{:.4}",
+        (res.buckets.more_factor - 1.40).abs() < 1e-3,
+        "賓 Lv.1 時穩紮穩打 +40% 擊中傷害不可重複計入，預期 ×1.40，實際 ×{:.4}",
         res.buckets.more_factor
     );
 
@@ -5265,11 +5265,18 @@ fn test_audit_affix_parsing_defense_subengines_and_catalogs() {
         gucs_non_burst.buckets.more_factor
     );
     gucs_ctx.main_skill.name = "烈焰斬(爆裂)".to_string();
-    let gucs_burst = calculate_build_dps(&gucs_ctx, false);
+    let gucs_burst_lv3 = calculate_build_dps(&gucs_ctx, false);
     assert!(
-        (gucs_burst.buckets.more_factor - 2.10).abs() < 1e-4,
-        "顧此失彼對爆裂技能應為 2.10x (+110% 更多)，實際 {}",
-        gucs_burst.buckets.more_factor
+        (gucs_burst_lv3.buckets.more_factor - 1.88).abs() < 1e-4,
+        "顧此失彼於至臻追憶 Lv.3 對爆裂技能應為 1.88x (+88% 更多)，實際 {}",
+        gucs_burst_lv3.buckets.more_factor
+    );
+    gucs_ctx.hero.memories[1].raw_text = "+2 英雄特性等級".to_string();
+    let gucs_burst_lv5 = calculate_build_dps(&gucs_ctx, false);
+    assert!(
+        (gucs_burst_lv5.buckets.more_factor - 2.10).abs() < 1e-4,
+        "顧此失彼達 Lv.5 對爆裂技能應為 2.10x (+110% 更多)，實際 {}",
+        gucs_burst_lv5.buckets.more_factor
     );
 
     let idx_moon = TLIDB_REVIVAL_AFFIXES
@@ -5436,4 +5443,180 @@ fn test_audit_affix_parsing_defense_subengines_and_catalogs() {
         mk_slate_entry("擊敗敵人時有機率掉落額外秘源晶簇").eval_status(),
         SlateEvalStatus::UnhandledMechanic
     ));
+}
+
+#[test]
+fn test_hero_trait_memory_level_scaling_and_diffs() {
+    use tli_assistant::analysis_prompt::build_full_analysis_summary;
+    use tli_assistant::calculator::{
+        calculate_build_dps, compare_builds, compute_hero_trait_level_details,
+    };
+    use tli_assistant::models::{BuildContext, HeroMemorySlot};
+    use tli_assistant::tlidb_traits::{find_hero_trait_spec, HERO_TRAIT_SPECS};
+
+    // 1. 全 28 英雄特性、195 節點皆具備完整 Lv.1–Lv.5 真實文案
+    assert_eq!(HERO_TRAIT_SPECS.len(), 28);
+    for spec in HERO_TRAIT_SPECS {
+        assert!(!spec.lv1.desc_at(1).is_empty());
+        assert!(!spec.lv1.desc_at(5).is_empty());
+        for tier in [spec.lv45, spec.lv60, spec.lv75] {
+            for node in tier {
+                assert!(!node.desc_at(5).is_empty(), "Missing Lv.5 desc on {}", node.name);
+            }
+        }
+    }
+
+    // 2. 聖槍 卡里諾「榮光遊俠 + 彈藥專家」隨追憶強化等級與 +特性等級詞綴動態縮放
+    let make_carino = |enh_lv: u32, extra_raw: &str| {
+        let mut ctx = BuildContext::blank();
+        ctx.hero.hero_name = "聖槍 卡里諾".to_string();
+        ctx.hero.trait_name = "榮光遊俠".to_string();
+        ctx.main_skill.name = "分裂射擊".to_string();
+        ctx.main_skill.is_spell = false;
+        ctx.main_skill.base_flat_min = 100.0;
+        ctx.main_skill.base_flat_max = 100.0;
+        ctx.hero.memories[0] = HeroMemorySlot {
+            level: 45,
+            slot_label: "本源的追憶 (Lv.45)".to_string(),
+            name: "測試本源".to_string(),
+            enabled: true,
+            raw_text: extra_raw.to_string(),
+            enhance_level: enh_lv,
+            profit_loss_active: false,
+            base_stat_idx: 0,
+            revival_idx: 0,
+            fixed_affixes: [(0, 0.0); 2],
+            random_affixes: [(0, 0.0); 2],
+        };
+        ctx.hero.selected_trait_nodes[0] = Some(0); // 彈藥專家
+        ctx
+    };
+
+    let c1 = make_carino(20, ""); // Lv.1 核心 (1.35) * Lv.1 彈藥專家 (1.15)
+    let c3 = make_carino(50, ""); // Lv.1 核心 (1.35) * Lv.3 彈藥專家 (1.31)
+    let c5 = make_carino(50, "+2 英雄特性等級"); // Lv.1 核心 (1.35) * Lv.5 彈藥專家 (1.47)
+    let r1 = calculate_build_dps(&c1, false);
+    let r3 = calculate_build_dps(&c3, false);
+    let r5 = calculate_build_dps(&c5, false);
+    assert_eq!(r1.sheet.trait_levels[1], 1);
+    assert_eq!(r3.sheet.trait_levels[1], 3);
+    assert_eq!(r5.sheet.trait_levels[1], 5);
+    assert!(
+        r3.buckets.more_factor > r1.buckets.more_factor && r5.buckets.more_factor > r3.buckets.more_factor,
+        "彈藥專家 More 應隨 Lv.1→3→5 遞增：Lv.1={:.4}, Lv.3={:.4}, Lv.5={:.4}",
+        r1.buckets.more_factor,
+        r3.buckets.more_factor,
+        r5.buckets.more_factor
+    );
+    assert!(
+        (r3.buckets.more_factor / r1.buckets.more_factor - 1.31 / 1.15).abs() < 1e-4,
+        "Lv.3/Lv.1 比值應精確對齊 1.31/1.15"
+    );
+    assert!(
+        (r5.buckets.more_factor / r3.buckets.more_factor - 1.47 / 1.31).abs() < 1e-4,
+        "Lv.5/Lv.3 比值應精確對齊 1.47/1.31"
+    );
+    assert!(
+        r5.sources.more.iter().any(|e| e.source.contains("(Lv.5)")),
+        "計算來源標籤應標註實際生效等級 (Lv.5)"
+    );
+
+    // 3. 驗證上下級對照、Lv.0 無對照、雙百分比修復與 AI 診斷提示詞同步
+    let spec = find_hero_trait_spec("聖槍 卡里諾", "榮光遊俠").unwrap();
+    let expert = &spec.lv45[0];
+    assert!(expert.format_level_comparison(0).is_empty(), "Lv.0 不應產生等級對照");
+    let cmp3 = expert.format_level_comparison(3);
+    assert!(cmp3.contains("上一級 Lv.2") && cmp3.contains("下一級 Lv.4"));
+    assert!(
+        cmp3.contains("【+31】") && cmp3.contains("+15 / +23 / 【+31】 / +39 / +47"),
+        "應標記當前等級數值且無 %% 雙重百分號：{}",
+        cmp3
+    );
+    assert!(!cmp3.contains("%%"));
+    let tr35 = expert.format_transition_diff(3, 5);
+    assert!(tr35.contains("Lv.3 → Lv.5") && tr35.contains("+31%") && tr35.contains("+47%"));
+
+    let diff5 = compare_builds(&c3, &c5, false);
+    let summary = build_full_analysis_summary(&c3, &c5, &diff5, &[]);
+    assert!(summary.contains("英雄特性等級：") && summary.contains("彈藥專家 (Lv.5)"));
+    assert!(summary.contains("+47%"));
+
+    // 4. 逃脫者 賓「創想鬼才」Lv.5 + 人造月亮（+1 非基礎英雄特性等級）與溢位偵測
+    let mut bin_ctx = BuildContext::blank();
+    bin_ctx.hero.hero_name = "逃脫者 賓".to_string();
+    bin_ctx.hero.trait_name = "創想鬼才".to_string();
+    bin_ctx.hero.memories[0] = HeroMemorySlot {
+        level: 45,
+        slot_label: "本源的追憶 (Lv.45)".to_string(),
+        name: "測試本源".to_string(),
+        enabled: true,
+        raw_text: String::new(),
+        enhance_level: 50, // +3
+        profit_loss_active: false,
+        base_stat_idx: 0,
+        revival_idx: 1, // moon_origin (人造月亮)
+        fixed_affixes: [(0, 0.0); 2],
+        random_affixes: [(0, 0.0); 2],
+    };
+    bin_ctx.hero.lv1_extra_memory = Some(HeroMemorySlot {
+        level: 45,
+        slot_label: "Lv.1 額外".to_string(),
+        name: "額外".to_string(),
+        enabled: true,
+        raw_text: "+1 英雄特性等級".to_string(),
+        enhance_level: 50, // +3 -> lv1 = 1 + 3 + 1 = 5
+        profit_loss_active: false,
+        base_stat_idx: 0,
+        revival_idx: 0,
+        fixed_affixes: [(0, 0.0); 2],
+        random_affixes: [(0, 0.0); 2],
+    });
+    let (bin_lv, bin_uncapped) = compute_hero_trait_level_details(&bin_ctx);
+    assert_eq!(bin_lv[0], 5);
+    // Lv.45 = 追憶+3 + 創想鬼才Lv.5(+1) + 人造月亮(+1) = 5
+    assert_eq!(bin_lv[1], 5);
+    assert_eq!(bin_uncapped[1], 5);
+
+    // 5. 藥香師 賽琪「不凋花蜜露」依 Lv.75 等級縮放（Lv.1=100%/30% vs Lv.5=180%/70%）+ 人造月亮不卡 Lv.5
+    let make_sage_nectar = |lv75_enh: u32, lv75_raw: &str| {
+        let mut ctx = BuildContext::blank();
+        ctx.hero.hero_name = "藥香師 賽琪".to_string();
+        ctx.hero.trait_name = "甘草前調".to_string();
+        ctx.main_skill.name = "裂變火球".to_string();
+        ctx.main_skill.is_spell = true;
+        ctx.custom_mods_text = "+50% 最大生命".to_string();
+        for i in 0..3 {
+            ctx.hero.memories[i] = HeroMemorySlot {
+                level: [45, 60, 75][i],
+                slot_label: format!("槽{}", i),
+                name: "追憶".to_string(),
+                enabled: true,
+                raw_text: if i == 2 { lv75_raw.to_string() } else { String::new() },
+                enhance_level: if i == 2 { lv75_enh } else { 20 },
+                profit_loss_active: false,
+                base_stat_idx: 0,
+                revival_idx: if i == 0 { 1 } else { 0 }, // moon_origin without lv1 extra memory -> lv1=1
+                fixed_affixes: [(0, 0.0); 2],
+                random_affixes: [(0, 0.0); 2],
+            };
+        }
+        ctx.hero.selected_trait_nodes[2] = Some(0); // 不凋花蜜露
+        ctx
+    };
+    let s1 = calculate_build_dps(&make_sage_nectar(20, ""), false);
+    let s5 = calculate_build_dps(&make_sage_nectar(50, "+2 英雄特性等級"), false);
+    assert_eq!(s1.sheet.trait_levels[0], 1);
+    assert!(s1.sheet.elixir_bottle_moon_active, "人造月亮只要裝上即生效，不卡 Lv.5");
+    assert_eq!(s1.sheet.trait_levels[3], 1);
+    assert_eq!(s5.sheet.trait_levels[3], 5);
+    assert!(
+        (s1.sheet.elixir_effect_inc_pct - 30.0).abs() < 1e-4,
+        "不凋花蜜露 Lv.1 (50%*100%=50% clamped to 30%) 應為 30%，實際 {}",
+        s1.sheet.elixir_effect_inc_pct
+    );
+    assert!(
+        (s5.sheet.elixir_effect_inc_pct - 70.0).abs() < 1e-4,
+        "不凋花蜜露 Lv.5 (50%*180%=90% clamped to 70%) 應為 70%，實際 {}",
+        s5.sheet.elixir_effect_inc_pct
+    );
 }

@@ -4377,6 +4377,11 @@ fn collect_build_inputs(ctx: &BuildContext, include_unverified: bool) -> BuildIn
     }
 
     // 3. Hero Trait (Lv.1 core + unlocked Lv.45/60/75 trait nodes) & Prerequisite-Gated Memories
+    let trait_levels = compute_hero_trait_levels(ctx);
+    let moon_active = ctx
+        .hero
+        .lv1_extra_slot_grant()
+        .is_some_and(|g| g.is_artificial_moon);
     collect_text_block(
         &mut agg,
         &ctx.hero.trait_raw_text,
@@ -4386,11 +4391,22 @@ fn collect_build_inputs(ctx: &BuildContext, include_unverified: bool) -> BuildIn
     );
     let trait_spec = find_hero_trait_spec(&ctx.hero.hero_name, &ctx.hero.trait_name);
     if let Some(spec) = trait_spec {
-        if !spec.lv1.calc_mod_text.is_empty() {
+        let lv1_lv = trait_levels[0];
+        let lv1_mod = spec.lv1.calc_mod_at(lv1_lv);
+        if !lv1_mod.is_empty() {
             collect_text_block(
                 &mut agg,
-                spec.lv1.calc_mod_text,
-                &format!("英雄特性:Lv.1 {}", spec.lv1.name),
+                lv1_mod,
+                &format!("英雄特性:Lv.1 {} (Lv.{})", spec.lv1.name, lv1_lv),
+                &skill,
+                include_unverified,
+            );
+        }
+        if moon_active && !spec.lv1.moon_calc_mod.is_empty() {
+            collect_text_block(
+                &mut agg,
+                spec.lv1.moon_calc_mod,
+                &format!("英雄特性:Lv.1 {} [人造月亮]", spec.lv1.name),
                 &skill,
                 include_unverified,
             );
@@ -4425,24 +4441,33 @@ fn collect_build_inputs(ctx: &BuildContext, include_unverified: bool) -> BuildIn
                     .unwrap_or(0)
                     .min(nodes.len() - 1);
                 let node = &nodes[picked];
-                if node.name == "顧此失彼" {
+                let tier_lv = trait_levels[idx + 1];
+                if node.name == "顧此失彼" && tier_lv > 0 {
                     let is_burst = ctx.main_skill.name.contains("爆裂") || skill.tags_display.contains("爆裂");
-                    let mod_str = if is_burst { "額外 +110% 傷害" } else { "額外 -80% 傷害" };
+                    let burst_more = [66, 77, 88, 99, 110][(tier_lv.clamp(1, 5) - 1) as usize];
+                    let mod_str = if is_burst {
+                        format!("額外 +{}% 傷害", burst_more)
+                    } else {
+                        "額外 -80% 傷害".to_string()
+                    };
                     collect_text_block(
                         &mut agg,
-                        mod_str,
-                        &format!("英雄特性:{} {}", tier_labels[idx], node.name),
+                        &mod_str,
+                        &format!("英雄特性:{} {} (Lv.{})", tier_labels[idx], node.name, tier_lv),
                         &skill,
                         include_unverified,
                     );
-                } else if !node.calc_mod_text.is_empty() {
-                    collect_text_block(
-                        &mut agg,
-                        node.calc_mod_text,
-                        &format!("英雄特性:{} {}", tier_labels[idx], node.name),
-                        &skill,
-                        include_unverified,
-                    );
+                } else {
+                    let mod_str = node.calc_mod_at(tier_lv);
+                    if !mod_str.is_empty() {
+                        collect_text_block(
+                            &mut agg,
+                            mod_str,
+                            &format!("英雄特性:{} {} (Lv.{})", tier_labels[idx], node.name, tier_lv),
+                            &skill,
+                            include_unverified,
+                        );
+                    }
                 }
             }
         }
@@ -4679,22 +4704,12 @@ fn collect_build_inputs(ctx: &BuildContext, include_unverified: bool) -> BuildIn
             support_source_texts.push(("英雄特性".to_string(), ctx.hero.trait_raw_text.clone()));
         }
         if let Some(spec) = trait_spec {
-            let moon_active = ctx
-                .hero
-                .lv1_extra_slot_grant()
-                .is_some_and(|g| g.is_artificial_moon);
-            if !spec.lv1.desc.trim().is_empty() {
-                let lv1_txt = if moon_active {
-                    spec.lv1.desc.to_string()
-                } else {
-                    spec.lv1
-                        .desc
-                        .split("（人造月亮：")
-                        .next()
-                        .unwrap_or(spec.lv1.desc)
-                        .to_string()
-                };
-                support_source_texts.push((format!("英雄特性:Lv.1 {}", spec.lv1.name), lv1_txt));
+            let lv1_txt = spec.lv1.format_desc_with_moon(trait_levels[0], moon_active);
+            if !lv1_txt.trim().is_empty() {
+                support_source_texts.push((
+                    format!("英雄特性:Lv.1 {} (Lv.{})", spec.lv1.name, trait_levels[0]),
+                    lv1_txt,
+                ));
             }
             for idx in 0..3 {
                 if !ctx.hero.is_trait_tier_unlocked(idx) {
@@ -4706,10 +4721,12 @@ fn collect_build_inputs(ctx: &BuildContext, include_unverified: bool) -> BuildIn
                         .unwrap_or(0)
                         .min(nodes.len() - 1);
                     let node = &nodes[picked];
-                    if !node.desc.trim().is_empty() {
+                    let tier_lv = trait_levels[idx + 1];
+                    let node_desc = node.desc_at(tier_lv.max(1));
+                    if !node_desc.trim().is_empty() {
                         support_source_texts.push((
-                            format!("英雄特性:{} {}", tier_labels[idx], node.name),
-                            node.desc.to_string(),
+                            format!("英雄特性:{} {} (Lv.{})", tier_labels[idx], node.name, tier_lv),
+                            node_desc.to_string(),
                         ));
                     }
                 }
@@ -5077,7 +5094,6 @@ fn collect_build_inputs(ctx: &BuildContext, include_unverified: bool) -> BuildIn
     let mut constellation_granted_elixirs: Vec<&'static str> = Vec::new();
 
     // (3) 靈藥效果與額外靈藥效果（含不凋花蜜露動態轉換與寶瓶座減益）→ 套用於藥香師甘草前調藥香瓶與所有主動靈藥技能
-    let trait_levels = compute_hero_trait_levels(ctx);
     let (mut final_elixir_inc_pct, mut final_elixir_more_mult, has_pharmacology) =
         compute_elixir_effect_info_from_texts(&all_active_texts);
     if let Some(req) = aquarius_threshold {
@@ -5107,29 +5123,36 @@ fn collect_build_inputs(ctx: &BuildContext, include_unverified: bool) -> BuildIn
             }
         }
     }
-    // 藥香師 甘草前調 Lv.75 [不凋花蜜露]：最大生命或最大魔力加成的 180% 作用於靈藥技能效果（上限 +70%）
+    // 藥香師 甘草前調 Lv.75 [不凋花蜜露]：依 Lv.75 特性等級（Lv.1–Lv.5）縮放倍率與上限
     if all_active_texts.iter().any(|b| b.contains("不凋花蜜露")) {
+        let nectar_lv = trait_levels[3].clamp(1, 5) as usize;
+        let (ratio, cap) = [(1.0, 30.0), (1.2, 40.0), (1.4, 50.0), (1.6, 60.0), (1.8, 70.0)][nectar_lv - 1];
         let base_inc = agg.life_inc.max(agg.mana_inc).max(0.0);
-        let nectar_bonus = (base_inc * 1.8).clamp(0.0, 70.0);
+        let nectar_bonus = (base_inc * ratio).clamp(0.0, cap);
         if nectar_bonus > 0.0 {
             final_elixir_inc_pct += nectar_bonus;
             push_stat_src(
                 &mut agg,
                 "靈藥效果",
-                "英雄特性:不凋花蜜露",
-                &format!("最大生命/魔力加成 {:.1}% × 180%（上限 +70%）", base_inc),
+                &format!("英雄特性:Lv.75 不凋花蜜露 (Lv.{})", nectar_lv),
+                &format!(
+                    "最大生命/魔力加成 {:.1}% × {:.0}%（Lv.{} 上限 +{:.0}%）",
+                    base_inc,
+                    ratio * 100.0,
+                    nectar_lv,
+                    cap
+                ),
                 format!("+{:.1}%", nectar_bonus),
             );
         }
     }
     let final_elixir_mult = (1.0 + final_elixir_inc_pct / 100.0).max(0.05) * final_elixir_more_mult;
-    // 人造月亮：基礎特性（甘草前調）達最高級（Lv.5）時，僅藥香瓶靈藥額外 +12% 靈藥技能效果
+    // 人造月亮：只要裝備人造月亮復甦詞綴即直接生效（藥香瓶靈藥額外 +12% 靈藥技能效果）
     let elixir_bottle_moon_active = ctx.hero.trait_name == "甘草前調"
         && ctx
             .hero
             .lv1_extra_slot_grant()
-            .is_some_and(|g| g.is_artificial_moon)
-        && trait_levels[0] >= 5;
+            .is_some_and(|g| g.is_artificial_moon);
     if final_elixir_inc_pct.abs() > 1e-4 {
         push_stat_src(
             &mut agg,
@@ -5153,7 +5176,7 @@ fn collect_build_inputs(ctx: &BuildContext, include_unverified: bool) -> BuildIn
             &mut agg,
             "靈藥效果",
             "人造月亮 (僅藥香瓶)",
-            "甘草前調達 Lv.5 時，藥香瓶靈藥額外 +12% 靈藥技能效果",
+            "甘草前調啟用人造月亮時，藥香瓶靈藥額外 +12% 靈藥技能效果",
             "×1.12 (+12.0%)".to_string(),
         );
     }
@@ -10752,17 +10775,21 @@ fn collect_all_active_texts(ctx: &BuildContext) -> Vec<String> {
         }
     }
     if let Some(spec) = find_hero_trait_spec(&ctx.hero.hero_name, &ctx.hero.trait_name) {
-        if !spec.lv1.desc.trim().is_empty() {
-            let lv1_txt = spec
-                .lv1
-                .desc
-                .split("（人造月亮：")
-                .next()
-                .unwrap_or(spec.lv1.desc);
+        let trait_levels = compute_hero_trait_levels(ctx);
+        let moon_active = ctx
+            .hero
+            .lv1_extra_slot_grant()
+            .is_some_and(|g| g.is_artificial_moon);
+        let lv1_txt = spec.lv1.format_desc_with_moon(trait_levels[0], moon_active);
+        if !lv1_txt.trim().is_empty() {
             texts.push(format!("[{}] {}", spec.lv1.name, lv1_txt));
         }
-        if !spec.lv1.calc_mod_text.trim().is_empty() {
-            texts.push(spec.lv1.calc_mod_text.to_string());
+        let lv1_mod = spec.lv1.calc_mod_at(trait_levels[0]);
+        if !lv1_mod.trim().is_empty() {
+            texts.push(lv1_mod.to_string());
+        }
+        if moon_active && !spec.lv1.moon_calc_mod.trim().is_empty() {
+            texts.push(spec.lv1.moon_calc_mod.to_string());
         }
         for idx in 0..3 {
             if !ctx.hero.is_trait_tier_unlocked(idx) {
@@ -10774,11 +10801,14 @@ fn collect_all_active_texts(ctx: &BuildContext) -> Vec<String> {
                     .unwrap_or(0)
                     .min(nodes.len() - 1);
                 let node = &nodes[picked];
-                if !node.desc.trim().is_empty() {
-                    texts.push(format!("[{}] {}", node.name, node.desc));
+                let tier_lv = trait_levels[idx + 1];
+                let node_desc = node.desc_at(tier_lv.max(1));
+                if !node_desc.trim().is_empty() {
+                    texts.push(format!("[{}] {}", node.name, node_desc));
                 }
-                if !node.calc_mod_text.trim().is_empty() {
-                    texts.push(node.calc_mod_text.to_string());
+                let node_mod = node.calc_mod_at(tier_lv);
+                if !node_mod.trim().is_empty() {
+                    texts.push(node_mod.to_string());
                 }
             }
         }
@@ -10923,116 +10953,196 @@ fn memory_local_trait_level_bonus(mem: &HeroMemorySlot) -> i32 {
     bonus
 }
 
+fn accumulate_trait_level_bonuses(
+    block: &str,
+    global_base: &mut i32,
+    global_non_base: &mut i32,
+    global_all: &mut i32,
+) {
+    for seg in block.split(|c| c == '；' || c == ';' || c == '\n') {
+        let seg = seg.trim();
+        if seg.is_empty() {
+            continue;
+        }
+        if seg.contains("非基礎") {
+            for kw in ["非基礎英雄特性等級", "非基礎特性等級"] {
+                if let Some(delta) = parse_signed_int_before(seg, kw) {
+                    *global_non_base += delta;
+                    break;
+                }
+            }
+            continue;
+        }
+        if let Some(delta) = parse_signed_int_before(seg, "基礎特性等級") {
+            *global_base += delta;
+            continue;
+        }
+        for kw in ["所有特性等級", "英雄特性等級"] {
+            if let Some(delta) = parse_signed_int_before(seg, kw) {
+                *global_all += delta;
+                break;
+            }
+        }
+    }
+}
+
 /// 計算四階英雄特性（Lv.1 基礎 / Lv.45 本源 / Lv.60 守己 / Lv.75 奮進）各自的連動特性等級（上限 Lv.5）
-/// 規則（火炬編年史）：
-/// - 追憶強化等級 Lv.1–29 (普通/魔法) = +1、Lv.30–49 (稀有/卓越) = +2、Lv.50 (至臻) = +3
-/// - 該槽位追憶詞條上的 `+X 英雄特性等級`（如 [T1] +2 英雄特性等級）只加在該槽位上
-/// - Lv.45 / Lv.60 / Lv.75 未裝追憶時初始為 0；Lv.1 基礎特性初始為 1（裝額外追憶時再疊加）
-/// - 裝備 / 石板 / 天賦 / 復甦等全域詞綴（`+X 基礎特性等級` / `+X 非基礎英雄特性等級` / `+X 所有特性等級`）疊加至對應槽位
-pub fn compute_hero_trait_levels(ctx: &BuildContext) -> [u8; 4] {
+/// 回傳 `(clamped_levels, uncapped_sums)`，供計算引擎與追憶編輯預覽識別溢位狀態。
+pub fn compute_hero_trait_level_details(ctx: &BuildContext) -> ([u8; 4], [i32; 4]) {
     let mut global_base = 0i32;
     let mut global_non_base = 0i32;
     let mut global_all = 0i32;
 
-    let mut scan_global_block = |block: &str| {
-        for seg in block.split(|c| c == '；' || c == ';' || c == '\n') {
-            let seg = seg.trim();
-            if seg.is_empty() {
-                continue;
-            }
-            if seg.contains("非基礎") {
-                for kw in ["非基礎英雄特性等級", "非基礎特性等級"] {
-                    if let Some(delta) = parse_signed_int_before(seg, kw) {
-                        global_non_base += delta;
-                        break;
-                    }
-                }
-                continue;
-            }
-            if let Some(delta) = parse_signed_int_before(seg, "基礎特性等級") {
-                global_base += delta;
-                continue;
-            }
-            for kw in ["所有特性等級", "英雄特性等級"] {
-                if let Some(delta) = parse_signed_int_before(seg, kw) {
-                    global_all += delta;
-                    break;
-                }
-            }
-        }
-    };
-
     for item in ctx.equipped.values() {
         if !item.base_stats.trim().is_empty() {
-            scan_global_block(&item.base_stats);
+            accumulate_trait_level_bonuses(
+                &item.base_stats,
+                &mut global_base,
+                &mut global_non_base,
+                &mut global_all,
+            );
         }
         for affix in &item.affixes {
             if !affix.raw_text.trim().is_empty() {
-                scan_global_block(&affix.raw_text);
+                accumulate_trait_level_bonuses(
+                    &affix.raw_text,
+                    &mut global_base,
+                    &mut global_non_base,
+                    &mut global_all,
+                );
             }
         }
     }
     if !ctx.hero.trait_raw_text.trim().is_empty() {
-        scan_global_block(&ctx.hero.trait_raw_text);
+        accumulate_trait_level_bonuses(
+            &ctx.hero.trait_raw_text,
+            &mut global_base,
+            &mut global_non_base,
+            &mut global_all,
+        );
     }
     if let Some((_, rev)) = ctx.hero.active_revival_slot() {
         if !rev.description.trim().is_empty() {
-            scan_global_block(rev.description);
+            accumulate_trait_level_bonuses(
+                rev.description,
+                &mut global_base,
+                &mut global_non_base,
+                &mut global_all,
+            );
         }
     }
     for pact in &ctx.pactspirits {
         if pact.enabled && !pact.raw_text.trim().is_empty() {
-            scan_global_block(&pact.raw_text);
+            accumulate_trait_level_bonuses(
+                &pact.raw_text,
+                &mut global_base,
+                &mut global_non_base,
+                &mut global_all,
+            );
         }
     }
     let pact_eval = evaluate_pact_board(&ctx.pact_board);
     for (_, affix) in pact_eval.to_parsed_affixes() {
-        scan_global_block(&affix.raw_text);
+        accumulate_trait_level_bonuses(
+            &affix.raw_text,
+            &mut global_base,
+            &mut global_non_base,
+            &mut global_all,
+        );
     }
     let slate_eval = evaluate_slate_board(&ctx.slate_board);
     for (_, affix) in slate_eval.to_parsed_affixes() {
-        scan_global_block(&affix.raw_text);
+        accumulate_trait_level_bonuses(
+            &affix.raw_text,
+            &mut global_base,
+            &mut global_non_base,
+            &mut global_all,
+        );
     }
     let talent_eval = evaluate_talent_board(&ctx.talent_board);
     for (_, raw_text) in talent_eval.entries {
         if !raw_text.trim().is_empty() {
-            scan_global_block(&raw_text);
+            accumulate_trait_level_bonuses(
+                &raw_text,
+                &mut global_base,
+                &mut global_non_base,
+                &mut global_all,
+            );
         }
     }
     if !ctx.custom_mods_text.trim().is_empty() {
-        scan_global_block(&ctx.custom_mods_text);
+        accumulate_trait_level_bonuses(
+            &ctx.custom_mods_text,
+            &mut global_base,
+            &mut global_non_base,
+            &mut global_all,
+        );
     }
 
     // Slot 0: Lv.1 基礎特性（基礎 Lv.1 + Lv.1 額外追憶強化等級與詞綴加成 + 全域基礎/所有特性等級）
-    let mut lv1 = 1i32 + global_base + global_all;
+    let mut lv1_raw = 1i32 + global_base + global_all;
     if ctx.hero.lv1_extra_slot_grant().is_some() {
         if let Some(extra) = &ctx.hero.lv1_extra_memory {
             let ex_equipped = extra.enabled
                 && (!extra.name.trim().is_empty() || !extra.raw_text.trim().is_empty());
             if ex_equipped {
                 let (_, enh_bonus, _) = crate::assets::memory_enhance_meta(extra.enhance_level);
-                lv1 += enh_bonus as i32;
-                lv1 += memory_local_trait_level_bonus(extra);
+                lv1_raw += enh_bonus as i32;
+                lv1_raw += memory_local_trait_level_bonus(extra);
             }
         }
     }
-    let mut levels = [lv1.clamp(1, 5) as u8, 0, 0, 0];
+    let lv1_clamped = lv1_raw.clamp(1, 5) as u8;
+
+    // 若 Lv.1 核心特性（例如「創想鬼才」Lv.5 或「人造月亮」）提供「+X 非基礎英雄特性等級」，於此補計入非基礎槽位
+    if let Some(spec) = find_hero_trait_spec(&ctx.hero.hero_name, &ctx.hero.trait_name) {
+        let lv1_mod = spec.lv1.calc_mod_at(lv1_clamped);
+        if !lv1_mod.is_empty() {
+            accumulate_trait_level_bonuses(
+                lv1_mod,
+                &mut global_base,
+                &mut global_non_base,
+                &mut global_all,
+            );
+        }
+        let moon_active = ctx
+            .hero
+            .lv1_extra_slot_grant()
+            .is_some_and(|g| g.is_artificial_moon);
+        if moon_active && !spec.lv1.moon_calc_mod.is_empty() {
+            accumulate_trait_level_bonuses(
+                spec.lv1.moon_calc_mod,
+                &mut global_base,
+                &mut global_non_base,
+                &mut global_all,
+            );
+        }
+    }
+
+    let mut levels = [lv1_clamped, 0, 0, 0];
+    let mut uncapped = [lv1_raw, 0, 0, 0];
 
     // Slots 1..=3: Lv.45 / Lv.60 / Lv.75（初始為 0；裝上對應追憶後 = 追憶強化等級加成 + 該追憶詞綴加成 + 全域非基礎/所有加成）
     for idx in 0..3 {
         if !ctx.hero.is_trait_tier_unlocked(idx) {
             levels[idx + 1] = 0;
+            uncapped[idx + 1] = 0;
             continue;
         }
         if let Some(mem) = ctx.hero.memories.get(idx) {
             let (_, enh_bonus, _) = crate::assets::memory_enhance_meta(mem.enhance_level);
             let local_bonus = memory_local_trait_level_bonus(mem);
             let lv = (enh_bonus as i32) + local_bonus + global_non_base + global_all;
+            uncapped[idx + 1] = lv;
             levels[idx + 1] = lv.clamp(0, 5) as u8;
         }
     }
 
-    levels
+    (levels, uncapped)
+}
+
+pub fn compute_hero_trait_levels(ctx: &BuildContext) -> [u8; 4] {
+    compute_hero_trait_level_details(ctx).0
 }
 
 /// 計算「甘草前調」當前等級（直接連動 Lv.1 基礎特性槽位計算結果，上限 Lv.5）
