@@ -116,3 +116,12 @@
 - **生效缺口與詞庫校正**：`ocr.rs` 補齊 `攻擊和法術`（flat/inc/more/expand）、`額外 -X% 受到的(元素/物理)傷害`、`淘汰生命[值]?低於`、`EsRechargeSpeedPct`/`CullThresholdPct`、`ReapRecoveryPct`（恢/復）、`taken_dot` 隔離與 `生命[值]?低於...時` 條件偵測；防具＋副手盾牌改採逐件局部護甲/閃避/護盾計算（屏蔽盾牌副手攻速平均）；純哨衛納 `has_minion`、子引擎隔離主池同桶防雙算；石板/天賦/追憶/契靈統一經過 `should_expose_as_condition` 閘門；補齊 `能量壁壘`/`元素抵抗`/`領域擴張`、`致命掠影` Lv.1/`嬉戲` Lv.45/`顧此失彼`、`all_attr_t1~t3`/`int_spell_crit_t1~t3`、`甘草前調` 2 號槽位檢查＋`萬靈藥的副作用`、`MODULAR_AFFIX_POOL` 召喚模組與追隨者可疊加滑桿翻譯（`follower_stackable_calc_and_preview`）。
 - **面板透明度與誠實標示**：`SlateEvalStatus` 改為 4 種誠實狀態（直傷/子系統/待條件/純觸發未計入）；右側 10 分區拆出穿透/暴擊/點傷/防禦細分桶並修補 `lookup_sources` 與 `魔靈之源:冰花` 實血回、`多則能成`/`律己` 一致化；計算樹補齊雙生天命 More 與 `inc_weights`/`more_weights`/`pen_weights` 切片權重（0% 灰字標註）。
 - **驗證**：`cargo test`（`lib` 21/21、`core_tests` 64/64、`ui_regression_tests` 5/5）全數通過，Release `.exe` 已寫入 `dist/tli-assistant.exe`，20 張 `--verify-ui` 真實截圖均已目檢確認零溢位。
+
+### 英雄特性 Lv.1–Lv.5 真實數據與追憶連動對照（`feature/hero-trait-memory-levels`，2026-12-25）
+- **TLIDB 全量 5 級詞庫與計算串接**：`tlidb_traits.rs` 全 28 英雄特性、195 節點全面補齊 `level_descs: [&'static str; 5]`、`moon_desc`、`level_calc_mods: [&'static str; 5]` 與 `moon_calc_mod`；`calculator.rs` 提前計算 `trait_levels` 並縮放 `calc_mod_at(lv)`、`顧此失彼`、`不凋花蜜露` 及條件／輔助文本（`創想鬼才` Lv.5 與人造月亮 `+1 非基礎英雄特性等級` 亦併入 `compute_hero_trait_level_details`）；人造月亮依決策維持有裝即生效不卡 Lv.5。
+- **上下級對照、彈窗預覽與同步**：特性懸停（Lv.1/45/60/75）顯示動態 `Lv.N` 文案＋上下級／Lv.1–5 全級數值對照（`Lv.0` 未解鎖不顯示）；`MemoryEditor` 右側卡片即時預覽 `Lv.A → Lv.B` 強化幅度（含溢位提示）且底欄按鈕固定於捲動區外防裁切；計算來源與 `analysis_prompt.rs` 同步標註 `(Lv.N)` 與動態文案。
+- **驗證**：`cargo test`（`lib` 23/23、`core_tests` 65/65、`ui_regression_tests` 5/5）0 警告全過；`dist/tli-assistant.exe` 已更新並以 `--verify-ui` 肉眼確認 `13_memory_editor.png` / `18_analysis_panel.png` 等零裁切。
+
+### 雙生天命成對狀態與 AI 診斷誤報修正（`fix/pact-dual-kismet-status`，2026-12-25）
+- `pacts.rs` 新增 `PactEffectInactiveReason`（`None`/`DualPairedSecond`/`DualUnpaired`/`DualOverLimit`/`SlotOverLimit`）；`analysis_prompt.rs` 移除誤用 `is_overridden` 造成的假 `(被覆蓋)`，將成對第 2 顆移出 `⚠ 未生效天命` 並於生效項標註 `[雙生成對 2/2]`；`pact_ui.rs` 右側總覽將第 2 顆改顯示綠色 `🔗 [已配對·效果合併計入]`。
+- **驗證**：`cargo test`（`lib` 23/23、`core_tests` 66/66、`ui_regression_tests` 5/5）全過，`dist/tli-assistant.exe` 與 `--verify-ui` 截圖（`07_pacts.png`/`12_pact_modal_140.png`/`18_analysis_panel.png`）已目檢確認零溢位。

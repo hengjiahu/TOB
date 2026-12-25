@@ -2479,4 +2479,64 @@ mod rule_validation_tests {
             );
         }
     }
+
+    #[test]
+    fn current_mana_cost_and_mana_parser_regressions() {
+        // 1. 「消耗 X% 當前魔力」不應誤乘最大魔力導致每秒耗藍爆表與卡藍，穩態耗藍應收斂至回魔上限
+        let mut bd = BuildContext::default();
+        bd.custom_mods_text = "\
+            +30000 最大魔力\n\
+            每秒自然恢復 3% 魔力\n\
+            技能消耗固定為 86\n\
+            +400% 攻擊與施法速度\n\
+            施放核心技能時，消耗 4% 當前魔力，間隔 0.03 秒\n\
+            施放核心技能時，消耗 5.6% 當前魔力，間隔 0.03 秒"
+            .to_string();
+        let res = crate::calculator::calculate_build_dps(&bd, true);
+        let sus = &res.sheet.sustain;
+        assert_eq!(sus.cur_mana_cost_entries.len(), 2);
+        assert!(
+            sus.mana_cost_per_sec <= sus.mana_recovery_per_sec + 0.5,
+            "消耗當前魔力的穩態每秒耗藍 ({:.1}) 不可超過每秒回魔 ({:.1})",
+            sus.mana_cost_per_sec,
+            sus.mana_recovery_per_sec
+        );
+        assert!(
+            (sus.sustainable_uptime_pct - 100.0).abs() < 1e-6,
+            "回魔大於基礎固定耗藍時，「消耗當前魔力」不應造成卡藍（實際永續率 {:.1}%）",
+            sus.sustainable_uptime_pct
+        );
+
+        // 2. 契靈「女武神的夜巡」不應把「每消耗 2% 最大魔力，獲得一層女武神頌」誤算成 +2% 最大魔力
+        let mut pact_bd = BuildContext::default();
+        pact_bd.pact_board.sectors[0].pact_slug = Some("Valkyrie%27s_Night_Patrol".to_string());
+        pact_bd.pact_board.sectors[0].level = 6;
+        let pact_res = crate::calculator::calculate_build_dps(&pact_bd, true);
+        assert!(
+            pact_res.sheet.mana_inc_pct.abs() < 1e-6,
+            "女武神的夜巡「每消耗 2% 最大魔力」不可誤判為 +2% 最大魔力，實際 mana_inc_pct = {}",
+            pact_res.sheet.mana_inc_pct
+        );
+
+        // 3. 異度稜鏡【神機妙算】裝備於天賦板時，不可重複多加一次額外 +13% 最大魔力
+        let mut prism_bd = BuildContext::default();
+        let mut shield_slot = SkillLinkSlot::empty(false);
+        shield_slot.name = "寒冰盾".to_string();
+        prism_bd.active_skills = vec![shield_slot];
+        prism_bd.talent_board.select_tree(0, "Goddess_of_Knowledge");
+        prism_bd.talent_board.select_tree(1, "Prophet");
+        let mut prism = crate::talents::PrismConfig::default_new("prism-1".to_string());
+        prism.item_slug = "Ethereal_Prism:_Keen_Intellect".to_string();
+        prism.rarity = crate::talents::PrismRarity::Legendary;
+        prism.base_affix_id = "1204210081".to_string();
+        prism.keep_original_core_penalty = Some(2);
+        prism_bd.talent_board.prism_inventory.push(prism);
+        prism_bd.talent_board.place_prism(1, "prism-1".to_string(), 3, 0).unwrap();
+        let prism_res = crate::calculator::calculate_build_dps(&prism_bd, true);
+        assert!(
+            (prism_res.sheet.mana_more_pct - 13.0).abs() < 0.2,
+            "神機妙算搭配 1 個主動防護技能應只提供 13% 額外最大魔力（不可雙算），實際為 {:.2}%",
+            prism_res.sheet.mana_more_pct
+        );
+    }
 }

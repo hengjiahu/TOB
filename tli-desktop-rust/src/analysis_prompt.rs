@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use crate::calculator::{BuildDiff, BucketSourceItem, MarginalGainEntry};
 use crate::effects::StatusKind;
 use crate::models::{BuildContext, GearSlot};
-use crate::pacts::{evaluate_pact_board, DualKismetStatus};
+use crate::pacts::{evaluate_pact_board, DualKismetStatus, PactEffectInactiveReason};
 use crate::slates::evaluate_slate_board;
 use crate::talents::evaluate_talent_board;
 use crate::tlidb_followers::find_follower_letter;
@@ -114,30 +114,82 @@ pub fn build_full_analysis_summary(
             sandbox.hero.trait_raw_text.trim().replace('\n', "；")
         );
     }
-    let selected_nodes: Vec<String> = sandbox
+    let trait_levels = crate::calculator::compute_hero_trait_levels(sandbox);
+    let moon_active = sandbox
         .hero
-        .selected_trait_nodes
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, choice)| {
-            let lv = match idx {
-                0 => "Lv.45",
-                1 => "Lv.60",
-                _ => "Lv.75",
-            };
-            let mem_ok = sandbox.hero.is_memory_equipped(idx);
-            choice.map(|c| {
-                format!(
-                    "{}=節點#{}{}",
-                    lv,
-                    c + 1,
-                    if mem_ok { "" } else { "(未裝對應追憶未解鎖)" }
-                )
+        .lv1_extra_slot_grant()
+        .is_some_and(|g| g.is_artificial_moon);
+    let _ = writeln!(
+        out,
+        "- 英雄特性等級：Lv.1 核心={}｜Lv.45 本源={}｜Lv.60 守己={}｜Lv.75 奮進={}{}",
+        trait_levels[0],
+        trait_levels[1],
+        trait_levels[2],
+        trait_levels[3],
+        if moon_active { "（🌙 人造月亮已啟用）" } else { "" }
+    );
+    if let Some(spec) =
+        crate::tlidb_traits::find_hero_trait_spec(&sandbox.hero.hero_name, &sandbox.hero.trait_name)
+    {
+        let lv1_desc = spec.lv1.format_desc_with_moon(trait_levels[0], moon_active);
+        let _ = writeln!(
+            out,
+            "- 核心特性 [{} Lv.{}]：{}",
+            spec.lv1.name,
+            trait_levels[0],
+            lv1_desc.replace('\n', "；")
+        );
+        let mut node_lines = Vec::new();
+        for (idx, choice) in sandbox.hero.selected_trait_nodes.iter().enumerate() {
+            let tier_lbl = ["Lv.45", "Lv.60", "Lv.75"][idx];
+            let nodes = spec.tier_nodes(idx);
+            if nodes.is_empty() {
+                continue;
+            }
+            let picked = choice.unwrap_or(0).min(nodes.len() - 1);
+            let node = &nodes[picked];
+            let tier_lv = trait_levels[idx + 1];
+            if sandbox.hero.is_trait_tier_unlocked(idx) && tier_lv > 0 {
+                node_lines.push(format!(
+                    "{} {} (Lv.{})：{}",
+                    tier_lbl,
+                    node.name,
+                    tier_lv,
+                    node.desc_at(tier_lv)
+                ));
+            } else {
+                node_lines.push(format!("{} {} (未裝對應追憶未解鎖)", tier_lbl, node.name));
+            }
+        }
+        if !node_lines.is_empty() {
+            let _ = writeln!(out, "- 已選特性節點：{}", node_lines.join("｜"));
+        }
+    } else {
+        let selected_nodes: Vec<String> = sandbox
+            .hero
+            .selected_trait_nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, choice)| {
+                let lv = match idx {
+                    0 => "Lv.45",
+                    1 => "Lv.60",
+                    _ => "Lv.75",
+                };
+                let mem_ok = sandbox.hero.is_memory_equipped(idx);
+                choice.map(|c| {
+                    format!(
+                        "{}=節點#{}{}",
+                        lv,
+                        c + 1,
+                        if mem_ok { "" } else { "(未裝對應追憶未解鎖)" }
+                    )
+                })
             })
-        })
-        .collect();
-    if !selected_nodes.is_empty() {
-        let _ = writeln!(out, "- 已選特性節點：{}", selected_nodes.join("、"));
+            .collect();
+        if !selected_nodes.is_empty() {
+            let _ = writeln!(out, "- 已選特性節點：{}", selected_nodes.join("、"));
+        }
     }
     let herbs: Vec<String> = sandbox
         .hero
@@ -1232,7 +1284,7 @@ pub fn build_full_analysis_summary(
         }
     }
 
-    // 契靈與天命（上限 + 全量生效/被覆蓋/雙重宿命）
+    // 契靈與天命（上限 + 全量生效/未生效/雙生成對）
     let pact_eval = evaluate_pact_board(&sandbox.pact_board);
     if !pact_eval.effects.is_empty() || !pact_eval.warnings.is_empty() {
         let lim = &pact_eval.limits;
@@ -1243,9 +1295,9 @@ pub fn build_full_analysis_summary(
             .map(|e| {
                 let dual = match e.dual_status {
                     DualKismetStatus::NotDual => "",
-                    DualKismetStatus::ActivePaired => "[雙重成對]",
-                    DualKismetStatus::Unpaired => "[雙重未配對]",
-                    DualKismetStatus::OverLimit => "[雙重超上限]",
+                    DualKismetStatus::ActivePaired => "[雙生成對 2/2]",
+                    DualKismetStatus::Unpaired => "[雙生未配對]",
+                    DualKismetStatus::OverLimit => "[雙生超上限]",
                 };
                 format!("{}{}:{}", dual, e.title, e.raw_text)
             })
@@ -1253,15 +1305,16 @@ pub fn build_full_analysis_summary(
         let inactive_p: Vec<String> = pact_eval
             .effects
             .iter()
-            .filter(|e| !e.active)
+            .filter(|e| {
+                !e.active && e.inactive_reason != PactEffectInactiveReason::DualPairedSecond
+            })
             .map(|e| {
-                let reason = if e.is_overridden {
-                    "被覆蓋"
-                } else {
-                    match e.dual_status {
-                        DualKismetStatus::Unpaired => "雙重未配對",
-                        DualKismetStatus::OverLimit => "雙重超上限",
-                        _ => "未生效",
+                let reason = match e.inactive_reason {
+                    PactEffectInactiveReason::DualUnpaired => "雙生未配對（需 2 顆）",
+                    PactEffectInactiveReason::DualOverLimit => "雙生超上限（限 2 顆）",
+                    PactEffectInactiveReason::SlotOverLimit => "小/中天命槽位超限",
+                    PactEffectInactiveReason::None | PactEffectInactiveReason::DualPairedSecond => {
+                        "未生效"
                     }
                 };
                 format!("{}({})", e.title, reason)
@@ -1280,7 +1333,7 @@ pub fn build_full_analysis_summary(
             active_p.join("；")
         );
         if !inactive_p.is_empty() {
-            let _ = writeln!(out, "  └ ⚠ 未生效/被覆蓋天命：{}", inactive_p.join("；"));
+            let _ = writeln!(out, "  └ ⚠ 未生效天命：{}", inactive_p.join("；"));
         }
         if !pact_eval.warnings.is_empty() {
             let _ = writeln!(out, "  └ ⚠ 契靈警告：{}", pact_eval.warnings.join("；"));

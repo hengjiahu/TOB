@@ -543,8 +543,7 @@ impl DummySimState {
         self.elapsed_sec += sim_dt;
         self.hit_accumulator += sim_dt * effective_speed;
 
-        let sustained_mana_drain_only =
-            (sustain.mana_cost_per_sec - sustain.mana_cost_per_cast * sustain.casts_per_sec).max(0.0);
+        let sustained_mana_drain_only = sustain.mana_drain_per_sec.max(0.0);
         let sustained_life_drain_only =
             (sustain.life_cost_per_sec - sustain.life_cost_per_cast * sustain.casts_per_sec).max(0.0);
         let net_continuous_mana_sec = sustain.mana_regen_per_sec - sustained_mana_drain_only;
@@ -666,12 +665,36 @@ impl DummySimState {
                 let actual_need_l = need_life.min((self.current_life - 1.0).max(0.0));
                 spent_mana_iter += actual_need_m;
                 spent_life_iter += actual_need_l;
-                self.current_mana = (self.current_mana - need_mana + mana_gain_per_hit * hit_weight)
+                self.current_mana = (self.current_mana - need_mana).max(0.0);
+                if !sustain.cur_mana_cost_entries.is_empty() && self.current_mana > 1e-6 {
+                    let hit_dt = 1.0 / effective_speed.max(1e-6);
+                    let cast_ratio = (sustain.casts_per_sec / effective_speed.max(1e-6)).clamp(0.0, 1.0);
+                    let mut rem_ratio = 1.0_f64;
+                    for &(pct, icd) in &sustain.cur_mana_cost_entries {
+                        if pct <= 1e-6 {
+                            continue;
+                        }
+                        let trig_frac = icd
+                            .filter(|&s| s > 1e-6)
+                            .map(|s| (hit_dt / s).min(1.0))
+                            .unwrap_or(1.0);
+                        let p = ((pct / 100.0) * trig_frac * cast_ratio).clamp(0.0, 0.9999);
+                        rem_ratio *= 1.0 - p;
+                    }
+                    let total_keep = rem_ratio.clamp(0.0, 1.0).powf(hit_weight.max(0.0));
+                    let cur_burn = (self.current_mana * (1.0 - total_keep)).clamp(0.0, self.current_mana);
+                    self.current_mana -= cur_burn;
+                    spent_mana_iter += cur_burn;
+                }
+                self.current_mana = (self.current_mana + mana_gain_per_hit * hit_weight)
                     .clamp(0.0, self.max_unsealed_mana);
                 self.current_life = (self.current_life - need_life + life_gain_per_hit * hit_weight)
                     .clamp(1.0, self.max_unsealed_life);
             } else {
-                spent_mana_iter += mana_cost_per_hit * hit_weight;
+                let extra_cur_sec =
+                    (sustain.mana_cost_per_sec - sustain.mana_drain_per_sec - sustain.mana_cost_per_cast * sustain.casts_per_sec).max(0.0);
+                spent_mana_iter +=
+                    (mana_cost_per_hit + extra_cur_sec / effective_speed.max(1e-6)) * hit_weight;
                 spent_life_iter += life_cost_per_hit * hit_weight;
             }
             if spent_mana_iter > 1e-4 || spent_life_iter > 1e-4 {
@@ -970,6 +993,7 @@ pub struct TliDesktopApp {
     memory_revival_search: String,
     memory_fixed_search: String,
     memory_random_search: String,
+    memory_editor_base_levels: Option<[u8; 4]>,
     skill_search: String,
     skill_tag_filters: Vec<String>,
     support_search: String,
@@ -1143,6 +1167,7 @@ impl TliDesktopApp {
             memory_revival_search: String::new(),
             memory_fixed_search: String::new(),
             memory_random_search: String::new(),
+            memory_editor_base_levels: None,
             skill_search: String::new(),
             skill_tag_filters: Vec::new(),
             support_search: String::new(),
@@ -1412,11 +1437,24 @@ impl TliDesktopApp {
                     self.memory_revival_search.clear();
                     self.memory_fixed_search.clear();
                     self.memory_random_search.clear();
+                    self.sandbox_bd.hero.hero_name = "聖槍 卡里諾".to_string();
+                    self.sandbox_bd.hero.trait_name = "榮光遊俠".to_string();
+                    self.sandbox_bd.hero.selected_trait_nodes[0] = Some(0); // 彈藥專家
+                    if let Some(m) = self.sandbox_bd.hero.memories.get_mut(0) {
+                        m.name = "至臻·+132% 傷害".to_string();
+                        m.enabled = true;
+                        m.enhance_level = 50;
+                        m.fixed_affixes = [(0, 0.0); 2];
+                        m.random_affixes = [(0, 0.0); 2];
+                        m.raw_text = "+132% 傷害".to_string();
+                    }
+                    self.memory_editor_base_levels = Some(crate::calculator::compute_hero_trait_levels(&self.sandbox_bd));
                     if let Some(m) = self.sandbox_bd.hero.memories.get_mut(0) {
                         // 預填真實編年史固有詞（T1 +2 英雄特性等級、T1 +(38–42)% 暴擊傷害）
                         // 與真實隨機詞（T0 +(58–68)% 攻擊傷害、T0 連攜起手/終結技）供視覺驗收
                         m.fixed_affixes = [(1, 2.0), (10, 42.0)];
                         m.random_affixes = [(81, 68.0), (137, 12.0)];
+                        m.raw_text.clear();
                     }
                     self.active_modal = ActiveModal::MemoryEditor(0);
                 }
@@ -2793,16 +2831,20 @@ impl TliDesktopApp {
                                 ui.add_space(6.0);
 
                                 // Lv.1 Core Trait circular TLIDB icon
+                                let lv1_lv = trait_levels[0];
                                 let lv1_name = trait_spec
                                     .map(|s| s.lv1.name)
                                     .unwrap_or(self.sandbox_bd.hero.trait_name.as_str());
-                                let lv1_desc = trait_spec
-                                    .map(|s| s.lv1.desc)
-                                    .unwrap_or("核心英雄特性");
                                 let lv1_icon = trait_spec.map(|s| s.lv1.icon_url).unwrap_or("");
                                 let moon_active = lv1_extra_grant
                                     .map(|g| g.is_artificial_moon)
                                     .unwrap_or(false);
+                                let lv1_desc = trait_spec
+                                    .map(|s| s.lv1.format_desc_with_moon(lv1_lv, moon_active))
+                                    .unwrap_or_else(|| "核心英雄特性".to_string());
+                                let lv1_cmp = trait_spec
+                                    .map(|s| s.lv1.format_level_comparison(lv1_lv))
+                                    .unwrap_or_default();
                                 let lv1_resp = paint_91tob_trait_icon(
                                     ui,
                                     &mut self.icon_cache,
@@ -2812,16 +2854,23 @@ impl TliDesktopApp {
                                     true,
                                     true,
                                     false,
-                                    Some(trait_levels[0]),
+                                    Some(lv1_lv),
                                 );
-                                let moon_note = if moon_active {
-                                    "\n\n🌙 人造月亮已啟用：基礎特性達最高級（Lv.5）獲得額外詞綴"
+                                let moon_fallback_note = if moon_active
+                                    && trait_spec.is_none_or(|s| s.lv1.moon_desc.is_empty())
+                                {
+                                    "\n\n🌙 人造月亮已啟用"
                                 } else {
                                     ""
                                 };
+                                let cmp_block = if lv1_cmp.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!("\n\n{}", lv1_cmp)
+                                };
                                 lv1_resp.on_hover_text(format!(
-                                    "【Lv.1 核心特性】{}（當前特性等級：Lv.{}）\n{}{}",
-                                    lv1_name, trait_levels[0], lv1_desc, moon_note
+                                    "【Lv.1 核心特性】{}（當前特性等級：Lv.{}）\n{}{}{}",
+                                    lv1_name, lv1_lv, lv1_desc, moon_fallback_note, cmp_block
                                 ));
                                 ui.add_space(2.0);
                                 ui.colored_label(
@@ -3222,9 +3271,17 @@ impl TliDesktopApp {
                                                         },
                                                     );
                                                     let tip = if trait_unlocked {
+                                                        let eff_lv = tier_trait_lv.max(1);
+                                                        let cur_desc = node.desc_at(eff_lv);
+                                                        let cmp_txt = node.format_level_comparison(eff_lv);
+                                                        let cmp_block = if cmp_txt.is_empty() {
+                                                            String::new()
+                                                        } else {
+                                                            format!("\n\n{}", cmp_txt)
+                                                        };
                                                         format!(
-                                                            "【{} {}特性天賦】{}（當前特性等級：Lv.{}）\n{}\n\n（點擊切換此天賦）",
-                                                            tier_lv_labels[idx], tier_names[idx], node.name, tier_trait_lv, node.desc
+                                                            "【{} {}特性天賦】{}（當前特性等級：Lv.{}）\n{}{}\n\n（點擊切換此天賦）",
+                                                            tier_lv_labels[idx], tier_names[idx], node.name, tier_trait_lv, cur_desc, cmp_block
                                                         )
                                                     } else {
                                                         format!(
@@ -3261,14 +3318,23 @@ impl TliDesktopApp {
                                                     Some(tier_trait_lv),
                                                 );
                                                 let tip = if trait_unlocked {
+                                                    let eff_lv = tier_trait_lv.max(1);
+                                                    let cur_desc = cur_n.desc_at(eff_lv);
+                                                    let cmp_txt = cur_n.format_level_comparison(eff_lv);
+                                                    let cmp_block = if cmp_txt.is_empty() {
+                                                        String::new()
+                                                    } else {
+                                                        format!("\n\n{}", cmp_txt)
+                                                    };
                                                     format!(
-                                                        "【{} 特性 ({}/{})】{}（當前特性等級：Lv.{}）\n{}\n\n（點擊輪換下一個分支天賦）",
+                                                        "【{} 特性 ({}/{})】{}（當前特性等級：Lv.{}）\n{}{}\n\n（點擊輪換下一個分支天賦）",
                                                         tier_lv_labels[idx],
                                                         selected_node + 1,
                                                         tier_nodes.len(),
                                                         cur_n.name,
                                                         tier_trait_lv,
-                                                        cur_n.desc
+                                                        cur_desc,
+                                                        cmp_block
                                                     )
                                                 } else {
                                                     format!(
@@ -3389,6 +3455,7 @@ impl TliDesktopApp {
             self.memory_revival_search.clear();
             self.memory_fixed_search.clear();
             self.memory_random_search.clear();
+            self.memory_editor_base_levels = Some(crate::calculator::compute_hero_trait_levels(&self.sandbox_bd));
             self.active_modal = ActiveModal::MemoryEditor(i);
         }
         if let Some(msg) = locked_mem_hint {
@@ -7098,12 +7165,15 @@ impl TliDesktopApp {
                     .max_height(max_modal_h)
                     .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                     .show(ctx, |ui| {
-                        let mem_opt = if is_lv1_extra {
-                            self.sandbox_bd.hero.lv1_extra_memory.as_mut()
+                        let draft_opt = if is_lv1_extra {
+                            self.sandbox_bd.hero.lv1_extra_memory.clone()
                         } else {
-                            self.sandbox_bd.hero.memories.get_mut(mem_idx)
+                            self.sandbox_bd.hero.memories.get(mem_idx).cloned()
                         };
-                        if let Some(mem) = mem_opt {
+                        if let Some(mut mem) = draft_opt {
+                            let before_levels = self
+                                .memory_editor_base_levels
+                                .unwrap_or_else(|| crate::calculator::compute_hero_trait_levels(&self.sandbox_bd));
                             let base_opts = memory_base_options(level);
                             if mem.base_stat_idx >= base_opts.len() {
                                 mem.base_stat_idx = 0;
@@ -7124,14 +7194,26 @@ impl TliDesktopApp {
                                 0.0
                             };
 
-                            let (rarity_name, trait_bonus, _) = memory_enhance_meta(mem.enhance_level);
-                            let (_, _, rarity_col) = memory_quality_colors(mem.enhance_level);
+                            let (mut rarity_name, mut trait_bonus, _) = memory_enhance_meta(mem.enhance_level);
+                            let (_, _, mut rarity_col) = memory_quality_colors(mem.enhance_level);
                             let icon_key = memory_icon_for_level(level);
 
                             let mut changed = false;
                             let mem_fs = ui_font_scale(ui);
                             let ms = |b: f32| (b * mem_fs).clamp(8.0, 36.0);
-                            ui.columns(2, |cols| {
+                            let mut do_save = false;
+                            let mut do_clear = false;
+                            let mut footer_base_line = String::new();
+                            let mut footer_rarity_name = rarity_name;
+                            let mut footer_rev_calc = "";
+                            let mut footer_fixed_lines: Vec<String> = Vec::new();
+                            let mut footer_rand_lines: Vec<String> = Vec::new();
+                            let mut mem_saved_copy: Option<HeroMemorySlot> = None;
+
+                            egui::ScrollArea::vertical()
+                                .max_height((max_modal_h - 110.0).max(240.0))
+                                .show(ui, |ui| {
+                                    ui.columns(2, |cols| {
                                 // LEFT COLUMN: 91TOB-style Hero Memory Form
                                 cols[0].horizontal(|ui| {
                                     paint_91tob_memory_slot(
@@ -7485,7 +7567,10 @@ impl TliDesktopApp {
                                     mem.random_affixes[slot_i] = (idx, val);
                                 }
 
-                                // Rebuild live lines & sync raw_text when changed
+                                (rarity_name, trait_bonus, _) = memory_enhance_meta(mem.enhance_level);
+                                (_, _, rarity_col) = memory_quality_colors(mem.enhance_level);
+
+                                // Rebuild live lines & sync raw_text when changed (or when prefilled affixes have empty raw_text)
                                 let base_line = format_memory_base_stat_scaled(
                                     level,
                                     mem.base_stat_idx,
@@ -7514,7 +7599,9 @@ impl TliDesktopApp {
                                     }
                                 }
 
-                                if changed {
+                                let has_any_affix =
+                                    !fixed_lines.is_empty() || !rand_lines.is_empty() || cur_rev.id != "none";
+                                if changed || (has_any_affix && mem.raw_text.trim().is_empty()) {
                                     mem.name = format!("{}·{}", rarity_name, base_line);
                                     let mut all_lines = vec![base_line.clone()];
                                     if !cur_rev.calc_mod_text.is_empty() {
@@ -7524,6 +7611,36 @@ impl TliDesktopApp {
                                     all_lines.extend(rand_lines.iter().map(|(_, s)| s.clone()));
                                     mem.raw_text = all_lines.join("\n");
                                 }
+
+                                // 先將最新草稿寫回沙盒構築，再計算即時特性等級（含本追憶＋全域加成）
+                                if is_lv1_extra {
+                                    self.sandbox_bd.hero.lv1_extra_memory = Some(mem.clone());
+                                } else if let Some(slot_mut) = self.sandbox_bd.hero.memories.get_mut(mem_idx) {
+                                    *slot_mut = mem.clone();
+                                }
+                                let (after_levels, after_uncapped) =
+                                    crate::calculator::compute_hero_trait_level_details(&self.sandbox_bd);
+                                let target_tier_idx = if is_lv1_extra { 0 } else { (mem_idx + 1).min(3) };
+                                let before_lv = before_levels[target_tier_idx];
+                                let after_lv = after_levels[target_tier_idx];
+                                let after_sum = after_uncapped[target_tier_idx];
+                                let tier_lbl_zh = ["Lv.1 核心特性", "Lv.45 本源特性", "Lv.60 守己特性", "Lv.75 奮進特性"][target_tier_idx];
+                                let trait_spec_cur = find_hero_trait_spec(&hero_name_cur, &trait_name_cur);
+                                let active_node_preview = trait_spec_cur.and_then(|spec| {
+                                    if target_tier_idx == 0 {
+                                        Some(&spec.lv1)
+                                    } else {
+                                        let nodes = spec.tier_nodes(target_tier_idx - 1);
+                                        if nodes.is_empty() {
+                                            None
+                                        } else {
+                                            let picked = self.sandbox_bd.hero.selected_trait_nodes[target_tier_idx - 1]
+                                                .unwrap_or(0)
+                                                .min(nodes.len() - 1);
+                                            Some(&nodes[picked])
+                                        }
+                                    }
+                                });
 
                                 // RIGHT COLUMN: 91TOB Live Memory Preview Card (with 56px 91TOB icon & crescent moon!)
                                 egui::Frame::none()
@@ -7649,42 +7766,137 @@ impl TliDesktopApp {
                                             }
                                         }
 
-                                        ui.add_space(12.0);
-                                        ui.separator();
-                                        ui.horizontal(|ui| {
-                                            let save_btn = egui::Button::new(
-                                                egui::RichText::new("✔ 保存並套用追憶")
-                                                    .color(egui::Color32::WHITE)
-                                                    .strong(),
-                                            )
-                                            .fill(EMBER_ORANGE);
-                                            if ui.add(save_btn).clicked() {
-                                                mem.name = format!("{}·{}", rarity_name, base_line);
-                                                let mut all_lines = vec![base_line.clone()];
-                                                if !cur_rev.calc_mod_text.is_empty() {
-                                                    all_lines.push(cur_rev.calc_mod_text.to_string());
-                                                }
-                                                all_lines.extend(fixed_lines.iter().map(|(_, s)| s.clone()));
-                                                all_lines.extend(rand_lines.iter().map(|(_, s)| s.clone()));
-                                                mem.raw_text = all_lines.join("\n");
-                                                mem.enabled = true;
-                                                close = true;
-                                            }
-                                            if ui.button("🗑 清空追憶").clicked() {
-                                                if is_lv1_extra {
-                                                    clear_lv1_extra = true;
-                                                } else {
-                                                    mem.name.clear();
-                                                    mem.raw_text.clear();
-                                                    mem.revival_idx = 0;
-                                                    mem.fixed_affixes = [(0, 0.0), (0, 0.0)];
-                                                    mem.random_affixes = [(0, 0.0), (0, 0.0)];
-                                                    mem.profit_loss_active = false;
-                                                }
-                                            }
-                                        });
+                                        // 特性等級即時預覽（含全域加成、上下限與調整前後對照）
+                                        {
+                                            ui.add_space(6.0);
+                                            let lv_changed = before_lv != after_lv;
+                                            let overflow = after_sum > 5;
+                                            let box_stroke = if lv_changed {
+                                                EMBER_GOLD.gamma_multiply(0.85)
+                                            } else {
+                                                BRONZE_BORDER.gamma_multiply(0.75)
+                                            };
+                                            egui::Frame::none()
+                                                .fill(egui::Color32::from_rgb(0x1E, 0x1A, 0x14))
+                                                .stroke(egui::Stroke::new(1.0_f32, box_stroke))
+                                                .rounding(egui::Rounding::same(5.0))
+                                                .inner_margin(egui::Margin::same(6.0))
+                                                .show(ui, |ui| {
+                                                    ui.set_width(ui.available_width());
+                                                    let title_str = if let Some(node) = active_node_preview {
+                                                        format!("🎯 {}「{}」：", tier_lbl_zh, node.name)
+                                                    } else {
+                                                        format!("🎯 {}：", tier_lbl_zh)
+                                                    };
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        ui.colored_label(
+                                                            EMBER_GOLD,
+                                                            egui::RichText::new(title_str)
+                                                                .size(ms(11.0))
+                                                                .strong(),
+                                                        );
+                                                        let lv_text = if lv_changed {
+                                                            format!("Lv.{} → Lv.{}", before_lv, after_lv)
+                                                        } else {
+                                                            format!("Lv.{}（維持不變）", after_lv)
+                                                        };
+                                                        let lv_col = if after_lv > before_lv {
+                                                            GREEN_UP
+                                                        } else if after_lv < before_lv {
+                                                            RED_DOWN
+                                                        } else {
+                                                            TEXT_LIGHT
+                                                        };
+                                                        ui.colored_label(
+                                                            lv_col,
+                                                            egui::RichText::new(lv_text)
+                                                                .size(ms(11.0))
+                                                                .strong(),
+                                                        );
+                                                        if overflow {
+                                                            ui.colored_label(
+                                                                EMBER_ORANGE,
+                                                                egui::RichText::new(format!(
+                                                                    "（總和 +{}，已達上限 Lv.5）",
+                                                                    after_sum
+                                                                ))
+                                                                .size(ms(10.0)),
+                                                            );
+                                                        }
+                                                    });
+                                                    ui.add_space(2.0);
+                                                    let diff_str = if let Some(node) = active_node_preview {
+                                                        node.format_transition_diff(before_lv, after_lv)
+                                                    } else {
+                                                        "（尚未選擇英雄，選擇英雄後將顯示該階特性動態文案與上下級對照）".to_string()
+                                                    };
+                                                    ui.colored_label(
+                                                        TEXT_LIGHT,
+                                                        egui::RichText::new(diff_str).size(ms(10.0)),
+                                                    );
+                                                });
+                                        }
                                     });
+                                    footer_base_line = base_line;
+                                    footer_rarity_name = rarity_name;
+                                    footer_rev_calc = cur_rev.calc_mod_text;
+                                    footer_fixed_lines = fixed_lines.into_iter().map(|(_, s)| s).collect();
+                                    footer_rand_lines = rand_lines.into_iter().map(|(_, s)| s).collect();
+                                    mem_saved_copy = Some(mem.clone());
+                                    });
+                                });
+
+                            ui.add_space(6.0);
+                            ui.separator();
+                            ui.horizontal(|ui| {
+                                let save_btn = egui::Button::new(
+                                    egui::RichText::new("✔ 保存並套用追憶")
+                                        .color(egui::Color32::WHITE)
+                                        .strong(),
+                                )
+                                .fill(EMBER_ORANGE);
+                                if ui.add(save_btn).clicked() {
+                                    do_save = true;
+                                }
+                                if ui.button("🗑 清空追憶").clicked() {
+                                    do_clear = true;
+                                }
                             });
+                            if do_save {
+                                if let Some(mut saved) = mem_saved_copy {
+                                    saved.name = format!("{}·{}", footer_rarity_name, footer_base_line);
+                                    let mut all_lines = vec![footer_base_line];
+                                    if !footer_rev_calc.is_empty() {
+                                        all_lines.push(footer_rev_calc.to_string());
+                                    }
+                                    all_lines.extend(footer_fixed_lines);
+                                    all_lines.extend(footer_rand_lines);
+                                    saved.raw_text = all_lines.join("\n");
+                                    saved.enabled = true;
+                                    if is_lv1_extra {
+                                        self.sandbox_bd.hero.lv1_extra_memory = Some(saved);
+                                    } else if let Some(slot_mut) =
+                                        self.sandbox_bd.hero.memories.get_mut(mem_idx)
+                                    {
+                                        *slot_mut = saved;
+                                    }
+                                }
+                                close = true;
+                            }
+                            if do_clear {
+                                if is_lv1_extra {
+                                    clear_lv1_extra = true;
+                                } else if let Some(slot_mut) =
+                                    self.sandbox_bd.hero.memories.get_mut(mem_idx)
+                                {
+                                    slot_mut.name.clear();
+                                    slot_mut.raw_text.clear();
+                                    slot_mut.revival_idx = 0;
+                                    slot_mut.fixed_affixes = [(0, 0.0), (0, 0.0)];
+                                    slot_mut.random_affixes = [(0, 0.0), (0, 0.0)];
+                                    slot_mut.profit_loss_active = false;
+                                }
+                            }
                         }
                     });
 
