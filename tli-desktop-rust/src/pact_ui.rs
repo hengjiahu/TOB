@@ -1,7 +1,8 @@
 use crate::assets::IconCache;
 use crate::pacts::{
     evaluate_pact_board, find_destiny, is_ring_slot_medium, ring_node_def_for, DualKismetStatus,
-    PactBoard, PactNodeRef, UndeterminedChildKind, MAX_UNDETERMINED_CHILD_SLOTS,
+    PactBoard, PactEffectInactiveReason, PactNodeRef, UndeterminedChildKind,
+    MAX_UNDETERMINED_CHILD_SLOTS,
 };
 use crate::tlidb_pacts::{
     DestinyType, DESTINY_DEFS, PACTSPIRIT_DEFS, UNDETERMINED_FATE_DEFAULT_AFFIX,
@@ -2269,22 +2270,36 @@ fn render_overview_tab(ui: &mut egui::Ui, eval: &crate::pacts::PactBoardEval) {
     }
 
     for eff in &eval.effects {
-        let col = if !eff.active {
-            TEXT_MUTED
+        let (col, prefix, body_col) = if !eff.active {
+            match eff.inactive_reason {
+                PactEffectInactiveReason::DualPairedSecond => {
+                    (GREEN_UP, "🔗 [已配對·效果合併計入] ", TEXT_MUTED)
+                }
+                PactEffectInactiveReason::DualUnpaired => (
+                    egui::Color32::from_rgb(245, 195, 65),
+                    "⚠ [雙生未配對] ",
+                    TEXT_MUTED,
+                ),
+                PactEffectInactiveReason::DualOverLimit => {
+                    (RED_DOWN, "⛔ [雙生超上限] ", TEXT_MUTED)
+                }
+                PactEffectInactiveReason::SlotOverLimit => {
+                    (RED_DOWN, "⛔ [槽位超限未生效] ", TEXT_MUTED)
+                }
+                PactEffectInactiveReason::None => (TEXT_MUTED, "⛔ [未生效] ", TEXT_MUTED),
+            }
+        } else if eff.dual_status == DualKismetStatus::ActivePaired {
+            (GREEN_UP, "✦ [已配對 2/2] ", TEXT_LIGHT)
         } else if eff.is_overridden {
-            RARITY_PRECIOUS
+            (RARITY_PRECIOUS, "✦ ", TEXT_LIGHT)
         } else {
-            ARCANE_CYAN
+            (ARCANE_CYAN, "• ", TEXT_LIGHT)
         };
-        let prefix = if !eff.active {
-            "⛔ [未生效] "
-        } else if eff.is_overridden {
-            "✦ "
-        } else {
-            "• "
-        };
-        ui.colored_label(col, egui::RichText::new(format!("{}{}", prefix, eff.title)).strong());
-        ui.colored_label(if eff.active { TEXT_LIGHT } else { TEXT_MUTED }, &eff.raw_text);
+        ui.colored_label(
+            col,
+            egui::RichText::new(format!("{}{}", prefix, eff.title)).strong(),
+        );
+        ui.colored_label(body_col, &eff.raw_text);
         ui.add_space(4.0);
     }
 }

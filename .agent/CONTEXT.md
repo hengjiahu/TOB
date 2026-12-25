@@ -121,3 +121,7 @@
 - **TLIDB 全量 5 級詞庫與計算串接**：`tlidb_traits.rs` 全 28 英雄特性、195 節點全面補齊 `level_descs: [&'static str; 5]`、`moon_desc`、`level_calc_mods: [&'static str; 5]` 與 `moon_calc_mod`；`calculator.rs` 提前計算 `trait_levels` 並縮放 `calc_mod_at(lv)`、`顧此失彼`、`不凋花蜜露` 及條件／輔助文本（`創想鬼才` Lv.5 與人造月亮 `+1 非基礎英雄特性等級` 亦併入 `compute_hero_trait_level_details`）；人造月亮依決策維持有裝即生效不卡 Lv.5。
 - **上下級對照、彈窗預覽與同步**：特性懸停（Lv.1/45/60/75）顯示動態 `Lv.N` 文案＋上下級／Lv.1–5 全級數值對照（`Lv.0` 未解鎖不顯示）；`MemoryEditor` 右側卡片即時預覽 `Lv.A → Lv.B` 強化幅度（含溢位提示）且底欄按鈕固定於捲動區外防裁切；計算來源與 `analysis_prompt.rs` 同步標註 `(Lv.N)` 與動態文案。
 - **驗證**：`cargo test`（`lib` 23/23、`core_tests` 65/65、`ui_regression_tests` 5/5）0 警告全過；`dist/tli-assistant.exe` 已更新並以 `--verify-ui` 肉眼確認 `13_memory_editor.png` / `18_analysis_panel.png` 等零裁切。
+
+### 雙生天命成對狀態與 AI 診斷誤報修正（`fix/pact-dual-kismet-status`，2026-12-25）
+- `pacts.rs` 新增 `PactEffectInactiveReason`（`None`/`DualPairedSecond`/`DualUnpaired`/`DualOverLimit`/`SlotOverLimit`）；`analysis_prompt.rs` 移除誤用 `is_overridden` 造成的假 `(被覆蓋)`，將成對第 2 顆移出 `⚠ 未生效天命` 並於生效項標註 `[雙生成對 2/2]`；`pact_ui.rs` 右側總覽將第 2 顆改顯示綠色 `🔗 [已配對·效果合併計入]`。
+- **驗證**：`cargo test`（`lib` 23/23、`core_tests` 66/66、`ui_regression_tests` 5/5）全過，`dist/tli-assistant.exe` 與 `--verify-ui` 截圖（`07_pacts.png`/`12_pact_modal_140.png`/`18_analysis_panel.png`）已目檢確認零溢位。

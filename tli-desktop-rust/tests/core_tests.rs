@@ -5620,3 +5620,107 @@ fn test_hero_trait_memory_level_scaling_and_diffs() {
         s5.sheet.elixir_effect_inc_pct
     );
 }
+
+#[test]
+fn test_pact_dual_kismet_paired_second_not_reported_as_overridden() {
+    use tli_assistant::analysis_prompt::build_full_analysis_summary;
+    use tli_assistant::calculator::compare_builds;
+    use tli_assistant::pacts::{
+        evaluate_pact_board, DualKismetStatus, PactEffectInactiveReason, UndeterminedChildKind,
+    };
+
+    // 1. 成對雙生天命（環槽 + 擴充格各 1 顆「雙生天命：倀鬼」）：
+    //    第 1 顆 active=true (None)，第 2 顆 active=false (DualPairedSecond)；
+    //    AI 診斷提示詞應標註「[雙生成對 2/2]」且絕不可出現「(被覆蓋)」或「⚠ 未生效天命」
+    let mut ctx = BuildContext::blank();
+    ctx.pact_board.sectors[0].apply_undetermined_layout(&[UndeterminedChildKind::Medium]);
+    ctx.pact_board
+        .try_set_ring_destiny(0, 2, Some("dual_kismet_wraith".to_string()))
+        .unwrap();
+    ctx.pact_board
+        .try_set_undetermined_child_destiny(0, 0, Some("dual_kismet_wraith".to_string()))
+        .unwrap();
+
+    let eval = evaluate_pact_board(&ctx.pact_board);
+    let wraiths: Vec<_> = eval
+        .effects
+        .iter()
+        .filter(|e| e.title.contains("雙生天命：倀鬼"))
+        .collect();
+    assert_eq!(wraiths.len(), 2);
+    assert!(wraiths[0].active);
+    assert_eq!(wraiths[0].dual_status, DualKismetStatus::ActivePaired);
+    assert_eq!(wraiths[0].inactive_reason, PactEffectInactiveReason::None);
+    assert!(!wraiths[1].active);
+    assert_eq!(wraiths[1].dual_status, DualKismetStatus::ActivePaired);
+    assert_eq!(
+        wraiths[1].inactive_reason,
+        PactEffectInactiveReason::DualPairedSecond
+    );
+
+    let diff = compare_builds(&ctx, &ctx, false);
+    let summary = build_full_analysis_summary(&ctx, &ctx, &diff, &[]);
+    assert!(
+        summary.contains("[雙生成對 2/2]雙生天命：倀鬼"),
+        "成對雙生天命應標註 [雙生成對 2/2]：\n{}",
+        summary
+    );
+    assert!(
+        !summary.contains("被覆蓋"),
+        "成對雙生天命第 2 顆不應誤報為 (被覆蓋)：\n{}",
+        summary
+    );
+    assert!(
+        !summary.contains("⚠ 未生效天命"),
+        "全數正常成對時不應出現 ⚠ 未生效天命：\n{}",
+        summary
+    );
+
+    // 2. 單顆雙生天命未配對 → 應明確標示「雙生未配對（需 2 顆）」而非「被覆蓋」
+    let mut unpaired_ctx = BuildContext::blank();
+    unpaired_ctx
+        .pact_board
+        .try_set_ring_destiny(0, 2, Some("dual_kismet_wraith".to_string()))
+        .unwrap();
+    let unpaired_eval = evaluate_pact_board(&unpaired_ctx.pact_board);
+    assert_eq!(
+        unpaired_eval.effects[0].inactive_reason,
+        PactEffectInactiveReason::DualUnpaired
+    );
+    let unpaired_diff = compare_builds(&unpaired_ctx, &unpaired_ctx, false);
+    let unpaired_summary =
+        build_full_analysis_summary(&unpaired_ctx, &unpaired_ctx, &unpaired_diff, &[]);
+    assert!(unpaired_summary.contains("⚠ 未生效天命：雙生天命：倀鬼(雙生未配對（需 2 顆）)"));
+    assert!(!unpaired_summary.contains("被覆蓋"));
+
+    // 3. 3 顆雙生天命 → 第 3 顆應標示「雙生超上限（限 2 顆）」
+    let mut over_dual_ctx = ctx.clone();
+    over_dual_ctx
+        .pact_board
+        .try_set_ring_destiny(0, 5, Some("dual_kismet_wraith".to_string()))
+        .unwrap();
+    let over_dual_eval = evaluate_pact_board(&over_dual_ctx.pact_board);
+    assert!(over_dual_eval
+        .effects
+        .iter()
+        .any(|e| !e.active && e.inactive_reason == PactEffectInactiveReason::DualOverLimit));
+    let over_dual_diff = compare_builds(&over_dual_ctx, &over_dual_ctx, false);
+    let over_dual_summary =
+        build_full_analysis_summary(&over_dual_ctx, &over_dual_ctx, &over_dual_diff, &[]);
+    assert!(over_dual_summary.contains("雙生超上限（限 2 顆）"));
+
+    // 4. 中天命槽位超限（直接繞過 try_set 塞滿 5 顆中型天命且無擴充格）→ 第 5 顆應標示「小/中天命槽位超限」
+    let mut over_slot_ctx = BuildContext::blank();
+    for (s, r) in [(0, 2), (0, 5), (0, 8), (1, 2), (1, 5)] {
+        over_slot_ctx.pact_board.sectors[s].ring_overrides[r] = Some("kismet_ashes".to_string());
+    }
+    let over_slot_eval = evaluate_pact_board(&over_slot_ctx.pact_board);
+    assert!(over_slot_eval
+        .effects
+        .iter()
+        .any(|e| !e.active && e.inactive_reason == PactEffectInactiveReason::SlotOverLimit));
+    let over_slot_diff = compare_builds(&over_slot_ctx, &over_slot_ctx, false);
+    let over_slot_summary =
+        build_full_analysis_summary(&over_slot_ctx, &over_slot_ctx, &over_slot_diff, &[]);
+    assert!(over_slot_summary.contains("小/中天命槽位超限"));
+}

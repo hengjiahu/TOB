@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use crate::calculator::{BuildDiff, BucketSourceItem, MarginalGainEntry};
 use crate::effects::StatusKind;
 use crate::models::{BuildContext, GearSlot};
-use crate::pacts::{evaluate_pact_board, DualKismetStatus};
+use crate::pacts::{evaluate_pact_board, DualKismetStatus, PactEffectInactiveReason};
 use crate::slates::evaluate_slate_board;
 use crate::talents::evaluate_talent_board;
 use crate::tlidb_followers::find_follower_letter;
@@ -1284,7 +1284,7 @@ pub fn build_full_analysis_summary(
         }
     }
 
-    // 契靈與天命（上限 + 全量生效/被覆蓋/雙重宿命）
+    // 契靈與天命（上限 + 全量生效/未生效/雙生成對）
     let pact_eval = evaluate_pact_board(&sandbox.pact_board);
     if !pact_eval.effects.is_empty() || !pact_eval.warnings.is_empty() {
         let lim = &pact_eval.limits;
@@ -1295,9 +1295,9 @@ pub fn build_full_analysis_summary(
             .map(|e| {
                 let dual = match e.dual_status {
                     DualKismetStatus::NotDual => "",
-                    DualKismetStatus::ActivePaired => "[雙重成對]",
-                    DualKismetStatus::Unpaired => "[雙重未配對]",
-                    DualKismetStatus::OverLimit => "[雙重超上限]",
+                    DualKismetStatus::ActivePaired => "[雙生成對 2/2]",
+                    DualKismetStatus::Unpaired => "[雙生未配對]",
+                    DualKismetStatus::OverLimit => "[雙生超上限]",
                 };
                 format!("{}{}:{}", dual, e.title, e.raw_text)
             })
@@ -1305,15 +1305,16 @@ pub fn build_full_analysis_summary(
         let inactive_p: Vec<String> = pact_eval
             .effects
             .iter()
-            .filter(|e| !e.active)
+            .filter(|e| {
+                !e.active && e.inactive_reason != PactEffectInactiveReason::DualPairedSecond
+            })
             .map(|e| {
-                let reason = if e.is_overridden {
-                    "被覆蓋"
-                } else {
-                    match e.dual_status {
-                        DualKismetStatus::Unpaired => "雙重未配對",
-                        DualKismetStatus::OverLimit => "雙重超上限",
-                        _ => "未生效",
+                let reason = match e.inactive_reason {
+                    PactEffectInactiveReason::DualUnpaired => "雙生未配對（需 2 顆）",
+                    PactEffectInactiveReason::DualOverLimit => "雙生超上限（限 2 顆）",
+                    PactEffectInactiveReason::SlotOverLimit => "小/中天命槽位超限",
+                    PactEffectInactiveReason::None | PactEffectInactiveReason::DualPairedSecond => {
+                        "未生效"
                     }
                 };
                 format!("{}({})", e.title, reason)
@@ -1332,7 +1333,7 @@ pub fn build_full_analysis_summary(
             active_p.join("；")
         );
         if !inactive_p.is_empty() {
-            let _ = writeln!(out, "  └ ⚠ 未生效/被覆蓋天命：{}", inactive_p.join("；"));
+            let _ = writeln!(out, "  └ ⚠ 未生效天命：{}", inactive_p.join("；"));
         }
         if !pact_eval.warnings.is_empty() {
             let _ = writeln!(out, "  └ ⚠ 契靈警告：{}", pact_eval.warnings.join("；"));

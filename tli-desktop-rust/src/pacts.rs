@@ -187,6 +187,20 @@ pub enum DualKismetStatus {
     OverLimit,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PactEffectInactiveReason {
+    /// 正常生效
+    None,
+    /// 雙生天命成對的第 2 顆（效果已由首顆合併計入，非失效）
+    DualPairedSecond,
+    /// 雙生天命僅裝 1 顆，尚未配對
+    DualUnpaired,
+    /// 雙生天命超過 2 顆上限（第 3 顆起）
+    DualOverLimit,
+    /// 小/中天命數量超過槽位上限或槽位型別不符
+    SlotOverLimit,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct PactBoardLimits {
     pub used_micro: usize,
@@ -218,6 +232,7 @@ pub struct PactActiveEffect {
     pub raw_text: String,
     pub is_overridden: bool,
     pub dual_status: DualKismetStatus,
+    pub inactive_reason: PactEffectInactiveReason,
     pub active: bool,
 }
 
@@ -580,35 +595,59 @@ pub fn evaluate_pact_board(board: &PactBoard) -> PactBoardEval {
                              slot_idx: usize,
                              is_child: bool,
                              allowed: bool|
-     -> (DualKismetStatus, bool) {
+     -> (DualKismetStatus, bool, PactEffectInactiveReason) {
         if !allowed {
             eval.dual_status_by_node
                 .insert((sector_idx, slot_idx, is_child), DualKismetStatus::OverLimit);
-            return (DualKismetStatus::OverLimit, false);
+            return (
+                DualKismetStatus::OverLimit,
+                false,
+                PactEffectInactiveReason::SlotOverLimit,
+            );
         }
         if def.destiny_type != DestinyType::DualKismet || def.pair_key.is_empty() {
-            return (DualKismetStatus::NotDual, true);
+            return (
+                DualKismetStatus::NotDual,
+                true,
+                PactEffectInactiveReason::None,
+            );
         }
         let total = *dual_total_counts.get(def.pair_key).unwrap_or(&0);
         let seen = dual_seen_counts.entry(def.pair_key).or_insert(0);
         *seen += 1;
-        let (status, should_apply) = if total < 2 {
-            (DualKismetStatus::Unpaired, false)
+        let (status, should_apply, inactive_reason) = if total < 2 {
+            (
+                DualKismetStatus::Unpaired,
+                false,
+                PactEffectInactiveReason::DualUnpaired,
+            )
         } else if *seen <= 2 {
             // Pair is active, but its effect applies ONCE for the pair (not doubled!)
             let already = *dual_applied_once.get(def.pair_key).unwrap_or(&false);
             if !already {
                 dual_applied_once.insert(def.pair_key, true);
-                (DualKismetStatus::ActivePaired, true)
+                (
+                    DualKismetStatus::ActivePaired,
+                    true,
+                    PactEffectInactiveReason::None,
+                )
             } else {
-                (DualKismetStatus::ActivePaired, false)
+                (
+                    DualKismetStatus::ActivePaired,
+                    false,
+                    PactEffectInactiveReason::DualPairedSecond,
+                )
             }
         } else {
-            (DualKismetStatus::OverLimit, false)
+            (
+                DualKismetStatus::OverLimit,
+                false,
+                PactEffectInactiveReason::DualOverLimit,
+            )
         };
         eval.dual_status_by_node
             .insert((sector_idx, slot_idx, is_child), status);
-        (status, should_apply)
+        (status, should_apply, inactive_reason)
     };
 
     // Pass 2: collect all active effects
@@ -643,6 +682,7 @@ pub fn evaluate_pact_board(board: &PactBoard) -> PactBoardEval {
                     raw_text: core_text.to_string(),
                     is_overridden: false,
                     dual_status: DualKismetStatus::NotDual,
+                    inactive_reason: PactEffectInactiveReason::None,
                     active: true,
                 });
             }
@@ -677,7 +717,8 @@ pub fn evaluate_pact_board(board: &PactBoard) -> PactBoardEval {
             if let Some(dest_id) = ov {
                 if let Some(def) = find_destiny(dest_id) {
                     let allowed = allowed_destiny_slots.contains(&(s_idx, r_idx, false));
-                    let (dual_status, apply) = classify_dual(def, s_idx, r_idx, false, allowed);
+                    let (dual_status, apply, inactive_reason) =
+                        classify_dual(def, s_idx, r_idx, false, allowed);
                     let mut clean_text = def
                         .affix_text
                         .replace("如果契約板上存在兩個該天命，啟動以下效果：\n", "")
@@ -709,6 +750,7 @@ pub fn evaluate_pact_board(board: &PactBoard) -> PactBoardEval {
                         raw_text: clean_text,
                         is_overridden: true,
                         dual_status,
+                        inactive_reason,
                         active: apply,
                     });
                 }
@@ -722,6 +764,7 @@ pub fn evaluate_pact_board(board: &PactBoard) -> PactBoardEval {
                     raw_text: rdef.affix_text.to_string(),
                     is_overridden: false,
                     dual_status: DualKismetStatus::NotDual,
+                    inactive_reason: PactEffectInactiveReason::None,
                     active: true,
                 });
             }
@@ -738,6 +781,7 @@ pub fn evaluate_pact_board(board: &PactBoard) -> PactBoardEval {
                     raw_text: UNDETERMINED_FATE_DEFAULT_AFFIX.to_string(),
                     is_overridden: false,
                     dual_status: DualKismetStatus::NotDual,
+                    inactive_reason: PactEffectInactiveReason::None,
                     active: true,
                 });
             }
@@ -751,7 +795,8 @@ pub fn evaluate_pact_board(board: &PactBoard) -> PactBoardEval {
                 if let Some(dest_id) = &ch.destiny_id {
                     if let Some(def) = find_destiny(dest_id) {
                         let allowed = allowed_destiny_slots.contains(&(s_idx, c_idx, true));
-                        let (dual_status, apply) = classify_dual(def, s_idx, c_idx, true, allowed);
+                        let (dual_status, apply, inactive_reason) =
+                            classify_dual(def, s_idx, c_idx, true, allowed);
                         let mut clean_text = def
                             .affix_text
                             .replace("如果契約板上存在兩個該天命，啟動以下效果：\n", "")
@@ -783,6 +828,7 @@ pub fn evaluate_pact_board(board: &PactBoard) -> PactBoardEval {
                             raw_text: clean_text,
                             is_overridden: true,
                             dual_status,
+                            inactive_reason,
                             active: apply,
                         });
                     }
