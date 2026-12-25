@@ -71,6 +71,24 @@ fn weapon_raw_affix_lines(weapon: &EquipmentItem) -> Vec<String> {
     }
 }
 
+/// 若武器 `base_stats` 為空（例如編年史傳奇武器未內建底材行），依 `base_type` 自動回退同類最高級（Lv.86）底材的 `base_stats`
+fn effective_weapon_base_stats<'a>(weapon: &'a EquipmentItem) -> &'a str {
+    let raw = weapon.base_stats.trim();
+    if !raw.is_empty() {
+        return raw;
+    }
+    let bt = weapon.base_type.trim();
+    if bt.is_empty() {
+        return "";
+    }
+    crate::tlidb_crafted::TLIDB_CRAFT_BASES
+        .iter()
+        .filter(|b| b.base_type == bt && !b.base_stats.trim().is_empty())
+        .max_by_key(|b| b.req_level)
+        .map(|b| b.base_stats)
+        .unwrap_or("")
+}
+
 /// 解析主手/副手武器的基礎暴擊值（含武器底材暴擊值與「該裝備/該武器攻擊暴擊值」本地詞條）。
 /// 依火炬編年史規則：攻擊技能的基礎暴擊值取武器面板暴擊值；若武器未標示底材暴擊值則預設 500。
 pub(crate) fn compute_weapon_crit_rating(weapon: &EquipmentItem, include_unverified: bool) -> (f64, String) {
@@ -87,8 +105,9 @@ pub(crate) fn compute_weapon_crit_rating(weapon: &EquipmentItem, include_unverif
         Regex::new(r"([+-]?\s*\d+(?:\.\d+)?)\s*(?:該|该)(?:裝備|装备|武器)(?:攻擊|攻击)?(?:暴[擊击]|爆[擊击])值").unwrap()
     });
 
+    let eff_base = effective_weapon_base_stats(weapon);
     let base_from_stats = re
-        .captures(&weapon.base_stats)
+        .captures(eff_base)
         .and_then(|c| c.get(1))
         .and_then(|m| m.as_str().parse::<f64>().ok())
         .unwrap_or(500.0);
@@ -157,7 +176,7 @@ pub(crate) fn compute_weapon_attack_speed(weapon: &EquipmentItem) -> Option<(f64
         Regex::new(r"([+-]?\s*\d+(?:\.\d+)?)\s*%\s*(?:該|该)(?:裝備|装备|武器)攻[擊击]速度").unwrap()
     });
     let base_speed = base_re
-        .captures(&weapon.base_stats)
+        .captures(effective_weapon_base_stats(weapon))
         .and_then(|c| c.get(1))
         .and_then(|m| m.as_str().parse::<f64>().ok())?;
     let mut local_pct = 0.0;
@@ -185,7 +204,7 @@ pub(crate) fn compute_weapon_base_and_local_pct(
     static LOCAL_FLAT_RE: OnceLock<Regex> = OnceLock::new();
     static LOCAL_PCT_RE: OnceLock<Regex> = OnceLock::new();
     let base_re = BASE_DMG_RE.get_or_init(|| {
-        Regex::new(r"(\d+(?:\.\d+)?)\s*[-–~]\s*(\d+(?:\.\d+)?)\s*(物理|閃電|闪电|冰冷|火焰|腐蝕|腐蚀)[傷伤]害").unwrap()
+        Regex::new(r"(\d+(?:\.\d+)?)\s*[-–~]\s*(\d+(?:\.\d+)?)\s*(?:該裝備|该装备|該武器|该武器)?(物理|閃電|闪电|冰冷|火焰|腐蝕|腐蚀)[傷伤]害").unwrap()
     });
     let flat_re = LOCAL_FLAT_RE.get_or_init(|| {
         Regex::new(r"(?:該|该)(?:裝備|装备|武器)附加\s*(\d+(?:\.\d+)?)\s*[-–~]\s*(\d+(?:\.\d+)?)\s*(?:點|点)?(物理|閃電|闪电|冰冷|火焰|腐蝕|腐蚀)[傷伤]害").unwrap()
@@ -206,7 +225,7 @@ pub(crate) fn compute_weapon_base_and_local_pct(
     };
 
     let mut dmg = [(0.0_f64, 0.0_f64); 5];
-    for cap in base_re.captures_iter(&weapon.base_stats) {
+    for cap in base_re.captures_iter(effective_weapon_base_stats(weapon)) {
         if let Some(i) = elem_idx(&cap[3]) {
             let mn = cap[1].parse::<f64>().unwrap_or(0.0);
             let mx = cap[2].parse::<f64>().unwrap_or(mn);
@@ -507,38 +526,133 @@ fn extract_granted_core_supports_with_source(items: &[(String, String)]) -> Vec<
     out
 }
 
+/// 輔助技能等級加成快照（供五連星盤 UI 與 Tooltip 顯示每個輔助技能的實際生效等級與加成明細）
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SupportLevelBonuses {
+    pub all: i32,
+    pub support: i32,
+    pub spell: i32,
+    pub attack: i32,
+    pub proj: i32,
+    pub phys: i32,
+    pub erosion: i32,
+    pub fire: i32,
+    pub cold: i32,
+    pub lightning: i32,
+    pub three_saints_mantra_tier: u8,
+}
+
+impl SupportLevelBonuses {
+    fn from_agg(agg: &AggregatedStats) -> Self {
+        Self {
+            all: agg.skill_lv_all,
+            support: agg.skill_lv_support,
+            spell: agg.skill_lv_spell,
+            attack: agg.skill_lv_attack,
+            proj: agg.skill_lv_proj,
+            phys: agg.skill_lv_phys,
+            erosion: agg.skill_lv_erosion,
+            fire: agg.elem_skill_lv_fire,
+            cold: agg.elem_skill_lv_cold,
+            lightning: agg.elem_skill_lv_lightning,
+            three_saints_mantra_tier: agg.three_saints_mantra_tier,
+        }
+    }
+
+    /// 依輔助技能標籤計算可吃到的技能等級加成（遊戲規則：凡輔助技能皆吃符合標籤的技能等級加成）。
+    pub fn bonus_for_tags(&self, tags: &str) -> i32 {
+        let mut bonus = self.all + self.support;
+        if tags.contains("法術") || tags.contains("法术") {
+            bonus += self.spell;
+        }
+        if tags.contains("攻擊") || tags.contains("攻击") {
+            bonus += self.attack;
+        }
+        if tags.contains("投射物") {
+            bonus += self.proj;
+        }
+        if tags.contains("物理") {
+            bonus += self.phys;
+        }
+        if tags.contains("腐蝕") || tags.contains("腐蚀") {
+            bonus += self.erosion;
+        }
+        if self.three_saints_mantra_tier == 0 {
+            let mut elem_bonus = 0_i32;
+            if tags.contains("火焰") {
+                elem_bonus = elem_bonus.max(self.fire);
+            }
+            if tags.contains("冰冷") {
+                elem_bonus = elem_bonus.max(self.cold);
+            }
+            if tags.contains("閃電") || tags.contains("闪电") {
+                elem_bonus = elem_bonus.max(self.lightning);
+            }
+            bonus += elem_bonus;
+        }
+        bonus
+    }
+
+    /// 回傳符合該輔助技能標籤的等級加成明細（供 Tooltip 提示）
+    pub fn breakdown_for_tags(&self, tags: &str) -> Vec<String> {
+        let mut parts = Vec::new();
+        if self.all != 0 {
+            parts.push(format!("全部技能 {:+}", self.all));
+        }
+        if self.support != 0 {
+            parts.push(format!("輔助技能 {:+}", self.support));
+        }
+        if (tags.contains("法術") || tags.contains("法术")) && self.spell != 0 {
+            parts.push(format!("法術技能 {:+}", self.spell));
+        }
+        if (tags.contains("攻擊") || tags.contains("攻击")) && self.attack != 0 {
+            parts.push(format!("攻擊技能 {:+}", self.attack));
+        }
+        if tags.contains("投射物") && self.proj != 0 {
+            parts.push(format!("投射物技能 {:+}", self.proj));
+        }
+        if tags.contains("物理") && self.phys != 0 {
+            parts.push(format!("物理技能 {:+}", self.phys));
+        }
+        if (tags.contains("腐蝕") || tags.contains("腐蚀")) && self.erosion != 0 {
+            parts.push(format!("腐蝕技能 {:+}", self.erosion));
+        }
+        if self.three_saints_mantra_tier == 0 {
+            let mut elem_bonus = 0_i32;
+            let mut elem_label = "";
+            if tags.contains("火焰") && self.fire > elem_bonus {
+                elem_bonus = self.fire;
+                elem_label = "火焰技能";
+            }
+            if tags.contains("冰冷") && self.cold > elem_bonus {
+                elem_bonus = self.cold;
+                elem_label = "冰冷技能";
+            }
+            if (tags.contains("閃電") || tags.contains("闪电")) && self.lightning > elem_bonus {
+                elem_bonus = self.lightning;
+                elem_label = "閃電技能";
+            }
+            if elem_bonus != 0 {
+                parts.push(format!("{} {:+}", elem_label, elem_bonus));
+            }
+        }
+        parts
+    }
+
+    /// 依輔助技能名稱查詢編年史標籤並回傳 `(總加成, 明細列表)`
+    pub fn bonus_for_support_name(&self, name: &str) -> (i32, Vec<String>) {
+        let tags = FULL_SUPPORT_SKILLS
+            .iter()
+            .find(|s| s.name == name)
+            .map(|s| s.tags)
+            .unwrap_or("");
+        (self.bonus_for_tags(tags), self.breakdown_for_tags(tags))
+    }
+}
+
 /// 依輔助技能標籤計算可吃到的技能等級加成（遊戲規則：凡「被…輔助」皆吃符合標籤的技能等級加成）。
 fn compute_support_skill_level_bonus(tags: &str, agg: &AggregatedStats) -> i32 {
-    let mut bonus = agg.skill_lv_all + agg.skill_lv_support;
-    if tags.contains("法術") || tags.contains("法术") {
-        bonus += agg.skill_lv_spell;
-    }
-    if tags.contains("攻擊") || tags.contains("攻击") {
-        bonus += agg.skill_lv_attack;
-    }
-    if tags.contains("投射物") {
-        bonus += agg.skill_lv_proj;
-    }
-    if tags.contains("物理") {
-        bonus += agg.skill_lv_phys;
-    }
-    if tags.contains("腐蝕") || tags.contains("腐蚀") {
-        bonus += agg.skill_lv_erosion;
-    }
-    if agg.three_saints_mantra_tier == 0 {
-        let mut elem_bonus = 0_i32;
-        if tags.contains("火焰") {
-            elem_bonus = elem_bonus.max(agg.elem_skill_lv_fire);
-        }
-        if tags.contains("冰冷") {
-            elem_bonus = elem_bonus.max(agg.elem_skill_lv_cold);
-        }
-        if tags.contains("閃電") || tags.contains("闪电") {
-            elem_bonus = elem_bonus.max(agg.elem_skill_lv_lightning);
-        }
-        bonus += elem_bonus;
-    }
-    bonus
+    SupportLevelBonuses::from_agg(agg).bonus_for_tags(tags)
 }
 
 fn text_has_towering_presence(s: &str) -> bool {
@@ -589,6 +703,8 @@ impl ElemIdx {
 #[derive(Debug, Clone)]
 struct SkillProfile {
     is_spell: bool,
+    /// 無垢之刃／月華斬：「對於法術傷害的加成與額外加成同樣作用於攻擊傷害」
+    spell_dmg_applies_to_attack: bool,
     has_melee: bool,
     has_ranged: bool,
     has_proj: bool,
@@ -604,6 +720,10 @@ struct SkillProfile {
 }
 
 fn resolve_skill_profile(ctx: &BuildContext) -> SkillProfile {
+    let spell_dmg_applies_to_attack = ctx.hero.trait_name == "無垢之刃"
+        || ctx.main_skill.name == "月華斬"
+        || (ctx.custom_mods_text.contains("法術傷害") && ctx.custom_mods_text.contains("同樣作用於攻擊傷害"))
+        || ctx.custom_mods_text.contains("法傷加成作用於攻擊傷害");
     if let Some(entry) = FULL_ACTIVE_SKILLS.iter().find(|s| s.name == ctx.main_skill.name) {
         let t = entry.tags;
         let primary_elem = if t.contains("火焰") {
@@ -619,6 +739,7 @@ fn resolve_skill_profile(ctx: &BuildContext) -> SkillProfile {
         };
         SkillProfile {
             is_spell: entry.is_spell,
+            spell_dmg_applies_to_attack,
             has_melee: t.contains("近戰"),
             has_ranged: t.contains("遠程"),
             has_proj: t.contains("投射物"),
@@ -635,6 +756,7 @@ fn resolve_skill_profile(ctx: &BuildContext) -> SkillProfile {
     } else {
         SkillProfile {
             is_spell: ctx.main_skill.is_spell,
+            spell_dmg_applies_to_attack,
             has_melee: !ctx.main_skill.is_spell,
             has_ranged: false,
             has_proj: true,
@@ -747,7 +869,7 @@ pub fn support_level_seal_and_aura_params(
         ..Default::default()
     };
     let norm = name.trim().replace(' ', "");
-    let lv = level.clamp(1, 30) as f64;
+    let lv = level.clamp(1, 60) as f64;
     let is_precise = norm.starts_with("精密");
     let mut handled_comp = false;
     let mut handled_more_comp = false;
@@ -819,7 +941,7 @@ pub fn support_level_seal_and_aura_params(
 /// 供 UI 顯示目前等級下該輔助的封印補償/光環數值摘要
 pub fn support_level_seal_and_aura_summary(name: &str, level: u32, desc: &str) -> Option<String> {
     let norm = name.trim().replace(' ', "");
-    let clamped = level.clamp(1, 30);
+    let clamped = level.clamp(1, 60);
     let lv = clamped as f64;
     let is_precise = norm.starts_with("精密");
     if norm == "節流" || norm == "节流" {
@@ -1086,8 +1208,57 @@ pub struct CharacterSheet {
     #[serde(default)]
     pub lucky_block: bool,
 
-    // 10. 敵人 Debuff
+    // 10. 敵人 Debuff（含冰結 / 冰封）
     pub enemy_debuffs: Vec<String>,
+    #[serde(default)]
+    pub frostbite_active: bool,
+    #[serde(default)]
+    pub frostbite_rating: f64,
+    #[serde(default)]
+    pub frostbite_hard_cap: f64,
+    #[serde(default)]
+    pub frostbite_effect_pct: f64,
+    #[serde(default)]
+    pub frostbite_cold_taken_pct: f64,
+    #[serde(default)]
+    pub freeze_active: bool,
+
+    // 11. 消耗流派（耗血 / 萬藍）資源收支摘要
+    #[serde(default)]
+    pub sustain: ResourceSustainSummary,
+    // 12. 輔助技能等級加成快照（供五連星盤 UI 顯示一般/精密輔助技能的實際生效等級與明細）
+    #[serde(default)]
+    pub support_lv_bonuses: SupportLevelBonuses,
+}
+
+/// 耗血／萬藍等資源消耗流派之血量與魔力收支摘要（供面板診斷與無敵二號打樁即時模擬）
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ResourceSustainSummary {
+    pub unsealed_life: f64,
+    pub unsealed_mana: f64,
+    pub uses_life_cost: bool,
+    pub life_cost_conv_pct: f64,
+    pub base_skill_mana_cost: f64,
+    pub cost_multiplier: f64,
+    pub mana_cost_per_cast: f64,
+    pub life_cost_per_cast: f64,
+    pub casts_per_sec: f64,
+    pub mana_cost_per_sec: f64,
+    pub life_cost_per_sec: f64,
+    pub mana_regen_speed_inc_pct: f64,
+    pub mana_regen_per_sec: f64,
+    pub mana_on_hit_per_sec: f64,
+    pub mana_recovery_per_sec: f64,
+    pub life_regen_speed_inc_pct: f64,
+    pub life_regen_per_sec: f64,
+    pub life_leech_per_sec: f64,
+    pub life_recovery_per_sec: f64,
+    pub mana_net_per_sec: f64,
+    pub life_net_per_sec: f64,
+    pub sustainable_uptime_pct: f64,
+    pub is_auto_triggered: bool,
+    pub is_resource_spender_build: bool,
+    pub status_label: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1406,6 +1577,35 @@ struct AggregatedStats {
     mana_inc: f64,
     mana_more: Vec<f64>,
 
+    // 資源消耗與回復（耗血 / 萬藍收支）
+    mana_regen_speed_inc: f64,
+    mana_regen_pct_sec: f64,
+    mana_regen_flat_sec: f64,
+    mana_on_hit_flat: f64,
+    mana_on_hit_pct: f64,
+    mana_on_hit_icd_flat_sec: f64,
+    mana_on_hit_icd_pct_sec: f64,
+    life_regen_speed_inc: f64,
+    life_regen_pct_sec: f64,
+    life_regen_flat_sec: f64,
+    life_return_inc: f64,
+    life_on_hit_flat: f64,
+    life_on_hit_pct: f64,
+    life_on_hit_icd_flat_sec: f64,
+    life_on_hit_icd_pct_sec: f64,
+    mana_cost_inc_pct: f64,
+    mana_cost_more_pct: Vec<f64>,
+    mana_cost_flat_add: f64,
+    /// 固定技能消耗覆蓋（如「大法師之手」：技能消耗固定為 1–100）
+    mana_cost_fixed_override: Option<f64>,
+    mana_cost_to_life_pct: f64,
+    extra_mana_cost_pct_max: f64,
+    /// 施放核心技能時額外消耗當前魔力%（如秘術師「施放核心技能時，消耗 4% 當前魔力」；不導致卡招，但會把穩態耗魔拉滿至回魔上限）
+    extra_mana_cost_pct_cur: f64,
+    extra_life_cost_pct_max: f64,
+    extra_mana_drain_pct_sec: f64,
+    extra_life_drain_pct_sec: f64,
+
     // 護甲 / 閃避 / 抗性 / 格擋 / 減傷
     armor_flat: f64,
     armor_inc: f64,
@@ -1491,7 +1691,14 @@ struct AggregatedStats {
 fn scope_matches_skill(stat_id: &str, skill: &SkillProfile) -> bool {
     let tokens: Vec<&str> = stat_id.split('_').collect();
     if tokens.contains(&"spell") && !skill.is_spell {
-        return false;
+        let is_spell_dmg = (stat_id.starts_with("inc_") || stat_id.starts_with("more_"))
+            && !tokens.contains(&"crit")
+            && !tokens.contains(&"speed")
+            && !tokens.contains(&"burst")
+            && !tokens.contains(&"flat");
+        if !(skill.spell_dmg_applies_to_attack && is_spell_dmg) {
+            return false;
+        }
     }
     if tokens.contains(&"attack") && skill.is_spell {
         return false;
@@ -1542,6 +1749,288 @@ fn elem_mask_from_stat_id(stat_id: &str) -> u8 {
     }
 }
 
+/// 解析「關鍵字緊鄰前方」的帶正負號數值（回傳 `(數值, 是否為百分比)`），避免複合詞綴抓錯前面的數字
+/// 例如：`+18% 最大魔力， +140 技能消耗` 查 `技能消耗` 會精準回傳 `Some((140.0, false))`
+fn parse_signed_num_before(s: &str, keyword: &str) -> Option<(f64, bool)> {
+    let idx = s.find(keyword)?;
+    let prefix = s[..idx].trim_end();
+    if prefix.is_empty() {
+        return None;
+    }
+    let (prefix_no_pct, is_pct) = if let Some(stripped) = prefix.strip_suffix('%') {
+        (stripped.trim_end(), true)
+    } else {
+        (prefix, false)
+    };
+    let chars: Vec<char> = prefix_no_pct.chars().collect();
+    if chars.is_empty() {
+        return None;
+    }
+    let mut end = chars.len();
+    let mut start = end;
+    while start > 0 && (chars[start - 1].is_ascii_digit() || chars[start - 1] == '.') {
+        start -= 1;
+    }
+    if start == end {
+        return None;
+    }
+    let mut neg = false;
+    if start > 0 && (chars[start - 1] == '-' || chars[start - 1] == '－') {
+        neg = true;
+    } else if start > 0 && chars[start - 1] == '+' {
+        // explicit positive sign
+    }
+    let num_str: String = chars[start..end].iter().collect();
+    let v = num_str.parse::<f64>().ok()?;
+    end = start;
+    let _ = end;
+    Some((if neg { -v } else { v }, is_pct))
+}
+
+/// 解析血／藍消耗與回復詞綴（涵蓋魔力/生命自然恢復速度、每秒回復、返還、擊中回復、魔耗轉血耗、±X 技能消耗與額外耗藍/耗血）
+fn collect_sustain_affix_line(
+    acc: &mut AggregatedStats,
+    raw: &str,
+    source_label: &str,
+    is_spell: bool,
+) {
+    let t = raw.trim();
+    if t.is_empty() {
+        return;
+    }
+    let norm = t
+        .replace('复', "復")
+        .replace('还', "還")
+        .replace('转', "轉")
+        .replace('为', "為")
+        .replace('击', "擊")
+        .replace('额', "額")
+        .replace('点', "點")
+        .replace('术', "術");
+
+    let parse_first_num = |s: &str| -> Option<f64> {
+        let chars: Vec<char> = s.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            if chars[i].is_ascii_digit()
+                || ((chars[i] == '+' || chars[i] == '-' || chars[i] == '－')
+                    && i + 1 < chars.len()
+                    && chars[i + 1].is_ascii_digit())
+            {
+                let neg = chars[i] == '-' || chars[i] == '－';
+                let mut j = if chars[i] == '+' || neg { i + 1 } else { i };
+                let mut buf = String::new();
+                while j < chars.len() && (chars[j].is_ascii_digit() || chars[j] == '.') {
+                    buf.push(chars[j]);
+                    j += 1;
+                }
+                if let Ok(v) = buf.parse::<f64>() {
+                    return Some(if neg { -v } else { v });
+                }
+            }
+            i += 1;
+        }
+        None
+    };
+
+    if let Some(v) = parse_signed_pct_before(&norm, "魔力自然恢復速度")
+        .or_else(|| parse_signed_pct_before(&norm, "魔力自然回復速度"))
+        .or_else(|| parse_signed_pct_before(&norm, "魔力再生"))
+    {
+        acc.mana_regen_speed_inc += v;
+        push_stat_src(acc, "魔力自然恢復速度", source_label, t, format!("{:+.1}%", v));
+    }
+    if let Some(v) = parse_signed_pct_before(&norm, "生命自然恢復速度")
+        .or_else(|| parse_signed_pct_before(&norm, "生命自然回復速度"))
+    {
+        acc.life_regen_speed_inc += v;
+        push_stat_src(acc, "生命自然恢復速度", source_label, t, format!("{:+.1}%", v));
+    }
+    if let Some(v) = parse_signed_pct_before(&norm, "生命返還") {
+        acc.life_return_inc += v;
+        push_stat_src(acc, "生命返還", source_label, t, format!("{:+.1}%", v));
+    }
+    if (norm.contains("每秒自然回復")
+        || norm.contains("每秒回復")
+        || norm.contains("每秒自然恢復")
+        || norm.contains("每秒恢復"))
+        && !norm.contains("魔靈重聚")
+    {
+        if let Some(v) = parse_first_num(&norm) {
+            if norm.contains("魔力") {
+                if norm.contains('%') {
+                    acc.mana_regen_pct_sec += v;
+                    push_stat_src(acc, "每秒魔力回復", source_label, t, format!("+{:.2}% 最大魔力/s", v));
+                } else {
+                    acc.mana_regen_flat_sec += v;
+                    push_stat_src(acc, "每秒魔力回復", source_label, t, format!("+{:.1} /s", v));
+                }
+            } else if norm.contains("生命") {
+                if norm.contains('%') {
+                    acc.life_regen_pct_sec += v;
+                    push_stat_src(acc, "每秒生命回復", source_label, t, format!("+{:.2}% 最大生命/s", v));
+                } else {
+                    acc.life_regen_flat_sec += v;
+                    push_stat_src(acc, "每秒生命回復", source_label, t, format!("+{:.1} /s", v));
+                }
+            }
+        }
+    }
+    if norm.contains("擊中時回復")
+        || norm.contains("擊中回復")
+        || norm.contains("擊中時恢復")
+        || norm.contains("擊中恢復")
+        || norm.contains("擊中時，恢復")
+        || norm.contains("擊中時,恢復")
+        || norm.contains("擊中時，回復")
+        || norm.contains("擊中時,回復")
+    {
+        if let Some(v) = parse_first_num(&norm) {
+            // 若帶有「間隔 X 秒」內建冷卻（如秘術師「擊中時，恢復 18 魔力，間隔0.1秒」），依冷卻上限換算每秒最大回復
+            let icd_sec = norm
+                .find("間隔")
+                .or_else(|| norm.find("间隔"))
+                .and_then(|pos| parse_first_num(&norm[pos..]))
+                .filter(|&s| s > 0.0);
+            if norm.contains("魔力") {
+                if let Some(icd) = icd_sec {
+                    let per_sec = v / icd;
+                    if norm.contains('%') {
+                        acc.mana_on_hit_icd_pct_sec += per_sec;
+                        push_stat_src(acc, "擊中回復魔力(間隔上限)", source_label, t, format!("+{:.2}%/s", per_sec));
+                    } else {
+                        acc.mana_on_hit_icd_flat_sec += per_sec;
+                        push_stat_src(acc, "擊中回復魔力(間隔上限)", source_label, t, format!("+{:.1}/s", per_sec));
+                    }
+                } else {
+                    if norm.contains('%') {
+                        acc.mana_on_hit_pct += v;
+                    } else {
+                        acc.mana_on_hit_flat += v;
+                    }
+                    push_stat_src(acc, "擊中回復魔力", source_label, t, format!("+{:.1}", v));
+                }
+            } else if norm.contains("生命") {
+                if let Some(icd) = icd_sec {
+                    let per_sec = v / icd;
+                    if norm.contains('%') {
+                        acc.life_on_hit_icd_pct_sec += per_sec;
+                        push_stat_src(acc, "擊中回復生命(間隔上限)", source_label, t, format!("+{:.2}%/s", per_sec));
+                    } else {
+                        acc.life_on_hit_icd_flat_sec += per_sec;
+                        push_stat_src(acc, "擊中回復生命(間隔上限)", source_label, t, format!("+{:.1}/s", per_sec));
+                    }
+                } else {
+                    if norm.contains('%') {
+                        acc.life_on_hit_pct += v;
+                    } else {
+                        acc.life_on_hit_flat += v;
+                    }
+                    push_stat_src(acc, "擊中回復生命", source_label, t, format!("+{:.1}", v));
+                }
+            }
+        }
+    }
+    if norm.contains("魔力消耗")
+        && (norm.contains("轉換為生命消耗") || norm.contains("轉化為生命消耗") || norm.contains("替代為生命消耗"))
+    {
+        let conv = parse_first_num(&norm).unwrap_or(100.0).clamp(0.0, 100.0);
+        acc.mana_cost_to_life_pct = (acc.mana_cost_to_life_pct + conv).min(100.0);
+        push_stat_src(acc, "魔耗轉血耗", source_label, t, format!("{:.0}%", conv));
+    }
+
+    // 大法師之手等固定技能消耗覆蓋（「技能消耗固定為 100」）
+    if let Some(pos) = norm.find("技能消耗固定為").or_else(|| norm.find("技能消耗固定为")) {
+        let after = &norm[pos..];
+        if let Some(v) = parse_first_num(after) {
+            acc.mana_cost_fixed_override = Some(v.max(0.0));
+            push_stat_src(acc, "固定技能消耗覆蓋", source_label, t, format!("固定 {:.0}", v.max(0.0)));
+        }
+    }
+
+    // 技能消耗（支援官方完整寫法：-4 技能消耗、-4 攻擊技能消耗、-4 法術技能消耗、+18% 最大魔力，+140 技能消耗、+8% 技能消耗、額外 +25% 技能消耗、魔力消耗倍率）
+    let mut matched_skill_cost = false;
+    let cost_keywords: &[(&str, Option<bool>)] = &[
+        ("攻擊技能消耗", Some(false)),
+        ("法術技能消耗", Some(true)),
+        ("技能魔力消耗", None),
+        ("魔力消耗倍率", None),
+        ("技能消耗", None),
+    ];
+    for &(kw, req_spell) in cost_keywords {
+        if !norm.contains(kw) {
+            continue;
+        }
+        if let Some(need_spell) = req_spell {
+            if need_spell != is_spell {
+                matched_skill_cost = true;
+                break;
+            }
+        }
+        if let Some((v, is_pct)) = parse_signed_num_before(&norm, kw) {
+            if is_pct {
+                // 判斷「額外」是否在該關鍵字所在分句內
+                let kw_pos = norm.find(kw).unwrap_or(0);
+                let clause_start = norm[..kw_pos]
+                    .rfind(|c| c == '，' || c == ',' || c == '；' || c == ';')
+                    .map(|p| p + 1)
+                    .unwrap_or(0);
+                let clause = &norm[clause_start..kw_pos];
+                if clause.contains("額外") {
+                    acc.mana_cost_more_pct.push(v);
+                } else {
+                    acc.mana_cost_inc_pct += v;
+                }
+                push_stat_src(acc, "技能消耗倍率", source_label, t, format!("{:+.1}%", v));
+            } else {
+                acc.mana_cost_flat_add += v;
+                push_stat_src(acc, "固定技能消耗", source_label, t, format!("{:+.1}", v));
+            }
+            matched_skill_cost = true;
+            break;
+        }
+    }
+    let _ = matched_skill_cost;
+
+    if (norm.contains("額外消耗")
+        || norm.contains("施放時消耗")
+        || norm.contains("施放核心技能時，消耗")
+        || norm.contains("施放核心技能時,消耗")
+        || norm.contains("施放核心技能時消耗")
+        || norm.contains("使用技能時消耗")
+        || norm.contains("使用技能時，消耗")
+        || norm.contains("使用技能時,消耗")
+        || norm.contains("使用技能消耗"))
+        && norm.contains('%')
+    {
+        if let Some(v) = parse_first_num(&norm) {
+            if norm.contains("魔力") {
+                if norm.contains("當前魔力") || norm.contains("当前魔力") {
+                    acc.extra_mana_cost_pct_cur += v.abs();
+                    push_stat_src(acc, "施放消耗當前魔力", source_label, t, format!("{:.1}% 當前魔力", v.abs()));
+                } else {
+                    acc.extra_mana_cost_pct_max += v.abs();
+                    push_stat_src(acc, "額外百分比耗藍", source_label, t, format!("{:.1}%", v.abs()));
+                }
+            } else if norm.contains("生命") {
+                acc.extra_life_cost_pct_max += v.abs();
+                push_stat_src(acc, "額外百分比耗血", source_label, t, format!("{:.1}%", v.abs()));
+            }
+        }
+    }
+    if (norm.contains("每秒失去") || norm.contains("每秒消耗")) && norm.contains('%') {
+        if let Some(v) = parse_first_num(&norm) {
+            if norm.contains("魔力") {
+                acc.extra_mana_drain_pct_sec += v.abs();
+                push_stat_src(acc, "每秒持續耗藍", source_label, t, format!("{:.1}%/s", v.abs()));
+            } else if norm.contains("生命") {
+                acc.extra_life_drain_pct_sec += v.abs();
+                push_stat_src(acc, "每秒持續耗血", source_label, t, format!("{:.1}%/s", v.abs()));
+            }
+        }
+    }
+}
+
 fn collect_affix(
     acc: &mut AggregatedStats,
     affix: &ParsedAffix,
@@ -1564,6 +2053,8 @@ fn collect_affix(
             return;
         }
     }
+    // 無論主計算桶是否分類，先同步擷取血／藍消耗與回復詞綴
+    collect_sustain_affix_line(acc, &affix.raw_text, source_label, skill.is_spell);
     if affix.verification_status == VerificationStatus::Unverified {
         acc.unverified_notes
             .push(format!("[{}] {}", source_label, affix.raw_text));
@@ -2702,7 +3193,7 @@ fn apply_scaled_effect(
     });
     static CAP_RE: OnceLock<Regex> = OnceLock::new();
     let cap_re = CAP_RE.get_or_init(|| {
-        Regex::new(r"(?:上限|最多|最高)(?:為|为|額外|额外)?\s*\+?(\d+(?:\.\d+)?)%?").unwrap()
+        Regex::new(r"(?:上限|最多|最高|至多)(?:為|为|額外|额外)?\s*\+?(\d+(?:\.\d+)?)%?").unwrap()
     });
 
     // 先處理「最多疊加 N 層」層數上限，並將該段移除避免被 value cap_re 誤截成數值上限
@@ -2725,8 +3216,8 @@ fn apply_scaled_effect(
         .collect();
     let mut merged_clauses: Vec<String> = Vec::new();
     for part in raw_parts {
-        // 數值上限子句（例如「上限 20%」）歸併回前一個效果子句
-        if (part.starts_with("上限") || part.starts_with("最多") || part.starts_with("最高"))
+        // 數值上限子句（例如「上限 20%」、「至多 70%」）歸併回前一個效果子句
+        if (part.starts_with("上限") || part.starts_with("最多") || part.starts_with("最高") || part.starts_with("至多"))
             && !merged_clauses.is_empty()
         {
             if let Some(last) = merged_clauses.last_mut() {
@@ -2767,11 +3258,21 @@ fn apply_scaled_effect(
         0x1F
     };
 
-    // 避免套用不符當前攻擊/法術型態的動態縮放
-    if (eff_norm.contains("法術") || eff_norm.contains("法术")) && !skill.is_spell {
-        return false;
+    // 避免套用不符當前攻擊/法術型態的動態縮放（若同時含「攻擊和法術」如冰川魔盾，兩者皆適用）
+    // 若角色具「無垢之刃」或「月華斬」，法術傷害的 Inc / More 同樣作用於攻擊傷害
+    let mentions_spell = eff_norm.contains("法術") || eff_norm.contains("法术");
+    let mentions_atk = eff_norm.contains("攻擊") || eff_norm.contains("攻击");
+    if mentions_spell && !mentions_atk && !skill.is_spell {
+        let is_spell_dmg = (eff_norm.contains("傷害") || eff_norm.contains("伤害"))
+            && !eff_norm.contains("附加")
+            && !eff_norm.contains("速度")
+            && !eff_norm.contains("暴擊")
+            && !eff_norm.contains("暴击");
+        if !(skill.spell_dmg_applies_to_attack && is_spell_dmg) {
+            return false;
+        }
     }
-    if (eff_norm.contains("攻擊") || eff_norm.contains("攻击")) && skill.is_spell {
+    if mentions_atk && !mentions_spell && skill.is_spell {
         return false;
     }
 
@@ -2825,34 +3326,41 @@ fn apply_scaled_effect(
     }
     let is_more = eff_norm.contains("額外") || eff_norm.contains("额外");
 
-    if eff_norm.contains("暴擊傷害") || eff_norm.contains("暴击伤害") {
-        agg.crit_damage_pct += total;
-        agg.sources.crit.push(BucketSourceItem {
-            source: src,
-            detail: format!("{}（{:.0} 層）", line, stacks),
-            value_text: format!("{:+.1}% 暴傷", total),
-        });
-    } else if eff_norm.contains("暴擊值") || eff_norm.contains("暴击值") {
-        if eff_norm.contains('%') {
-            if is_more {
-                agg.more_crit_rating_pct.push(total);
-            } else {
-                agg.crit_rating_pct += total;
-            }
+    if eff_norm.contains("魔力自然恢復速度") || eff_norm.contains("魔力自然回復速度") {
+        agg.mana_regen_speed_inc += total;
+        push_stat_src(agg, "魔力自然恢復速度", &src, &format!("{}（{:.0} 層）", line, stacks), format!("{:+.1}%", total));
+    } else if eff_norm.contains("暴擊傷害") || eff_norm.contains("暴击伤害") || eff_norm.contains("暴擊值") || eff_norm.contains("暴击值") {
+        // 支援複合詞綴（如暴君的鐵腕「+5% 暴擊值和暴擊傷害」）同時套用暴擊值與暴擊傷害
+        if eff_norm.contains("暴擊傷害") || eff_norm.contains("暴击伤害") {
+            agg.crit_damage_pct += total;
             agg.sources.crit.push(BucketSourceItem {
-                source: src,
+                source: src.clone(),
                 detail: format!("{}（{:.0} 層）", line, stacks),
-                value_text: format!("{:+.1}% 暴擊值", total),
+                value_text: format!("{:+.1}% 暴傷", total),
             });
-        } else {
-            agg.flat_crit_rating += total;
-            let item = BucketSourceItem {
-                source: src,
-                detail: format!("{}（{:.0} 層）", line, stacks),
-                value_text: format!("{:+.1} 基礎暴擊值", total),
-            };
-            agg.sources.crit_rating_flat.push(item.clone());
-            agg.sources.crit.push(item);
+        }
+        if eff_norm.contains("暴擊值") || eff_norm.contains("暴击值") {
+            if eff_norm.contains('%') {
+                if is_more {
+                    agg.more_crit_rating_pct.push(total);
+                } else {
+                    agg.crit_rating_pct += total;
+                }
+                agg.sources.crit.push(BucketSourceItem {
+                    source: src,
+                    detail: format!("{}（{:.0} 層）", line, stacks),
+                    value_text: format!("{:+.1}% 暴擊值", total),
+                });
+            } else {
+                agg.flat_crit_rating += total;
+                let item = BucketSourceItem {
+                    source: src,
+                    detail: format!("{}（{:.0} 層）", line, stacks),
+                    value_text: format!("{:+.1} 基礎暴擊值", total),
+                };
+                agg.sources.crit_rating_flat.push(item.clone());
+                agg.sources.crit.push(item);
+            }
         }
     } else if eff_norm.contains("投射物速度") {
         if is_more {
@@ -2967,7 +3475,7 @@ fn apply_scaling_lines(
     agg.scaling_lines = remaining;
 }
 
-/// 次階段動態縮放：依據護甲值、閃避值、最大生命/護盾/魔力、封印生命/魔力、法術/技能等級、角色等級套用動態詞綴
+/// 次階段動態縮放：依據護甲值、閃避值、最大生命/護盾/魔力、封印生命/魔力、最近 4 秒消耗魔力/生命、技能等級、角色等級套用動態詞綴
 #[allow(clippy::too_many_arguments)]
 fn apply_post_stat_scaling_lines(
     agg: &mut AggregatedStats,
@@ -2979,8 +3487,14 @@ fn apply_post_stat_scaling_lines(
     pre_evasion: f64,
     sealed_life_pct: f64,
     sealed_mana_pct: f64,
+    recent_4s_mana_spent: f64,
+    recent_4s_life_spent: f64,
     main_skill_lv: i32,
 ) {
+    static PER_RECENT_SPEND_RE: OnceLock<Regex> = OnceLock::new();
+    let per_recent_spend_re = PER_RECENT_SPEND_RE.get_or_init(|| {
+        Regex::new(r"(?:最近|近期)?每消耗\s*(\d+(?:\.\d+)?)\s*(?:點|点)?\s*(魔力|生命)[，,]\s*(.+)$").unwrap()
+    });
     static PER_STAT_RE: OnceLock<Regex> = OnceLock::new();
     let per_stat_re = PER_STAT_RE.get_or_init(|| {
         Regex::new(r"每(?:擁有|拥有|有)?\s*(\d+(?:\.\d+)?)\s*(?:點|点)?\s*(護甲值?|护甲值?|閃避值?|闪避值?|最大生命|最大護盾|最大护盾|最大魔力|魔力|護盾|护盾|生命)[，,]\s*(.+)$").unwrap()
@@ -3000,6 +3514,42 @@ fn apply_post_stat_scaling_lines(
 
     let lines = std::mem::take(&mut agg.scaling_lines);
     for (src, line, scale_factor) in lines {
+        // 冰川魔盾 / 暴君的鐵腕 / 生息代償 / 舞鋒者的雙指 / 冥河潮汐：依「最近 4 秒實際永續消耗魔力／生命」動態疊層
+        if let Some(caps) = per_recent_spend_re.captures(&line) {
+            let step = caps[1].parse::<f64>().unwrap_or(0.0);
+            if step <= 0.0 {
+                continue;
+            }
+            let spent = if &caps[2] == "魔力" {
+                recent_4s_mana_spent
+            } else {
+                recent_4s_life_spent
+            };
+            let stacks = (spent / step).floor();
+            let effect_str = caps[3].trim();
+            if stacks > 0.0 {
+                apply_scaled_effect(agg, src, &line, effect_str, stacks, scale_factor, skill);
+            } else {
+                let item = BucketSourceItem {
+                    source: src.clone(),
+                    detail: format!(
+                        "{}（近 4 秒耗{} {:.0} / {:.0} → 0 層，未達觸發門檻）",
+                        line, &caps[2], spent, step
+                    ),
+                    value_text: "0 層 (未達門檻)".to_string(),
+                };
+                if effect_str.contains("附加") && (effect_str.contains("傷害") || effect_str.contains("伤害")) {
+                    agg.sources.flat.push(item);
+                } else if effect_str.contains("暴擊") || effect_str.contains("暴击") {
+                    agg.sources.crit.push(item);
+                } else if effect_str.contains("額外") || effect_str.contains("额外") {
+                    agg.sources.more.push(item);
+                } else if effect_str.contains("傷害") || effect_str.contains("伤害") {
+                    agg.sources.inc.push(item);
+                }
+            }
+            continue;
+        }
         if let Some(caps) = per_stat_re.captures(&line) {
             let step = caps[1].parse::<f64>().unwrap_or(0.0);
             if step <= 0.0 {
@@ -3019,6 +3569,13 @@ fn apply_post_stat_scaling_lines(
             continue;
         }
         if let Some(caps) = per_seal_re.captures(&line) {
+            let requires_full_mana =
+                (line.contains("滿魔時") || line.contains("满魔时"))
+                    && !line.contains("非滿魔")
+                    && !line.contains("非满魔");
+            if requires_full_mana && sealed_mana_pct > 0.05 {
+                continue;
+            }
             let step = caps[1].parse::<f64>().unwrap_or(0.0);
             if step <= 0.0 {
                 continue;
@@ -3102,22 +3659,61 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
                 continue;
             }
         }
-        let src_tag = if item.kind == GearKind::Vorax {
+        // 防呆計算層執法：傳奇裝備侵蝕上限 + 強制以 structured_affixes 同步 affixes 防 JSON 竄改
+        let mut sanitized_item_owned: Option<EquipmentItem> = None;
+        if !item.structured_affixes.is_empty() {
+            let mut tmp = item.clone();
+            let mut item_warns = Vec::new();
+            if tmp.kind == GearKind::Legendary {
+                item_warns.extend(tmp.sanitize_legendary_corruption(*slot));
+            }
+            item_warns.extend(tmp.sync_affixes_from_structured(*slot));
+            if !item_warns.is_empty() {
+                agg.unverified_notes.extend(item_warns);
+                sanitized_item_owned = Some(tmp);
+            }
+        }
+        let eff_item: &EquipmentItem = sanitized_item_owned.as_ref().unwrap_or(item);
+        let src_tag = if eff_item.kind == GearKind::Vorax {
             format!("{}·渴血", slot.label_zh())
         } else {
             slot.label_zh().to_string()
         };
         // 相容舊版存檔：若武器 structured_affixes 含有「該裝備…」本地詞條，紀錄舊版 calc_text() 去前綴後的文字次數，避免重複當全域詞綴計算
         let mut local_legacy_counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-        if slot.is_weapon() && !item.structured_affixes.is_empty() {
-            for raw_line in weapon_raw_affix_lines(item) {
+        if slot.is_weapon() && !eff_item.structured_affixes.is_empty() {
+            for raw_line in weapon_raw_affix_lines(eff_item) {
                 if is_local_weapon_affix_line(&raw_line) {
                     let stripped = legacy_calc_stripped_weapon_line(&raw_line);
                     *local_legacy_counts.entry(stripped).or_insert(0) += 1;
                 }
             }
         }
-        for affix in &item.affixes {
+        // 非武器裝備底材固有屬性（例如千虹輝映之佑戒「+4% 元素抗性」、頭盔「+1920 該裝備護甲值」等）
+        if !slot.is_weapon() && !eff_item.base_stats.trim().is_empty() {
+            let norm_base = eff_item
+                .base_stats
+                .replace("該裝備護甲值", "護甲值")
+                .replace("該裝備閃避值", "閃避值")
+                .replace("該裝備護盾", "護盾")
+                .replace('、', "\n");
+            let filtered_base: String = norm_base
+                .lines()
+                .map(|l| l.trim())
+                .filter(|l| !l.is_empty() && !l.starts_with("0 "))
+                .collect::<Vec<_>>()
+                .join("\n");
+            if !filtered_base.is_empty() {
+                collect_text_block(
+                    &mut agg,
+                    &filtered_base,
+                    &format!("{}(底材)", src_tag),
+                    &skill,
+                    include_unverified,
+                );
+            }
+        }
+        for affix in &eff_item.affixes {
             let t = affix.raw_text.as_str();
             if slot.is_weapon() {
                 if is_local_weapon_affix_line(t) {
@@ -3237,13 +3833,17 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
             include_unverified,
         );
     }
-    // 將石板上的動態縮放詞綴（例如「[至臻冥王] 每 +1 法術技能等級， +5 法術爆擊值， +10% 法術爆擊值，最多疊加 10 層」）
-    // 轉入 scaling_lines，保留審判增幅或自身烙印 -30% 的 scale_factor
+    // 將石板上的動態縮放詞綴與資源續航詞綴（如 -4 技能消耗、[秘法]、回藍/回血，這些詞條常不在 calc_mod 中）完整送入計算
     for entry in &board_eval.active_entries {
+        let slate_src = format!("神格石板:{}", entry.source_label);
+        let disp_clean = entry.display_text.split(" [").next().unwrap_or(&entry.display_text);
+        for raw_line in disp_clean.lines() {
+            collect_sustain_affix_line(&mut agg, raw_line, &slate_src, skill.is_spell);
+        }
         let base_txt = if !entry.calc_mod.trim().is_empty() {
             entry.calc_mod.as_str()
         } else {
-            entry.display_text.split(" [").next().unwrap_or(&entry.display_text)
+            disp_clean
         };
         for raw_line in base_txt.lines() {
             let trimmed = raw_line.trim();
@@ -3261,7 +3861,7 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
                 continue;
             }
             agg.scaling_lines.push((
-                format!("神格石板:{}", entry.source_label),
+                slate_src.clone(),
                 trimmed.to_string(),
                 entry.scale_factor,
             ));
@@ -3290,11 +3890,26 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
     }
     // 藥香師 賽琪（甘草前調）藥香瓶與主動靈藥技能已移至步驟 6a（於全詞條收集完成後統一套用最終靈藥效果倍率）
     let tier_labels = ["Lv.45", "Lv.60", "Lv.75"];
+    let mut revival_memory_used = false;
     for (idx, mem) in ctx.hero.memories.iter().enumerate() {
         if !ctx.hero.is_trait_tier_unlocked(idx) {
             continue;
         }
-        collect_text_block(&mut agg, &mem.raw_text, &mem.slot_label, &skill, include_unverified);
+        let has_raw_revival = mem.raw_text.lines().any(crate::models::is_revival_affix_line);
+        let has_revival = mem.revival_idx > 0 || has_raw_revival;
+        let effective_raw = if has_revival && revival_memory_used {
+            agg.unverified_notes.push(format!(
+                "[追憶 · {}] 角色最多僅能安裝 1 顆復甦追憶，此槽位復甦詞綴未計入",
+                tier_labels.get(idx).copied().unwrap_or("追憶")
+            ));
+            crate::models::strip_revival_from_memory_raw(&mem.raw_text, mem.revival_idx)
+        } else {
+            if has_revival {
+                revival_memory_used = true;
+            }
+            mem.raw_text.clone()
+        };
+        collect_text_block(&mut agg, &effective_raw, &mem.slot_label, &skill, include_unverified);
         if let Some(spec) = trait_spec {
             let nodes = spec.tier_nodes(idx);
             if !nodes.is_empty() {
@@ -3314,13 +3929,14 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
             }
         }
     }
-    // Lv.1 額外追憶槽位（由復甦詞綴「基礎特性新增槽位」或「人造月亮」解鎖）
+    // Lv.1 額外追憶槽位（由復甦詞綴「基礎特性新增槽位」或「人造月亮」解鎖；此槽位不可再帶復甦詞）
     if let Some(grant) = ctx.hero.lv1_extra_slot_grant() {
         if let Some(extra) = &ctx.hero.lv1_extra_memory {
             if extra.enabled && !extra.raw_text.trim().is_empty() {
+                let clean_extra = crate::models::strip_revival_from_memory_raw(&extra.raw_text, extra.revival_idx);
                 collect_text_block(
                     &mut agg,
-                    &extra.raw_text,
+                    &clean_extra,
                     &format!("Lv.1 額外追憶:{}", grant.kind.label_zh()),
                     &skill,
                     include_unverified,
@@ -3889,10 +4505,93 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         }
     }
 
-    // (3) 靈藥效果與額外靈藥效果（含不凋花蜜露動態轉換）→ 套用於藥香師甘草前調藥香瓶與所有主動靈藥技能
+    // (2e) 前人未抵之境（星座詞綴：寶瓶座 / 武仙座 / 盾牌座，上限 10 層）
+    // 統計全身傳奇裝備中包含的侵蝕詞綴總條數（每條 +1 層，上限 10 層）
+    let legendary_corroded_affix_count: u32 = ctx
+        .equipped
+        .iter()
+        .filter(|(slot, item)| {
+            !(**slot == GearSlot::WeaponOff && offhand_locked) && item.kind == GearKind::Legendary
+        })
+        .map(|(_, item)| {
+            let cnt = item
+                .structured_affixes
+                .iter()
+                .filter(|a| a.is_corroded)
+                .count() as u32;
+            if cnt > 0 {
+                cnt
+            } else if item.corroded {
+                1
+            } else {
+                0
+            }
+        })
+        .sum();
+    let constellation_stacks = legendary_corroded_affix_count.min(10);
+    let mut aquarius_threshold: Option<u32> = None;
+    let mut hercules_threshold: Option<u32> = None;
+    let mut scutum_threshold: Option<u32> = None;
+    {
+        static CONSTELLATION_RE: OnceLock<Regex> = OnceLock::new();
+        let cre = CONSTELLATION_RE.get_or_init(|| {
+            Regex::new(r"至少[擁拥]有\s*(?:\(\d+[–-](\d+)\)|(\d+))\s*[層层](寶瓶座|宝瓶座|武仙座|盾牌座)[時时]").unwrap()
+        });
+        for block in &all_active_texts {
+            for cap in cre.captures_iter(block) {
+                let req = cap
+                    .get(1)
+                    .or_else(|| cap.get(2))
+                    .and_then(|m| m.as_str().parse::<u32>().ok())
+                    .unwrap_or(8);
+                match &cap[3] {
+                    "寶瓶座" | "宝瓶座" => {
+                        aquarius_threshold = Some(aquarius_threshold.map_or(req, |old| old.min(req)));
+                    }
+                    "武仙座" => {
+                        hercules_threshold = Some(hercules_threshold.map_or(req, |old| old.min(req)));
+                    }
+                    "盾牌座" => {
+                        scutum_threshold = Some(scutum_threshold.map_or(req, |old| old.min(req)));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    let mut constellation_granted_elixirs: Vec<&'static str> = Vec::new();
+
+    // (3) 靈藥效果與額外靈藥效果（含不凋花蜜露動態轉換與寶瓶座減益）→ 套用於藥香師甘草前調藥香瓶與所有主動靈藥技能
     let trait_levels = compute_hero_trait_levels(ctx);
-    let (mut final_elixir_inc_pct, final_elixir_more_mult, has_pharmacology) =
+    let (mut final_elixir_inc_pct, mut final_elixir_more_mult, has_pharmacology) =
         compute_elixir_effect_info_from_texts(&all_active_texts);
+    if let Some(req) = aquarius_threshold {
+        if constellation_stacks > 0 {
+            let aq_more = (1.0 - 0.07 * (constellation_stacks as f64)).max(0.05);
+            final_elixir_more_mult *= aq_more;
+            push_stat_src(
+                &mut agg,
+                "靈藥效果",
+                "前人未抵之境:寶瓶座",
+                &format!(
+                    "{} 層寶瓶座（傳奇侵蝕詞 {} 條，上限 10 層）：每層額外 -7% 靈藥技能效果、+10% 靈藥持續時間",
+                    constellation_stacks, legendary_corroded_affix_count
+                ),
+                format!("×{:.2} ({:+.0}%)", aq_more, -7.0 * (constellation_stacks as f64)),
+            );
+            if constellation_stacks >= req {
+                constellation_granted_elixirs.extend_from_slice(&[
+                    "疾速滴露",
+                    "渴飲滴露",
+                    "抵抗滴露",
+                    "堅固滴露",
+                    "靈敏滴露",
+                    "韌性滴露",
+                    "痛楚滴露",
+                ]);
+            }
+        }
+    }
     // 藥香師 甘草前調 Lv.75 [不凋花蜜露]：最大生命或最大魔力加成的 180% 作用於靈藥技能效果（上限 +70%）
     if all_active_texts.iter().any(|b| b.contains("不凋花蜜露")) {
         let base_inc = agg.life_inc.max(agg.mana_inc).max(0.0);
@@ -4006,7 +4705,7 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
                 }
             })
             .collect();
-        for granted in dirge_granted_elixirs {
+        for granted in dirge_granted_elixirs.into_iter().chain(constellation_granted_elixirs.into_iter()) {
             if !active_elixirs.iter().any(|(n, _)| n == granted) {
                 active_elixirs.push((granted.to_string(), 20));
             }
@@ -4050,6 +4749,12 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
                         phys_to_elem,
                         4.0 * m
                     );
+                    collect_text_block(&mut agg, &txt, &src_lbl, &skill, include_unverified);
+                }
+                "痛楚滴露" => {
+                    // TLIDB SS14 Lv.20 官方：+55% 加劇效果，+55% 持續傷害（受靈藥效果倍率縮放）
+                    let v = 55.0 * m;
+                    let txt = format!("+{:.1}% 加劇效果\n+{:.1}% 持續傷害", v, v);
                     collect_text_block(&mut agg, &txt, &src_lbl, &skill, include_unverified);
                 }
                 "蠍尾針凝萃" => {
@@ -4105,6 +4810,170 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
                 }
                 _ => {}
             }
+        }
+    }
+
+    // (3b2) 前人未抵之境：武仙座星耀（每 12 秒觸發所有 20 級激發技能）與盾牌座星耀（每 10 秒觸發所有 20 級防護技能）
+    if let Some(req) = hercules_threshold {
+        if constellation_stacks >= req {
+            let hercules_lv_delta = -2 * (constellation_stacks as i32);
+            let hercules_dur_pct = 10.0 * (constellation_stacks as f64);
+            let eff_emp_lv = (20_i32 + agg.skill_lv_all + agg.skill_lv_active + agg.skill_lv_spell + hercules_lv_delta)
+                .clamp(1, 40) as u32;
+            let lv = eff_emp_lv as f64;
+            // 激發基礎持續 6 秒 / 觸發間隔 12 秒；10 層武仙座提供 +100% 持續時間 → 12 秒無縫常駐
+            let dur_mult = (1.0 + (agg.skill_duration_pct + hercules_dur_pct) / 100.0).max(0.20);
+            let uptime = (6.0 * dur_mult / 12.0).clamp(0.0, 1.0);
+            let tag_note = if uptime < 0.995 {
+                format!("Lv.{} · 覆蓋率 {:.0}%", eff_emp_lv, uptime * 100.0)
+            } else {
+                format!("Lv.{} · 常駐", eff_emp_lv)
+            };
+            // 1. 公牛之怒（近戰技能額外傷害：Lv.1–21 = 17.0 + 0.5*lv，Lv.22+ = 27.5 + 0.3*(lv-21)）
+            if skill.has_melee {
+                let bull = (if lv <= 21.0 { 17.0 + 0.5 * lv } else { 27.5 + 0.3 * (lv - 21.0) }) * uptime;
+                collect_text_block(
+                    &mut agg,
+                    &format!("額外 +{:.2}% 近戰傷害", bull),
+                    &format!("武仙座星耀:公牛之怒 ({})", tag_note),
+                    &skill,
+                    include_unverified,
+                );
+            }
+            // 2. 怒火狂飆（攻擊技能額外傷害：Lv.1–21 = 7.0 + 0.1*lv，Lv.22+ = 9.1 + 0.05*(lv-21)）
+            if !skill.is_spell {
+                let anger = (if lv <= 21.0 { 7.0 + 0.1 * lv } else { 9.1 + 0.05 * (lv - 21.0) }) * uptime;
+                collect_text_block(
+                    &mut agg,
+                    &format!("額外 +{:.2}% 攻擊傷害", anger),
+                    &format!("武仙座星耀:怒火狂飆 ({})", tag_note),
+                    &skill,
+                    include_unverified,
+                );
+            }
+            // 3. 秘源釋放（法術傷害：Lv.1–21 = 5.0 + 0.5*lv，Lv.22+ = 15.5 + 0.3*(lv-21)；無垢之刃/月華斬亦作用於攻擊）
+            {
+                let unleash = (if lv <= 21.0 { 5.0 + 0.5 * lv } else { 15.5 + 0.3 * (lv - 21.0) }) * uptime;
+                let has_focus_blessing = all_active_texts
+                    .iter()
+                    .any(|b| b.contains("聚能祝福") || b.contains("眾神之偉智") || b.contains("啟示預言"));
+                let focus_stacks = if has_focus_blessing { 4.0 } else { 0.0 };
+                let cast_spd = 3.0 * focus_stacks * uptime;
+                let txt = if cast_spd > 0.05 {
+                    format!("額外 +{:.2}% 法術傷害\n+{:.1}% 施法速度", unleash, cast_spd)
+                } else {
+                    format!("額外 +{:.2}% 法術傷害", unleash)
+                };
+                collect_text_block(
+                    &mut agg,
+                    &txt,
+                    &format!("武仙座星耀:秘源釋放 ({})", tag_note),
+                    &skill,
+                    include_unverified,
+                );
+            }
+            // 4. 瞄準（投射物/射線額外傷害：Lv.1–21 = 15.0 + 1.0*lv，Lv.22+ = 36.0 + 0.25*(lv-21)；同時 -16% 攻擊與施法速度）
+            {
+                let aim_dmg = (if lv <= 21.0 { 15.0 + lv } else { 36.0 + 0.25 * (lv - 21.0) }) * uptime;
+                let aim_spd_pen = -16.0 * uptime;
+                let txt = if skill.has_proj {
+                    format!("額外 +{:.2}% 投射物傷害\n{:.1}% 攻擊與施法速度", aim_dmg, aim_spd_pen)
+                } else {
+                    format!("{:.1}% 攻擊與施法速度", aim_spd_pen)
+                };
+                collect_text_block(
+                    &mut agg,
+                    &txt,
+                    &format!("武仙座星耀:瞄準 ({})", tag_note),
+                    &skill,
+                    include_unverified,
+                );
+            }
+            // 5. 魔力沸騰（永久持續，額外法術傷害：10.0 + 0.35*(lv-1)）
+            {
+                let boil = 10.0 + 0.35 * (lv - 1.0);
+                collect_text_block(
+                    &mut agg,
+                    &format!("額外 +{:.2}% 法術傷害", boil),
+                    &format!("武仙座星耀:魔力沸騰 (Lv.{} · 常駐)", eff_emp_lv),
+                    &skill,
+                    include_unverified,
+                );
+            }
+            // 6. 聚焦（單體 Boss 預設 1 層：Lv.1–21 = 1.0 + 0.1*lv，Lv.22+ = 3.1 + 0.05*(lv-21)）
+            {
+                let fixate = (if lv <= 21.0 { 1.0 + 0.1 * lv } else { 3.1 + 0.05 * (lv - 21.0) }) * uptime;
+                collect_text_block(
+                    &mut agg,
+                    &format!("額外 +{:.2}% 傷害", fixate),
+                    &format!("武仙座星耀:聚焦 (1層 · {})", tag_note),
+                    &skill,
+                    include_unverified,
+                );
+            }
+            // 7. 秘法陣（單體 Boss 預設 1 層：1.4 + 0.05*(lv-1) 法術額外傷害）
+            {
+                let circle = (1.4 + 0.05 * (lv - 1.0)) * uptime;
+                collect_text_block(
+                    &mut agg,
+                    &format!("額外 +{:.2}% 法術傷害", circle),
+                    &format!("武仙座星耀:秘法陣 (1層 · {})", tag_note),
+                    &skill,
+                    include_unverified,
+                );
+            }
+        }
+    }
+    if let Some(req) = scutum_threshold {
+        if constellation_stacks >= req {
+            let scutum_lv_delta = constellation_stacks as i32;
+            let scutum_dur_pct = 10.0 * (constellation_stacks as f64);
+            let eff_def_lv = (20_i32 + agg.skill_lv_all + agg.skill_lv_active + agg.skill_lv_spell + scutum_lv_delta)
+                .clamp(1, 40) as u32;
+            let lv = eff_def_lv as f64;
+            let dur_mult = (1.0 + (agg.skill_duration_pct + scutum_dur_pct) / 100.0).max(0.20);
+            let uptime = (5.0 * dur_mult / 10.0).clamp(0.0, 1.0);
+            let tag_note = if uptime < 0.995 {
+                format!("Lv.{} · 覆蓋率 {:.0}%", eff_def_lv, uptime * 100.0)
+            } else {
+                format!("Lv.{} · 常駐", eff_def_lv)
+            };
+            // 1. 寒冰盾（物理減傷：Lv.1–21 = 13.0 + 0.8*lv，Lv.22+ = 29.8 + 0.3*(lv-21)）
+            let frost_dr = (if lv <= 21.0 { 13.0 + 0.8 * lv } else { 29.8 + 0.3 * (lv - 21.0) }) * uptime;
+            collect_text_block(
+                &mut agg,
+                &format!("額外 -{:.1}% 受到的物理傷害", frost_dr),
+                &format!("盾牌座星耀:寒冰盾 ({})", tag_note),
+                &skill,
+                include_unverified,
+            );
+            // 2. 緩衝防禦（物理與元素減傷：Lv.20 = 12%）
+            let buf_dr = ((12.0 + 0.2 * (lv - 20.0)).max(6.0)) * uptime;
+            collect_text_block(
+                &mut agg,
+                &format!("額外 -{:.1}% 受到的物理傷害\n額外 -{:.1}% 受到的元素傷害", buf_dr, buf_dr),
+                &format!("盾牌座星耀:緩衝防禦 ({})", tag_note),
+                &skill,
+                include_unverified,
+            );
+            // 3. 痛覺延遲（受傷緩衝：Lv.20 = +21%）
+            let pain_buf = ((21.0 + 0.5 * (lv - 20.0)).max(10.0)) * uptime;
+            collect_text_block(
+                &mut agg,
+                &format!("+{:.1}% 受傷緩衝", pain_buf),
+                &format!("盾牌座星耀:痛覺延遲 ({})", tag_note),
+                &skill,
+                include_unverified,
+            );
+            // 4. 烈火神盾（攻擊與法術格擋率：Lv.20 = +27.5%）
+            let fire_blk = ((27.5 + 0.5 * (lv - 20.0)).max(15.0)) * uptime;
+            collect_text_block(
+                &mut agg,
+                &format!("+{:.1}% 攻擊格擋率\n+{:.1}% 法術格擋率", fire_blk, fire_blk),
+                &format!("盾牌座星耀:烈火神盾 ({})", tag_note),
+                &skill,
+                include_unverified,
+            );
         }
     }
 
@@ -4408,9 +5277,16 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
 
         for sup in passive.supports.iter().flatten() {
             sup_count += 1;
+            let sup_tags = FULL_SUPPORT_SKILLS
+                .iter()
+                .find(|s| s.name == sup.name)
+                .map(|s| s.tags)
+                .unwrap_or("");
+            let sup_lv_bonus = compute_support_skill_level_bonus(sup_tags, &agg);
+            let eff_sup_lv = ((sup.level as i32) + sup_lv_bonus).clamp(1, 60) as u32;
             let params = support_level_seal_and_aura_params(
                 &sup.name,
-                sup.level,
+                eff_sup_lv,
                 &sup.desc,
                 enabled_aura_count,
             );
@@ -4704,6 +5580,92 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         } else {
             0
         };
+    // 動態「每封印 X% 生命/魔力，+Y ...技能等級」（如傳奇項鍊【幻影】：滿魔時，每封印 13% 生命，+1 核心技能等級）
+    // 須於主技能有效等級計算前結算，讓主技能超 20 級額外傷害 (More) 與面板等級同步生效
+    {
+        static PER_SEAL_SKILL_LV_RE: OnceLock<Regex> = OnceLock::new();
+        let per_seal_skill_lv_re = PER_SEAL_SKILL_LV_RE.get_or_init(|| {
+            Regex::new(r"每封印\s*(\d+(?:\.\d+)?)\s*%?\s*(?:最大)?(生命|魔力)[，,]\s*\+?(\d+)\s*(?:級|级)?\s*(全部|主動|主动|核心|被動|被动|法術|法术|攻擊|攻击|投射物|物理|火焰|冰冷|閃電|闪电|腐蝕|腐蚀|輔助|辅助)?\s*技能等級").unwrap()
+        });
+        let existing_lines = std::mem::take(&mut agg.scaling_lines);
+        let mut remaining_lines = Vec::with_capacity(existing_lines.len());
+        for (src, line, scale_factor) in existing_lines {
+            if let Some(caps) = per_seal_skill_lv_re.captures(&line) {
+                let step = caps[1].parse::<f64>().unwrap_or(0.0);
+                let kind = &caps[2];
+                let lv_per_stack = caps[3].parse::<i32>().unwrap_or(0);
+                let scope = caps.get(4).map(|m| m.as_str()).unwrap_or("全部");
+                let requires_full_mana =
+                    (line.contains("滿魔時") || line.contains("满魔时"))
+                        && !line.contains("非滿魔")
+                        && !line.contains("非满魔");
+                if requires_full_mana && total_sealed_mana_pct > 0.05 {
+                    push_stat_src(
+                        &mut agg,
+                        "技能等級",
+                        &src,
+                        &format!("{}（未滿魔：魔力封印 {:.1}% → 未觸發）", line, total_sealed_mana_pct),
+                        "+0 等".to_string(),
+                    );
+                    continue;
+                }
+                if step > 0.0 && lv_per_stack > 0 {
+                    let sealed_val = if kind == "生命" {
+                        total_sealed_life_pct
+                    } else {
+                        total_sealed_mana_pct
+                    };
+                    let stacks = (sealed_val / step).floor() as i32;
+                    let bonus = ((stacks as f64) * (lv_per_stack as f64) * scale_factor).round() as i32;
+                    if bonus != 0 {
+                        match scope {
+                            "全部" => agg.skill_lv_all += bonus,
+                            "主動" | "主动" => agg.skill_lv_active += bonus,
+                            "核心" => agg.skill_lv_core += bonus,
+                            "被動" | "被动" => agg.skill_lv_passive += bonus,
+                            "輔助" | "辅助" => agg.skill_lv_support += bonus,
+                            "法術" | "法术" => agg.skill_lv_spell += bonus,
+                            "攻擊" | "攻击" => agg.skill_lv_attack += bonus,
+                            "投射物" => agg.skill_lv_proj += bonus,
+                            "物理" => agg.skill_lv_phys += bonus,
+                            "腐蝕" | "腐蚀" => agg.skill_lv_erosion += bonus,
+                            _ => {}
+                        }
+                        let applies_to_main = match scope {
+                            "全部" | "主動" | "主动" | "核心" => true,
+                            "法術" | "法术" => skill.is_spell,
+                            "攻擊" | "攻击" => !skill.is_spell,
+                            "投射物" => skill.has_proj,
+                            "物理" => skill.primary_elem == ElemIdx::Phys,
+                            "火焰" => skill.primary_elem == ElemIdx::Fire,
+                            "冰冷" => skill.primary_elem == ElemIdx::Cold,
+                            "閃電" | "闪电" => skill.primary_elem == ElemIdx::Lightning,
+                            "腐蝕" | "腐蚀" => skill.primary_elem == ElemIdx::Erosion,
+                            _ => false,
+                        };
+                        if applies_to_main {
+                            agg.skill_level_bonus += bonus;
+                        }
+                        agg.active_affix_count += 1;
+                        push_stat_src(
+                            &mut agg,
+                            "技能等級",
+                            &src,
+                            &format!(
+                                "{}（封印{} {:.1}% / {:.0}% = {} 層）",
+                                line, kind, sealed_val, step, stacks
+                            ),
+                            format!("{:+} 等", bonus),
+                        );
+                    }
+                }
+                continue;
+            }
+            remaining_lines.push((src, line, scale_factor));
+        }
+        agg.scaling_lines = remaining_lines;
+    }
+
     let main_skill_base_level = ctx.main_skill.level.clamp(1, 30);
     let main_skill_effective_level =
         ((main_skill_base_level as i32) + agg.skill_level_bonus).clamp(1, 60) as u32;
@@ -4861,6 +5823,78 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         });
     }
 
+    // 攻擊技能基礎傷害：依火炬編年史規則，攻擊技能以武器傷害 × 技能傷害倍率 (effective_added_dmg_eff) 為基礎點傷
+    if !ctx.main_skill.is_spell {
+        if let Some(main_w) = ctx.equipped.get(&GearSlot::WeaponMain) {
+            let (mut main_dmg, main_detail) = compute_weapon_damage(main_w, 0.0);
+            let off_computed = if !offhand_locked {
+                ctx.equipped
+                    .get(&GearSlot::WeaponOff)
+                    .map(|off_w| compute_weapon_damage(off_w, offhand_more_pct))
+                    .filter(|(d, _)| d.iter().any(|&(mn, mx)| mn > 0.0 || mx > 0.0))
+            } else {
+                None
+            };
+            let mut note_parts: Vec<String> = Vec::new();
+            if has_conspire {
+                if let Some((off_dmg, off_detail)) = &off_computed {
+                    let (mut main_base, main_local_pct, _) = compute_weapon_base_and_local_pct(main_w);
+                    for i in 0..5 {
+                        main_base[i].0 += off_dmg[i].0;
+                        main_base[i].1 += off_dmg[i].1;
+                        let scale = (1.0 + main_local_pct[i] / 100.0).max(0.0);
+                        main_dmg[i].0 = main_base[i].0 * scale;
+                        main_dmg[i].1 = main_base[i].1 * scale;
+                    }
+                    note_parts.push(format!("合謀 +100% 副手至基礎 {}", off_detail));
+                }
+            }
+            if together_final_pct > 0.0 {
+                if let Some((off_dmg, off_detail)) = &off_computed {
+                    let ratio = together_final_pct / 100.0;
+                    for i in 0..5 {
+                        main_dmg[i].0 += off_dmg[i].0 * ratio;
+                        main_dmg[i].1 += off_dmg[i].1 * ratio;
+                    }
+                    note_parts.push(format!("合力/斷腕 +{:.0}% 副手至最終 {}", together_final_pct, off_detail));
+                }
+            } else if !has_conspire {
+                // 常規雙持武器輪替攻擊：取主副手武器平均傷害（若副手為盾牌則 off_computed 為 None，不影響主手）
+                if let Some((off_dmg, off_detail)) = &off_computed {
+                    for i in 0..5 {
+                        main_dmg[i].0 = (main_dmg[i].0 + off_dmg[i].0) * 0.5;
+                        main_dmg[i].1 = (main_dmg[i].1 + off_dmg[i].1) * 0.5;
+                    }
+                    note_parts.push(format!("雙持輪替均攤 {}", off_detail));
+                }
+            }
+            let mut weapon_flat_avg = 0.0_f64;
+            for e in ElemIdx::ALL {
+                let (mn, mx) = main_dmg[e as usize];
+                if mn > 0.0 || mx > 0.0 {
+                    let scaled_mn = mn * effective_added_dmg_eff;
+                    let scaled_mx = mx * effective_added_dmg_eff;
+                    raw_elem_min[e as usize] += scaled_mn;
+                    raw_elem_max[e as usize] += scaled_mx;
+                    weapon_flat_avg += (scaled_mn + scaled_mx) / 2.0;
+                }
+            }
+            if weapon_flat_avg > 0.0 {
+                total_added_flat_avg += weapon_flat_avg;
+                let extra_note = if note_parts.is_empty() {
+                    String::new()
+                } else {
+                    format!(" + {}", note_parts.join(" + "))
+                };
+                agg.sources.flat.push(BucketSourceItem {
+                    source: "武器基礎傷害".to_string(),
+                    detail: format!("{main_detail}{extra_note} × 技能倍率 {:.0}%", effective_added_dmg_eff * 100.0),
+                    value_text: format!("均值 +{weapon_flat_avg:.1}"),
+                });
+            }
+        }
+    }
+
     if ctx.main_skill.is_spell && has_towering_presence {
         if let Some(main_w) = ctx.equipped.get(&GearSlot::WeaponMain) {
             let (mut main_dmg, main_detail) = compute_weapon_damage(main_w, 0.0);
@@ -4935,57 +5969,66 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         }
     }
 
+    // 技能內建 100% 物理轉冰冷（依火炬編年史 TLIDB：碎冰刺擊 100% 物理傷害轉化為冰冷傷害）
+    if ctx.main_skill.name.contains("碎冰刺擊") {
+        agg.conversions[ElemIdx::Phys as usize][ElemIdx::Cold as usize] =
+            agg.conversions[ElemIdx::Phys as usize][ElemIdx::Cold as usize].max(100.0);
+    }
+
     // 追蹤每個傷害切片：(最終元素, 歷史來源+目標元素遮罩, 最小點傷, 最大點傷)
     // 被轉化的傷害同時享受來源與目標元素的 Inc/More 加成（且同條詞綴只加一次）
-    let mut slices: Vec<(ElemIdx, u8, f64, f64)> = Vec::new();
-    for e in ElemIdx::ALL {
-        let mn = raw_elem_min[e as usize];
-        let mx = raw_elem_max[e as usize];
-        if mn > 0.0 || mx > 0.0 {
-            slices.push((e, e.bit(), mn, mx));
-        }
-    }
-    // 按編年史優先級 0(Phys) -> 1(Lightning) -> 2(Cold) -> 3(Fire) -> 4(Erosion) 依序轉化與額外獲得
-    for from_i in 0..5 {
-        let mut next_slices: Vec<(ElemIdx, u8, f64, f64)> = Vec::new();
-        // 計算從 from_i 轉出的總比例（超過 100% 依權重重分配）
-        let conv_sum: f64 = (from_i + 1..5).map(|to_i| agg.conversions[from_i][to_i]).sum();
-        let conv_scale = if conv_sum > 100.0 { 100.0 / conv_sum } else { 1.0 };
-
-        for (cur_elem, mask, mn, mx) in slices {
-            if cur_elem as usize != from_i {
-                next_slices.push((cur_elem, mask, mn, mx));
-                continue;
-            }
-            // Gain as Extra（額外獲得不扣除原傷害）
-            for to_i in 0..5 {
-                let g_pct = agg.gain_as_extra[from_i][to_i];
-                if g_pct > 0.0 {
-                    let to_e = ElemIdx::ALL[to_i];
-                    let r = g_pct / 100.0;
-                    next_slices.push((to_e, mask | to_e.bit(), mn * r, mx * r));
-                }
-            }
-            // Conversion（低→高優先級轉化）
-            let mut converted_ratio = 0.0;
-            for to_i in (from_i + 1)..5 {
-                let c_pct = agg.conversions[from_i][to_i] * conv_scale;
-                if c_pct > 0.0 {
-                    let ratio = c_pct / 100.0;
-                    let to_e = ElemIdx::ALL[to_i];
-                    next_slices.push((to_e, mask | to_e.bit(), mn * ratio, mx * ratio));
-                    converted_ratio += ratio;
-                }
-            }
-            let remain = (1.0 - converted_ratio).max(0.0);
-            if remain > 1e-6 {
-                next_slices.push((cur_elem, mask, mn * remain, mx * remain));
+    let build_damage_slices = |raw_min: &[f64; 5],
+                               raw_max: &[f64; 5],
+                               conversions: &[[f64; 5]; 5],
+                               gain_as_extra: &[[f64; 5]; 5]| {
+        let mut sl: Vec<(ElemIdx, u8, f64, f64)> = Vec::new();
+        for e in ElemIdx::ALL {
+            let mn = raw_min[e as usize];
+            let mx = raw_max[e as usize];
+            if mn > 0.0 || mx > 0.0 {
+                sl.push((e, e.bit(), mn, mx));
             }
         }
-        slices = next_slices;
-    }
+        // 按編年史優先級 0(Phys) -> 1(Lightning) -> 2(Cold) -> 3(Fire) -> 4(Erosion) 依序轉化與額外獲得
+        for from_i in 0..5 {
+            let mut next_slices: Vec<(ElemIdx, u8, f64, f64)> = Vec::new();
+            let conv_sum: f64 = (from_i + 1..5).map(|to_i| conversions[from_i][to_i]).sum();
+            let conv_scale = if conv_sum > 100.0 { 100.0 / conv_sum } else { 1.0 };
 
-    let base_flat_avg: f64 = slices.iter().map(|(_, _, mn, mx)| (mn + mx) / 2.0).sum();
+            for (cur_elem, mask, mn, mx) in sl {
+                if cur_elem as usize != from_i {
+                    next_slices.push((cur_elem, mask, mn, mx));
+                    continue;
+                }
+                for to_i in 0..5 {
+                    let g_pct = gain_as_extra[from_i][to_i];
+                    if g_pct > 0.0 {
+                        let to_e = ElemIdx::ALL[to_i];
+                        let r = g_pct / 100.0;
+                        next_slices.push((to_e, mask | to_e.bit(), mn * r, mx * r));
+                    }
+                }
+                let mut converted_ratio = 0.0;
+                for to_i in (from_i + 1)..5 {
+                    let c_pct = conversions[from_i][to_i] * conv_scale;
+                    if c_pct > 0.0 {
+                        let ratio = c_pct / 100.0;
+                        let to_e = ElemIdx::ALL[to_i];
+                        next_slices.push((to_e, mask | to_e.bit(), mn * ratio, mx * ratio));
+                        converted_ratio += ratio;
+                    }
+                }
+                let remain = (1.0 - converted_ratio).max(0.0);
+                if remain > 1e-6 {
+                    next_slices.push((cur_elem, mask, mn * remain, mx * remain));
+                }
+            }
+            sl = next_slices;
+        }
+        sl
+    };
+    let mut slices = build_damage_slices(&raw_elem_min, &raw_elem_max, &agg.conversions, &agg.gain_as_extra);
+    let mut base_flat_avg: f64 = slices.iter().map(|(_, _, mn, mx)| (mn + mx) / 2.0).sum();
 
     // =========================================================================
     // C. 全域共用乘區：More（輔助 + 基礎 + 主屬性）、Taken、Crit、Double、Speed
@@ -5000,17 +6043,44 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         });
     }
     for (idx, m) in ctx.main_skill.support_more_multipliers_pct.iter().enumerate() {
-        global_more_factor *= (1.0 + m / 100.0).max(0.0);
         let sup_name = ctx
             .main_skill
             .support_names
             .get(idx)
             .cloned()
             .unwrap_or_else(|| format!("輔助槽 #{}", idx + 1));
+        let sup_tags = FULL_SUPPORT_SKILLS
+            .iter()
+            .find(|s| s.name == sup_name)
+            .map(|s| s.tags)
+            .unwrap_or("");
+        let is_star_tier_sup = sup_name.contains("（華貴）") || sup_name.contains("（崇高）");
+        let sup_lv_bonus = if is_star_tier_sup {
+            0
+        } else {
+            compute_support_skill_level_bonus(sup_tags, &agg)
+        };
+        // 碎冰刺擊：冰裂（崇高）原預設 81.2% 將「額外 +20% 傷害」與「擊中冰封敵人時，額外 +51% 幻影傷害」合併；
+        // 改為拆離：本體與幻影共通吃 +20%，額外 +51% 幻影傷害移至影襲幻影獨立乘區（冰封時觸發），避免重複計算。
+        let is_ice_shatter_sublime = sup_name == "碎冰刺擊：冰裂（崇高）" && *m > 25.0;
+        let base_m = if is_ice_shatter_sublime { 20.0 } else { *m };
+        let eff_m = if sup_lv_bonus != 0 && base_m > 0.0 && !is_ice_shatter_sublime {
+            base_m * (1.0 + 0.025 * (sup_lv_bonus as f64)).max(0.20)
+        } else {
+            base_m
+        };
+        global_more_factor *= (1.0 + eff_m / 100.0).max(0.0);
+        let detail = if is_ice_shatter_sublime {
+            "碎冰刺擊：冰裂（崇高）基礎額外 +20.0% 傷害（幻影額外 +51% 移至影襲幻影乘區結算）".to_string()
+        } else if sup_lv_bonus != 0 && base_m > 0.0 {
+            format!("{} ({:+.1}%，輔助等級 {:+} → {:+.1}%)", sup_name, base_m, sup_lv_bonus, eff_m)
+        } else {
+            format!("{} ({:+.1}%)", sup_name, eff_m)
+        };
         agg.sources.more.push(BucketSourceItem {
             source: format!("輔助技能:{}", sup_name),
-            detail: format!("{} ({:+.1}%)", sup_name, m),
-            value_text: format!("×{:.3}", (1.0 + m / 100.0).max(0.0)),
+            detail,
+            value_text: format!("×{:.3}", (1.0 + eff_m / 100.0).max(0.0)),
         });
     }
     if main_skill_effective_level > 20 {
@@ -5809,9 +6879,274 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         }
     }
 
-    // Taken（敵人承受傷害）
-    let total_taken_pct = ctx.baseline.taken_damage_pct + agg.taken_pct;
-    let taken_factor = (1.0 + total_taken_pct / 100.0).max(0.0);
+    // 核心天賦【神機妙算】（異度稜鏡／神格石板）：
+    // - 每裝備一個主動激發技能，額外 +13% 法術傷害（疊乘；無垢之刃/月華斬亦作用於攻擊）
+    // - 每裝備一個主動詛咒技能，+6% 元素和腐蝕抗性穿透、+6% 護甲減傷穿透
+    // - 每裝備一個主動防護技能，額外 +13% 最大魔力（疊乘）
+    // - 每裝備一個主動位移技能，額外 +13% 施法速度（疊乘）
+    if all_active_texts.iter().any(|b| {
+        b.contains("神機妙算")
+            || (b.contains("每裝備一個主動激發技能") && b.contains("每裝備一個主動防護技能"))
+    }) {
+        let mut empower_cnt = 0usize;
+        let mut curse_cnt = 0usize;
+        let mut defensive_cnt = 0usize;
+        let mut mobility_cnt = 0usize;
+        for act in &ctx.active_skills {
+            if !act.enabled || act.name.trim().is_empty() {
+                continue;
+            }
+            if let Some(entry) = FULL_ACTIVE_SKILLS.iter().find(|e| e.name == act.name.trim()) {
+                if entry.tags.contains("激發") {
+                    empower_cnt += 1;
+                }
+                if entry.tags.contains("詛咒") {
+                    curse_cnt += 1;
+                }
+                if entry.tags.contains("防護") {
+                    defensive_cnt += 1;
+                }
+                if entry.tags.contains("位移") {
+                    mobility_cnt += 1;
+                }
+            }
+        }
+        if empower_cnt > 0 && (skill.is_spell || skill.spell_dmg_applies_to_attack) {
+            for _ in 0..empower_cnt {
+                agg.more_mods.push(ElemModEntry {
+                    elem_mask: 0x1F,
+                    value_pct: 13.0,
+                    group_key: None,
+                });
+            }
+            let mult = 1.13_f64.powi(empower_cnt as i32);
+            agg.sources.more.push(BucketSourceItem {
+                source: "神機妙算".to_string(),
+                detail: format!("主動激發技能 ×{}：每裝備 1 個額外 +13% 法術傷害（疊乘）", empower_cnt),
+                value_text: format!("×{:.3} (+{:.1}%)", mult, (mult - 1.0) * 100.0),
+            });
+            agg.active_affix_count += 1;
+        }
+        if curse_cnt > 0 {
+            let pen = 6.0 * (curse_cnt as f64);
+            agg.pen_elem[ElemIdx::Fire as usize] += pen;
+            agg.pen_elem[ElemIdx::Cold as usize] += pen;
+            agg.pen_elem[ElemIdx::Lightning as usize] += pen;
+            agg.pen_elem[ElemIdx::Erosion as usize] += pen;
+            agg.pen_armor_pct += pen;
+            agg.sources.penetration.push(BucketSourceItem {
+                source: "神機妙算".to_string(),
+                detail: format!(
+                    "主動詛咒技能 ×{}：+{:.0}% 元素和腐蝕抗性穿透、+{:.0}% 護甲減傷穿透",
+                    curse_cnt, pen, pen
+                ),
+                value_text: format!("+{:.0}% 穿透", pen),
+            });
+            agg.active_affix_count += 1;
+        }
+        if defensive_cnt > 0 {
+            for _ in 0..defensive_cnt {
+                agg.mana_more.push(13.0);
+            }
+            let mult = 1.13_f64.powi(defensive_cnt as i32);
+            push_stat_src(
+                &mut agg,
+                "最大魔力",
+                "神機妙算",
+                &format!("主動防護技能 ×{}：每裝備 1 個額外 +13% 最大魔力（疊乘）", defensive_cnt),
+                format!("×{:.3}", mult),
+            );
+            agg.active_affix_count += 1;
+        }
+        if mobility_cnt > 0 {
+            for _ in 0..mobility_cnt {
+                agg.cast_speed_more_pct.push(13.0);
+                if skill.is_spell {
+                    agg.more_speed_pct.push(13.0);
+                }
+            }
+            let mult = 1.13_f64.powi(mobility_cnt as i32);
+            if skill.is_spell {
+                agg.sources.speed.push(BucketSourceItem {
+                    source: "神機妙算".to_string(),
+                    detail: format!("主動位移技能 ×{}：每裝備 1 個額外 +13% 施法速度（疊乘）", mobility_cnt),
+                    value_text: format!("×{:.3} 額外速", mult),
+                });
+            }
+            push_stat_src(
+                &mut agg,
+                "攻擊與施法速度",
+                "神機妙算",
+                &format!("主動位移技能 ×{}：每裝備 1 個額外 +13% 施法速度（疊乘）", mobility_cnt),
+                format!("×{:.3} (More)", mult),
+            );
+            agg.active_affix_count += 1;
+        }
+    }
+
+    // 冰結 (Frostbite) 與 冰封 (Freeze) 計算（依火炬編年史 TLIDB SS11–SS14 官方規則）：
+    // - 基礎冰結值 = 10，預設上限 120（冰結之心·雪上加霜可突破至 150 / 200）
+    // - 每有 1 點冰結值，敵人額外 +1% 受到的冰冷傷害（受 冰結效果 Inc/More 放大）
+    // - 冰結值達到 100 點時，進入【冰封】狀態
+    static FROSTBITE_MAX_RE: OnceLock<Regex> = OnceLock::new();
+    let frostbite_max_re = FROSTBITE_MAX_RE.get_or_init(|| {
+        Regex::new(r"([+-]?\s*\d+(?:\.\d+)?)\s*冰結值\s*上限").unwrap()
+    });
+    static FROSTBITE_EFF_RE: OnceLock<Regex> = OnceLock::new();
+    let frostbite_eff_re = FROSTBITE_EFF_RE.get_or_init(|| {
+        Regex::new(r"(額外\s*)?([+-]?\s*\d+(?:\.\d+)?)\s*%\s*冰結效果").unwrap()
+    });
+    let mut cannot_frostbite = false;
+    let mut frostbite_hard_cap = 120.0_f64;
+    let mut frostbite_max_bonus = 0.0_f64;
+    let mut frostbite_eff_inc_pct = 0.0_f64;
+    let mut frostbite_eff_more_mult = 1.0_f64;
+    let mut has_explicit_frostbite_source = false;
+    let mut has_prophet_dirge_fb = false;
+
+    for block in &all_active_texts {
+        if block.contains("無法造成冰結") || block.contains("无法造成冰结") {
+            cannot_frostbite = true;
+        }
+        if block.contains("冰結值可以突破最大上限") || block.contains("冰結值可突破最大上限") {
+            if block.contains("200") {
+                frostbite_hard_cap = frostbite_hard_cap.max(200.0);
+            } else if block.contains("150") {
+                frostbite_hard_cap = frostbite_hard_cap.max(150.0);
+            }
+        }
+        if block.contains("施加冰結")
+            || block.contains("造成冰結")
+            || block.contains("使敵人冰結")
+            || block.contains("敵人被冰結")
+            || block.contains("冰結機率")
+            || block.contains("凍傷")
+            || block.contains("凜冽冰凍")
+            || block.contains("先知的悼言")
+            || block.contains("冰結之心")
+        {
+            has_explicit_frostbite_source = true;
+        }
+        if block.contains("先知的悼言") && block.contains("冰結值上限") {
+            has_prophet_dirge_fb = true;
+        }
+        for line in block.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if !trimmed.contains("每有") && !trimmed.contains("每造成") {
+                for caps in frostbite_max_re.captures_iter(trimmed) {
+                    if let Ok(v) = caps[1].replace(' ', "").parse::<f64>() {
+                        frostbite_max_bonus += v;
+                    }
+                }
+            }
+            for caps in frostbite_eff_re.captures_iter(trimmed) {
+                if let Ok(v) = caps[2].replace(' ', "").parse::<f64>() {
+                    if caps.get(1).is_some() {
+                        frostbite_eff_more_mult *= (1.0 + v / 100.0).max(0.0);
+                    } else {
+                        frostbite_eff_inc_pct += v;
+                    }
+                }
+            }
+        }
+    }
+    for act in &ctx.active_skills {
+        if act.enabled
+            && (act.name.contains("寒霜地面")
+                || act.name.contains("冰環術")
+                || act.name.contains("極寒衝擊")
+                || act.name.contains("冰錐術"))
+        {
+            has_explicit_frostbite_source = true;
+        }
+        if act.enabled {
+            for s in act.supports.iter().flatten() {
+                if s.name.contains("凜冽冰凍") {
+                    has_explicit_frostbite_source = true;
+                }
+            }
+        }
+    }
+    for p in &ctx.passive_skills {
+        if p.enabled && p.name.contains("寒冰貫注") {
+            has_explicit_frostbite_source = true;
+        }
+    }
+    if has_prophet_dirge_fb {
+        let mut elem_types = 0usize;
+        for e in ElemIdx::ALL {
+            if slices.iter().any(|(fe, _, mn, mx)| *fe == e && (mn + mx) > 0.0) {
+                elem_types += 1;
+            }
+        }
+        frostbite_max_bonus += (elem_types.max(1) as f64) * 20.0;
+    }
+
+    let has_cold_output = skill.primary_elem == ElemIdx::Cold
+        || slices.iter().any(|(e, _, mn, mx)| *e == ElemIdx::Cold && (mn + mx) > 0.0);
+    let frostbite_rating = (10.0 + frostbite_max_bonus).clamp(0.0, frostbite_hard_cap);
+    let frostbite_active = !cannot_frostbite
+        && (has_explicit_frostbite_source || (frostbite_max_bonus > 0.0 && has_cold_output));
+    let freeze_active = frostbite_active && frostbite_rating >= 100.0;
+    let frostbite_effect_mult =
+        (1.0 + frostbite_eff_inc_pct / 100.0).max(0.0) * frostbite_eff_more_mult;
+    let frostbite_effect_pct = (frostbite_effect_mult - 1.0) * 100.0;
+    let frostbite_cold_taken_pct = if frostbite_active {
+        frostbite_rating * frostbite_effect_mult
+    } else {
+        0.0
+    };
+
+    if frostbite_cold_taken_pct > 0.0 {
+        let freeze_note = if freeze_active { "；已觸發【冰封】" } else { "" };
+        agg.sources.taken.push(BucketSourceItem {
+            source: "冰結 (Frostbite)".to_string(),
+            detail: format!(
+                "冰結值 {:.0}/{:.0} × 冰結效果 {:.0}%（僅作用於冰冷傷害{}）",
+                frostbite_rating,
+                frostbite_hard_cap,
+                frostbite_effect_mult * 100.0,
+                freeze_note
+            ),
+            value_text: format!("+{:.1}% 冰冷承傷", frostbite_cold_taken_pct),
+        });
+    }
+    // 碎冰刺擊技能內建冰結連動（依火炬編年史 TLIDB）：
+    // - 擊中至少擁有 30 點冰結值的敵人時，額外 +10% 傷害
+    // - 擊中至少擁有 60 點冰結值的敵人時，+1 投射物（且每 +1 投射物額外 +8% 傷害）
+    if frostbite_active && ctx.main_skill.name.contains("碎冰刺擊") {
+        if frostbite_rating >= 30.0 {
+            agg.more_mods.push(ElemModEntry {
+                elem_mask: 0x1F,
+                value_pct: 10.0,
+                group_key: Some("frost_spike_fb_30".to_string()),
+            });
+            agg.sources.more.push(BucketSourceItem {
+                source: "主技能:碎冰刺擊".to_string(),
+                detail: format!("敵人冰結值 {:.0} ≥ 30：額外 +10% 傷害", frostbite_rating),
+                value_text: "×1.100 (+10.0%)".to_string(),
+            });
+        }
+        if frostbite_rating >= 60.0 {
+            agg.projectile_count += 1;
+            agg.more_mods.push(ElemModEntry {
+                elem_mask: 0x1F,
+                value_pct: 8.0,
+                group_key: Some("frost_spike_fb_60_proj".to_string()),
+            });
+            agg.sources.more.push(BucketSourceItem {
+                source: "主技能:碎冰刺擊".to_string(),
+                detail: format!("敵人冰結值 {:.0} ≥ 60：+1 投射物（每 +1 投射物額外 +8% 傷害）", frostbite_rating),
+                value_text: "×1.080 (+8.0%)".to_string(),
+            });
+        }
+    }
+
+    // Taken（敵人承受傷害：全域 Taken + 冰結專屬冰冷承傷於分切片套用）
+    let base_taken_pct = ctx.baseline.taken_damage_pct + agg.taken_pct;
 
     // Crit（火炬編年史：
     //       法術技能初始暴擊值為 500；攻擊技能基礎暴擊值取主手武器暴擊值（含武器底材與「該裝備攻擊暴擊值」本地詞條）；
@@ -6518,7 +7853,141 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
             * product_more(&agg.evasion_more))
             .max(0.0);
 
-        // 套用次階段動態縮放（護甲/閃避/生命/護盾/魔力/封印生命/技能等級/角色等級）
+        // 預估「最近 4 秒實戰永續消耗魔力／生命」（供冰川魔盾、暴君的鐵腕、生息代償、舞鋒者的雙指、冥河潮汐、甦醒頭顱等動態堆傷）
+        let (recent_4s_mana_spent, recent_4s_life_spent) = {
+            let mut pre_sup_mult = 1.0_f64;
+            let mut pre_bm_sup = false;
+            let mut pre_trig_sup = false;
+            if let Some(slot0) = ctx.active_skills.first() {
+                for sup in slot0.supports.iter().flatten() {
+                    if sup.name.trim().is_empty() {
+                        continue;
+                    }
+                    let ns = sup.name.trim().replace(' ', "");
+                    if ns.contains("耗能轉化") || ns.contains("耗能转化") {
+                        pre_bm_sup = true;
+                    }
+                    let desc = FULL_SUPPORT_SKILLS
+                        .iter()
+                        .find(|s| s.name == sup.name.trim())
+                        .map(|s| s.desc)
+                        .unwrap_or(&sup.desc);
+                    // 觸媒：靜止 / 觸媒：靜止攻擊 / 觸媒：止步攻擊 是「一直保持使用」被輔助技能（正常消耗資源並觸發使用詞綴），並非無視魔力的「觸發」
+                    let is_auto_use_medium = ns.contains("觸媒：靜止")
+                        || ns.contains("觸媒:靜止")
+                        || ns.contains("觸媒：止步攻擊")
+                        || ns.contains("觸媒:止步攻擊");
+                    if !is_auto_use_medium
+                        && (ns.contains("暴擊時釋放")
+                            || ns.contains("擊中時釋放")
+                            || ns.contains("引導時釋放")
+                            || ns.contains("移動時釋放")
+                            || ns.contains("受傷時釋放")
+                            || ns.contains("釋放時觸發")
+                            || ns.contains("自動觸發")
+                            || ns.contains("触发")
+                            || ns.contains("觸發")
+                            || (ns.contains("觸媒") && desc.contains("觸發被輔助技能")))
+                    {
+                        pre_trig_sup = true;
+                    }
+                    let sp = support_level_seal_and_aura_params(&sup.name, sup.level, desc, 1);
+                    pre_sup_mult *= sp.cost_mult;
+                }
+            }
+            let pre_base_cost = if skill.is_spell {
+                if skill.tags_display.contains("引導") {
+                    8.0
+                } else {
+                    (14.0 + ((main_skill_effective_level as f64) - 20.0).max(-10.0) * 0.35).max(4.0)
+                }
+            } else {
+                (10.0 + ((main_skill_effective_level as f64) - 20.0).max(-10.0) * 0.25).max(3.0)
+            };
+            let pre_cost_mult = pre_sup_mult
+                * (1.0 + agg.mana_cost_inc_pct / 100.0).max(0.1)
+                * product_more(&agg.mana_cost_more_pct);
+            let pre_total_cast = agg
+                .mana_cost_fixed_override
+                .unwrap_or_else(|| (pre_base_cost * pre_cost_mult + agg.mana_cost_flat_add).max(0.0));
+            let pre_conv = if pre_bm_sup {
+                1.0
+            } else {
+                agg.mana_cost_to_life_pct.clamp(0.0, 100.0) / 100.0
+            };
+            let pre_is_trig = auto_spell_burst_active || pre_trig_sup;
+            let pre_mana_cast = (pre_total_cast * (1.0 - pre_conv)
+                + pre_mana * (agg.extra_mana_cost_pct_max / 100.0))
+            .max(0.0);
+            let pre_life_cast = (pre_total_cast * pre_conv
+                + pre_life * (agg.extra_life_cost_pct_max / 100.0))
+            .max(0.0);
+            let pre_casts_sec = if auto_spell_burst_active {
+                (sb_casts_per_sec / (1.0 + spell_burst_max as f64)).max(0.0)
+            } else {
+                effective_speed.max(0.0)
+            };
+            let pre_boiling: f64 = ctx
+                .active_skills
+                .iter()
+                .filter(|a| a.enabled && a.name.contains("魔力沸騰"))
+                .map(|_| 8.0)
+                .sum();
+            let pre_mana_sec = pre_mana_cast * pre_casts_sec
+                + pre_mana * ((agg.extra_mana_drain_pct_sec + pre_boiling) / 100.0);
+            let pre_life_sec = pre_life_cast * pre_casts_sec
+                + pre_life * (agg.extra_life_drain_pct_sec / 100.0);
+            // 編年史官方公式：角色初始每秒自然恢復 7 魔力 + 1.75% 最大魔力（魔源等光環已透過 passive_skills 進入 agg）
+            let pre_mana_rec = ((7.0
+                + pre_mana * (0.0175 + agg.mana_regen_pct_sec / 100.0)
+                + agg.mana_regen_flat_sec)
+                * (1.0 + agg.mana_regen_speed_inc / 100.0).max(0.0)
+                + (agg.mana_on_hit_flat + pre_mana * (agg.mana_on_hit_pct / 100.0)) * pre_casts_sec
+                + agg.mana_on_hit_icd_flat_sec
+                + pre_mana * (agg.mana_on_hit_icd_pct_sec / 100.0))
+            .max(0.0);
+            let pre_life_rec = ((pre_life * (agg.life_regen_pct_sec / 100.0) + agg.life_regen_flat_sec)
+                * (1.0 + agg.life_regen_speed_inc / 100.0).max(0.0)
+                + (if agg.life_return_inc > 0.0 {
+                    pre_life * 0.10 * (1.0 + agg.life_return_inc / 100.0)
+                } else {
+                    0.0
+                })
+                + (agg.life_on_hit_flat + pre_life * (agg.life_on_hit_pct / 100.0)) * pre_casts_sec
+                + agg.life_on_hit_icd_flat_sec
+                + pre_life * (agg.life_on_hit_icd_pct_sec / 100.0))
+            .max(0.0);
+            let pre_unsealed_mana = (pre_mana * (1.0 - total_sealed_mana_pct / 100.0).max(0.0)).max(0.0);
+            let pre_unsealed_life = (pre_life * (1.0 - total_sealed_life_pct / 100.0).max(0.0)).max(0.0);
+            // 若帶有「施放核心技能時，消耗 X% 當前魔力」，不會導致卡招，但會把穩態每秒實際耗魔推升至每秒回魔上限（受滿藍單次上限約束）
+            let pre_cur_mana_burn_sec = if agg.extra_mana_cost_pct_cur > 1e-4 && pre_casts_sec > 0.0 {
+                pre_unsealed_mana * (agg.extra_mana_cost_pct_cur / 100.0) * pre_casts_sec
+            } else {
+                0.0
+            };
+            let pre_total_mana_demand_sec = pre_mana_sec + pre_cur_mana_burn_sec;
+            let eff_mana_sec = if pre_is_trig {
+                pre_total_mana_demand_sec
+            } else if pre_mana_cast > pre_unsealed_mana + 1e-6 && pre_mana_cast > 0.0 {
+                0.0
+            } else if pre_total_mana_demand_sec > pre_mana_rec {
+                pre_mana_rec
+            } else {
+                pre_total_mana_demand_sec
+            };
+            let eff_life_sec = if pre_life_cast >= pre_unsealed_life && pre_life_cast > 0.0 {
+                0.0
+            } else if pre_life_sec > pre_life_rec {
+                pre_life_rec
+            } else {
+                pre_life_sec
+            };
+            // 4 秒「最近」視窗內實際可消耗量（含起始滿資源池可支應的一次性爆發上限）
+            (eff_mana_sec * 4.0, eff_life_sec * 4.0)
+        };
+
+        // 套用次階段動態縮放（護甲/閃避/生命/護盾/魔力/封印生命/最近 4 秒消耗/技能等級/角色等級）
+        let pre_post_flat = agg.added_flat;
         apply_post_stat_scaling_lines(
             &mut agg,
             &skill,
@@ -6529,8 +7998,53 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
             pre_evasion,
             total_sealed_life_pct,
             total_sealed_mana_pct,
+            recent_4s_mana_spent,
+            recent_4s_life_spent,
             main_skill_effective_level as i32,
         );
+        // 同步後置動態縮放新增的附加點傷（如冰川魔盾「最近每消耗魔力附加物理點傷」、每擁有生命/魔力附加點傷等）進傷害切片與面板
+        let mut post_flat_changed = false;
+        for e in ElemIdx::ALL {
+            let idx = e as usize;
+            let d_mn = agg.added_flat[idx].0 - pre_post_flat[idx].0;
+            let d_mx = agg.added_flat[idx].1 - pre_post_flat[idx].1;
+            if d_mn.abs() > 1e-6 || d_mx.abs() > 1e-6 {
+                let scaled_mn = d_mn * effective_added_dmg_eff;
+                let scaled_mx = d_mx * effective_added_dmg_eff;
+                raw_elem_min[idx] += scaled_mn;
+                raw_elem_max[idx] += scaled_mx;
+                total_added_flat_avg += (scaled_mn + scaled_mx) / 2.0;
+                post_flat_changed = true;
+            }
+        }
+        if post_flat_changed {
+            slices = build_damage_slices(&raw_elem_min, &raw_elem_max, &agg.conversions, &agg.gain_as_extra);
+            base_flat_avg = slices.iter().map(|(_, _, mn, mx)| (mn + mx) / 2.0).sum();
+        }
+
+        // 甦醒頭顱等「如果最近消耗了 X% 以上最大生命，攻擊技能 +Y% 護甲減傷穿透」條件自動判定
+        static RECENT_LIFE_PEN_RE: OnceLock<Regex> = OnceLock::new();
+        let recent_life_pen_re = RECENT_LIFE_PEN_RE.get_or_init(|| {
+            Regex::new(r"如果最近消耗了\s*(\d+(?:\.\d+)?)%\s*以上最大生命[，,]\s*(?:攻擊技能)?\s*\+?(\d+(?:\.\d+)?)%\s*護甲減傷穿透").unwrap()
+        });
+        if !skill.is_spell && pre_life > 0.0 {
+            for block in &all_active_texts {
+                if let Some(caps) = recent_life_pen_re.captures(block) {
+                    let req_pct = caps[1].parse::<f64>().unwrap_or(120.0);
+                    let pen_v = caps[2].parse::<f64>().unwrap_or(0.0);
+                    if pen_v > 0.0 && recent_4s_life_spent >= pre_life * (req_pct / 100.0) {
+                        agg.pen_armor_pct += pen_v;
+                        push_stat_src(
+                            &mut agg,
+                            "護甲減傷穿透",
+                            "甦醒頭顱/耗血門檻",
+                            &format!("最近 4 秒耗血 {:.0} >= {:.0}% 最大生命", recent_4s_life_spent, req_pct),
+                            format!("+{:.1}% 護甲穿透", pen_v),
+                        );
+                    }
+                }
+            }
+        }
 
         // 1) 狂風（Gale）：對投射物速度加成（僅 Inc%）的 60% 同樣作用於對投射物傷害的額外加成（More%），全域限生效 1 次
         static GALE_RATIO_RE: OnceLock<Regex> = OnceLock::new();
@@ -6757,6 +8271,8 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
     // =========================================================================
     let mut weighted_inc_sum = 0.0;
     let mut weighted_more_sum = 0.0;
+    let mut weighted_taken_pct_sum = 0.0;
+    let mut weighted_taken_factor_sum = 0.0;
     let mut weighted_res_factor_sum = 0.0;
     let mut weighted_pen_sum = 0.0;
     let mut pre_global_hit_sum = 0.0;
@@ -6791,6 +8307,15 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
             slice_more_factor *= (1.0 + sum_pct / 100.0).max(0.0);
         }
 
+        // Taken（敵人承受傷害：全域 Taken + 冰結專屬冰冷額外承傷）
+        let slice_taken_pct = base_taken_pct
+            + if *final_elem == ElemIdx::Cold {
+                frostbite_cold_taken_pct
+            } else {
+                0.0
+            };
+        let slice_taken_factor = (1.0 + slice_taken_pct / 100.0).max(0.0);
+
         // 抗性、護甲減傷與穿透（依火炬編年史 TLIDB 官方公式，人物與敵人相同算法）：
         // - 物理擊中：受敵人護甲減傷（有效率 100%）影響，並扣除護甲減傷穿透
         // - 非物理擊中（火/冰/電/腐蝕）：獨立受「元素/腐蝕抗性（扣對應抗性穿透）」×「護甲減傷 × 非物理護甲有效率(預設 0.6)（扣護甲減傷穿透）」影響
@@ -6809,20 +8334,24 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
             (eff_pen, res_mult * armor_mult)
         };
 
-        let slice_mult = slice_inc_factor * slice_more_factor * res_factor;
+        let slice_mult = slice_inc_factor * slice_more_factor * slice_taken_factor * res_factor;
         pre_global_hit_min += mn * slice_mult;
         pre_global_hit_max += mx * slice_mult;
         pre_global_hit_sum += amt * slice_mult;
         weighted_inc_sum += amt * slice_inc_pct;
         weighted_more_sum += amt * slice_more_factor;
+        weighted_taken_pct_sum += amt * slice_taken_pct;
+        weighted_taken_factor_sum += amt * slice_taken_factor;
         weighted_res_factor_sum += amt * res_factor;
         weighted_pen_sum += amt * pen_pct;
     }
 
-    let (eff_inc_pct, eff_more_factor, eff_res_factor, eff_pen_pct) = if base_flat_avg > 0.0 {
+    let (eff_inc_pct, eff_more_factor, eff_taken_pct, eff_taken_factor, eff_res_factor, eff_pen_pct) = if base_flat_avg > 0.0 {
         (
             weighted_inc_sum / base_flat_avg,
             weighted_more_sum / base_flat_avg,
+            weighted_taken_pct_sum / base_flat_avg,
+            weighted_taken_factor_sum / base_flat_avg,
             weighted_res_factor_sum / base_flat_avg,
             weighted_pen_sum / base_flat_avg,
         )
@@ -6860,7 +8389,14 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         for sum_pct in grouped_more.values() {
             fallback_more *= (1.0 + sum_pct / 100.0).max(0.0);
         }
-        (fallback_inc, fallback_more, fallback_res, fallback_pen)
+        let fallback_taken_pct = base_taken_pct
+            + if skill.primary_elem == ElemIdx::Cold {
+                frostbite_cold_taken_pct
+            } else {
+                0.0
+            };
+        let fallback_taken_factor = (1.0 + fallback_taken_pct / 100.0).max(0.0);
+        (fallback_inc, fallback_more, fallback_taken_pct, fallback_taken_factor, fallback_res, fallback_pen)
     };
     let eff_inc_factor = (1.0 + eff_inc_pct / 100.0).max(0.0);
     let eff_enemy_res_pct = ctx.baseline.enemy_resistance_pct - eff_pen_pct;
@@ -6917,12 +8453,132 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         }
     };
 
+    // 影襲（Shadow Strike）幻影數量與幻影傷害結算（依官方 TLIDB 規則）：
+    // - 初始幻影數量為 0；每個幻影使用相同攻擊技能，且與本體傷害各自獨立
+    // - 單目標散彈衰減：首隻幻影 100%，第 2 隻起每隻額外 -70%（即 30%）
+    // - 本體 + 幻影合計倍率 = 1.0 + [min(N, 1) + max(N - 1, 0) × 0.30] × M_幻影
+    let shadow_strike_phantom_mult = if skill.tags_display.contains("影襲") {
+        static PHANTOM_PROB_CNT_RE: OnceLock<Regex> = OnceLock::new();
+        let phantom_prob_cnt_re = PHANTOM_PROB_CNT_RE.get_or_init(|| {
+            Regex::new(r"有\s*(\d+(?:\.\d+)?)%\s*[機机]率\s*\+?(\d+(?:\.\d+)?)\s*幻影[數数]量").unwrap()
+        });
+        static PHANTOM_CNT_RE: OnceLock<Regex> = OnceLock::new();
+        let phantom_cnt_re = PHANTOM_CNT_RE.get_or_init(|| {
+            Regex::new(r"([+-]?\s*\d+(?:\.\d+)?)\s*幻影[數数]量").unwrap()
+        });
+        static PHANTOM_MORE_RE: OnceLock<Regex> = OnceLock::new();
+        let phantom_more_re = PHANTOM_MORE_RE.get_or_init(|| {
+            Regex::new(r"(?:額外|额外)\s*([+-]?\s*\d+(?:\.\d+)?)%\s*幻影[傷伤]害").unwrap()
+        });
+        static PHANTOM_INC_RE: OnceLock<Regex> = OnceLock::new();
+        let phantom_inc_re = PHANTOM_INC_RE.get_or_init(|| {
+            Regex::new(r"(?:^|[；;，,\n\s])([+-]?\d+(?:\.\d+)?)%\s*幻影[傷伤]害").unwrap()
+        });
+
+        let mut phantom_count = 0.0_f64;
+        let mut phantom_inc_pct = 0.0_f64;
+        let mut phantom_more_list: Vec<f64> = Vec::new();
+
+        // 1) 主技能串聯輔助（如惑影重重 +2 幻影數量、碎冰刺擊：冰裂（崇高）冰封時額外 +51% 幻影傷害）
+        for (idx, sup_name) in ctx.main_skill.support_names.iter().enumerate() {
+            if sup_name == "碎冰刺擊：冰裂（崇高）" {
+                if freeze_active {
+                    let raw_m = ctx
+                        .main_skill
+                        .support_more_multipliers_pct
+                        .get(idx)
+                        .copied()
+                        .unwrap_or(81.2);
+                    let ph_more = if raw_m > 25.0 {
+                        (((1.0 + raw_m / 100.0) / 1.20) - 1.0) * 100.0
+                    } else {
+                        51.0
+                    };
+                    phantom_more_list.push(ph_more);
+                }
+                continue;
+            }
+            if let Some(entry) = FULL_SUPPORT_SKILLS.iter().find(|s| s.name == sup_name.as_str()) {
+                for seg in entry.desc.split(|c| c == '；' || c == ';' || c == '\n') {
+                    let seg = seg.trim();
+                    if let Some(caps) = phantom_cnt_re.captures(seg) {
+                        if let Ok(v) = caps[1].replace(' ', "").parse::<f64>() {
+                            phantom_count += v;
+                        }
+                    }
+                    if let Some(caps) = phantom_more_re.captures(seg) {
+                        if let Ok(v) = caps[1].replace(' ', "").parse::<f64>() {
+                            phantom_more_list.push(v);
+                        }
+                    } else if let Some(caps) = phantom_inc_re.captures(seg) {
+                        if let Ok(v) = caps[1].parse::<f64>() {
+                            phantom_inc_pct += v;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2) 裝備 / 天賦 / 石板 / 稜鏡 / 自訂詞條中的幻影數量與幻影傷害
+        for block in &all_active_texts {
+            for seg in block.split(|c| c == '；' || c == ';' || c == '\n') {
+                let seg = seg.trim();
+                if !seg.contains("幻影") {
+                    continue;
+                }
+                if let Some(caps) = phantom_prob_cnt_re.captures(seg) {
+                    if let (Ok(prob), Ok(cnt)) = (caps[1].parse::<f64>(), caps[2].parse::<f64>()) {
+                        phantom_count += (prob / 100.0).clamp(0.0, 1.0) * cnt;
+                    }
+                } else if let Some(caps) = phantom_cnt_re.captures(seg) {
+                    if let Ok(v) = caps[1].replace(' ', "").parse::<f64>() {
+                        phantom_count += v;
+                    }
+                }
+                if let Some(caps) = phantom_more_re.captures(seg) {
+                    if let Ok(v) = caps[1].replace(' ', "").parse::<f64>() {
+                        phantom_more_list.push(v);
+                    }
+                } else if let Some(caps) = phantom_inc_re.captures(seg) {
+                    if let Ok(v) = caps[1].parse::<f64>() {
+                        phantom_inc_pct += v;
+                    }
+                }
+            }
+        }
+
+        let phantom_count = phantom_count.max(0.0);
+        if phantom_count > 1e-4 {
+            let phantom_dmg_mult =
+                (1.0 + phantom_inc_pct / 100.0).max(0.0) * product_more(&phantom_more_list);
+            let phantom_hit_equiv = if phantom_count <= 1.0 {
+                phantom_count
+            } else {
+                1.0 + (phantom_count - 1.0) * 0.30
+            };
+            let total_mult = 1.0 + phantom_hit_equiv * phantom_dmg_mult;
+            agg.sources.more.push(BucketSourceItem {
+                source: "影襲·幻影".to_string(),
+                detail: format!(
+                    "{:.2} 隻幻影（首隻 100% + 後續 30% 散彈衰減 = 等價 {:.2} 隻）× 幻影傷害倍率 ×{:.3} + 本體 1.0",
+                    phantom_count, phantom_hit_equiv, phantom_dmg_mult
+                ),
+                value_text: format!("×{:.3} (+{:.1}%)", total_mult, (total_mult - 1.0) * 100.0),
+            });
+            total_mult
+        } else {
+            1.0
+        }
+    } else {
+        1.0
+    };
+
     let hit_count_per_cast = ctx.main_skill.hit_count_per_cast.max(1);
     let avg_hit = pre_global_hit_sum
-        * taken_factor
         * crit_factor
         * double_damage_factor
-        * lucky_damage_mult;
+        * lucky_damage_mult
+        * shadow_strike_phantom_mult;
     let dps_effective_speed = if auto_spell_burst_active {
         sb_casts_per_sec
     } else {
@@ -6992,7 +8648,7 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
             } else {
                 1.0
             };
-            pre_global_hit_sum * dot_inc_mult * dot_more_mult * taken_factor * affliction_mult * reap_mult
+            pre_global_hit_sum * dot_inc_mult * dot_more_mult * affliction_mult * reap_mult
         } else {
             0.0
         }
@@ -7366,8 +9022,22 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
 
     let mut enemy_debuffs = Vec::new();
     enemy_debuffs.extend(auto_curse_notes);
-    if total_taken_pct.abs() > 0.05 {
-        enemy_debuffs.push(format!("敵人承受 {:+.1}% 傷害", total_taken_pct));
+    if frostbite_active {
+        let freeze_tag = if freeze_active { "，已觸發【冰封】" } else { "" };
+        enemy_debuffs.push(format!(
+            "冰結：冰結值 {:.0}/{:.0}（冰冷額外承傷 {:+.1}%{}）",
+            frostbite_rating, frostbite_hard_cap, frostbite_cold_taken_pct, freeze_tag
+        ));
+    } else if cannot_frostbite {
+        enemy_debuffs.push("冰結：無法造成冰結（裝備/天賦限制）".to_string());
+    } else if frostbite_max_bonus > 0.0 {
+        enemy_debuffs.push(format!(
+            "冰結：上限 {:.0}/{:.0}（尚未觸發：需冰冷傷害或施加冰結來源）",
+            frostbite_rating, frostbite_hard_cap
+        ));
+    }
+    if base_taken_pct.abs() > 0.05 {
+        enemy_debuffs.push(format!("敵人承受 {:+.1}% 傷害", base_taken_pct));
     }
     if agg.pen_elem[ElemIdx::Fire as usize] > 0.0 {
         enemy_debuffs.push(format!("火焰抗性穿透 +{:.1}%", agg.pen_elem[ElemIdx::Fire as usize]));
@@ -7389,6 +9059,219 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         effective_speed
     } else {
         0.0
+    };
+
+    // 11. 消耗流派（耗血 / 萬藍）資源收支計算
+    let unsealed_life = (final_life * (1.0 - total_sealed_life_pct / 100.0).max(0.0)).round();
+    let unsealed_mana = (final_mana * (1.0 - total_sealed_mana_pct / 100.0).max(0.0)).round();
+
+    // 註：魔源、精密魔源、再生、精密再生、召喚寒冰之靈等被動光環已於上方 passive_skills 迴圈依光環效果與技能等級計入 agg
+    let mut boiling_mana_drain_pct = 0.0_f64;
+    for act in &ctx.active_skills {
+        if act.enabled && act.name.contains("魔力沸騰") {
+            boiling_mana_drain_pct += 8.0;
+        }
+    }
+
+    let mut support_cost_mult = 1.0_f64;
+    let mut has_blood_magic_support = false;
+    let mut has_trigger_support = false;
+    let mut stationary_use_medium: Option<String> = None;
+    if let Some(slot0) = ctx.active_skills.first() {
+        for sup in slot0.supports.iter().flatten() {
+            if sup.name.trim().is_empty() {
+                continue;
+            }
+            let norm_sup = sup.name.trim().replace(' ', "");
+            if norm_sup.contains("耗能轉化") || norm_sup.contains("耗能转化") {
+                has_blood_magic_support = true;
+            }
+            let desc = FULL_SUPPORT_SKILLS
+                .iter()
+                .find(|s| s.name == sup.name.trim())
+                .map(|s| s.desc)
+                .unwrap_or(&sup.desc);
+            // 觸媒：靜止 / 觸媒：靜止攻擊 / 觸媒：止步攻擊 是「一直保持使用」被輔助技能，正常支付血/藍消耗並驅動持續輸出，不屬於無視魔力的觸發類
+            let is_auto_use_medium = norm_sup.contains("觸媒：靜止")
+                || norm_sup.contains("觸媒:靜止")
+                || norm_sup.contains("觸媒：止步攻擊")
+                || norm_sup.contains("觸媒:止步攻擊");
+            if is_auto_use_medium {
+                stationary_use_medium = Some(sup.name.trim().to_string());
+            } else if norm_sup.contains("暴擊時釋放")
+                || norm_sup.contains("擊中時釋放")
+                || norm_sup.contains("引導時釋放")
+                || norm_sup.contains("移動時釋放")
+                || norm_sup.contains("受傷時釋放")
+                || norm_sup.contains("釋放時觸發")
+                || norm_sup.contains("自動觸發")
+                || norm_sup.contains("触发")
+                || norm_sup.contains("觸發")
+                || (norm_sup.contains("觸媒") && desc.contains("觸發被輔助技能"))
+            {
+                has_trigger_support = true;
+            }
+            let sp = support_level_seal_and_aura_params(&sup.name, sup.level, desc, 1);
+            // 僅套用描述中明確標示的魔力消耗倍率，避免對不增加魔耗的輔助虛乘膨脹
+            support_cost_mult *= sp.cost_mult;
+        }
+    }
+    if let Some(ref med_name) = stationary_use_medium {
+        agg.sources.speed.push(BucketSourceItem {
+            source: med_name.clone(),
+            detail: format!("靜止時持續「使用」被輔助技能（正常消耗資源，維持 {:.2} 次/秒）", effective_speed),
+            value_text: format!("{:.2} 次/秒", effective_speed),
+        });
+    }
+
+    let base_skill_mana_cost = if skill.is_spell {
+        if skill.tags_display.contains("引導") {
+            8.0
+        } else {
+            (14.0 + ((main_skill_effective_level as f64) - 20.0).max(-10.0) * 0.35).max(4.0)
+        }
+    } else {
+        (10.0 + ((main_skill_effective_level as f64) - 20.0).max(-10.0) * 0.25).max(3.0)
+    };
+    let cost_multiplier = support_cost_mult
+        * (1.0 + agg.mana_cost_inc_pct / 100.0).max(0.1)
+        * product_more(&agg.mana_cost_more_pct);
+    // 火炬規則：若有「技能消耗固定為 X」（如大法師之手）則優先鎖定基礎消耗；否則固定 ±X 技能消耗直接加減於最終單次技能消耗
+    let total_base_cast_cost = agg
+        .mana_cost_fixed_override
+        .unwrap_or_else(|| (base_skill_mana_cost * cost_multiplier + agg.mana_cost_flat_add).max(0.0));
+    let life_cost_conv_pct = if has_blood_magic_support {
+        100.0
+    } else {
+        agg.mana_cost_to_life_pct.clamp(0.0, 100.0)
+    };
+    let conv_ratio = life_cost_conv_pct / 100.0;
+
+    // 觸發類技能（凝河自動法術迸發、暴擊/引導/擊中/移動時釋放等）：
+    // 觸發同樣會扣藍並隨回藍補上，但「觸發不管魔力」，沒有魔力也可以照常觸發、不會卡招。
+    let is_auto_triggered = auto_spell_burst_active || has_trigger_support;
+    let mana_cost_per_cast = (total_base_cast_cost * (1.0 - conv_ratio)
+        + final_mana * (agg.extra_mana_cost_pct_max / 100.0))
+    .max(0.0);
+    let life_cost_per_cast = (total_base_cast_cost * conv_ratio
+        + final_life * (agg.extra_life_cost_pct_max / 100.0))
+    .max(0.0);
+    let uses_life_cost = life_cost_per_cast > 1e-4 || agg.extra_life_drain_pct_sec > 1e-4;
+    let is_resource_spender_build = uses_life_cost
+        || agg.extra_mana_cost_pct_max > 1e-4
+        || agg.extra_mana_drain_pct_sec > 1e-4
+        || boiling_mana_drain_pct > 1e-4
+        || agg.mana_cost_flat_add >= 30.0;
+
+    let casts_per_sec = if auto_spell_burst_active {
+        // 自動迸發每次充能滿額觸發 1 次啟動消耗（每輪釋放 1 + spell_burst_max 次法術）
+        (sb_casts_per_sec / (1.0 + spell_burst_max as f64)).max(0.0)
+    } else {
+        effective_speed.max(0.0)
+    };
+    let mana_cost_per_sec = mana_cost_per_cast * casts_per_sec
+        + final_mana * ((agg.extra_mana_drain_pct_sec + boiling_mana_drain_pct) / 100.0);
+    let life_cost_per_sec = life_cost_per_cast * casts_per_sec
+        + final_life * (agg.extra_life_drain_pct_sec / 100.0);
+
+    // 編年史官方公式 (tlidb.com/tw/Mana)：
+    // 玩家初始具有每秒自然恢復 7 魔力 + 每秒自然恢復 1.75% 最大魔力
+    // 每秒魔力自然恢復 = (7 + 最大魔力 × (1.75% + 詞綴%回復) + 詞綴固定回復) × (1 + 魔力自然恢復速度%)
+    let total_mana_regen_speed_inc = agg.mana_regen_speed_inc;
+    let mana_regen_speed_mult = (1.0 + total_mana_regen_speed_inc / 100.0).max(0.0);
+    let mana_regen_per_sec = (7.0
+        + final_mana * (0.0175 + agg.mana_regen_pct_sec / 100.0)
+        + agg.mana_regen_flat_sec)
+        * mana_regen_speed_mult;
+    let eff_hits_sec = dps_effective_speed * (ctx.main_skill.hit_count_per_cast.max(1) as f64);
+    let mana_on_hit_per_sec =
+        (agg.mana_on_hit_flat + final_mana * (agg.mana_on_hit_pct / 100.0)) * eff_hits_sec
+            + agg.mana_on_hit_icd_flat_sec
+            + final_mana * (agg.mana_on_hit_icd_pct_sec / 100.0);
+    let mana_recovery_per_sec = (mana_regen_per_sec + mana_on_hit_per_sec).max(0.0);
+
+    let life_regen_speed_mult = (1.0 + agg.life_regen_speed_inc / 100.0).max(0.0);
+    let life_regen_per_sec = (final_life * (agg.life_regen_pct_sec / 100.0) + agg.life_regen_flat_sec)
+        * life_regen_speed_mult;
+    let life_leech_per_sec = (if agg.life_return_inc > 0.0 {
+        final_life * 0.10 * (1.0 + agg.life_return_inc / 100.0)
+    } else {
+        0.0
+    }) + (agg.life_on_hit_flat + final_life * (agg.life_on_hit_pct / 100.0)) * eff_hits_sec
+        + agg.life_on_hit_icd_flat_sec
+        + final_life * (agg.life_on_hit_icd_pct_sec / 100.0);
+    let life_recovery_per_sec = (life_regen_per_sec + life_leech_per_sec).max(0.0);
+
+    let mana_net_per_sec = mana_recovery_per_sec - mana_cost_per_sec;
+    let life_net_per_sec = life_recovery_per_sec - life_cost_per_sec;
+    // 真實規則：
+    // 1. 觸發類技能（is_auto_triggered）無視魔力上限與剩餘魔力，0 藍也能照常觸發（僅藍條扣減後隨回藍補上）
+    // 2. 非觸發手動施放技能：只要單次耗藍 ≤ 未封印魔力且每秒回藍 ≥ 耗藍，就算封印剩餘極少魔力也不影響出招
+    let mana_unaffordable =
+        !is_auto_triggered && mana_cost_per_cast > unsealed_mana + 1e-6 && mana_cost_per_cast > 0.0;
+    let life_unaffordable = life_cost_per_cast >= unsealed_life && life_cost_per_cast > 0.0;
+    let mana_uptime = if is_auto_triggered {
+        1.0
+    } else if mana_unaffordable {
+        0.0
+    } else if mana_cost_per_sec <= 1e-6 {
+        1.0
+    } else {
+        (mana_recovery_per_sec / mana_cost_per_sec).clamp(0.0, 1.0)
+    };
+    let life_uptime = if life_unaffordable {
+        0.0
+    } else if life_cost_per_sec <= 1e-6 {
+        1.0
+    } else {
+        (life_recovery_per_sec / life_cost_per_sec).clamp(0.0, 1.0)
+    };
+    let sustainable_uptime_pct = (mana_uptime.min(life_uptime) * 100.0).round();
+    let sustain_status_label = if life_unaffordable {
+        "⛔ 可用生命不足以支付單次耗血".to_string()
+    } else if life_uptime < 0.99 && life_uptime <= mana_uptime {
+        format!("⚠ 耗血失衡（永續輸出約 {:.0}%）", sustainable_uptime_pct)
+    } else if is_auto_triggered {
+        if mana_cost_per_cast > unsealed_mana + 1e-6 || mana_net_per_sec < -0.5 {
+            "✓ 觸發流派（無視魔力限制，照常觸發不卡招）".to_string()
+        } else {
+            "✓ 觸發流派 · 資源充裕（可永續滿載）".to_string()
+        }
+    } else if mana_unaffordable {
+        "⛔ 可用魔力不足以施放（封印過高或單次耗藍過高）".to_string()
+    } else if mana_uptime < 0.99 {
+        format!("⚠ 卡藍風險（永續輸出約 {:.0}%）", sustainable_uptime_pct)
+    } else if let Some(ref med_name) = stationary_use_medium {
+        format!("✓ {} 持續使用 · 資源充裕（可永續滿載）", med_name)
+    } else {
+        "✓ 資源充裕（可永續滿載）".to_string()
+    };
+    let sustain = ResourceSustainSummary {
+        unsealed_life,
+        unsealed_mana,
+        uses_life_cost,
+        life_cost_conv_pct,
+        base_skill_mana_cost: (base_skill_mana_cost * 10.0).round() / 10.0,
+        cost_multiplier: (cost_multiplier * 100.0).round() / 100.0,
+        mana_cost_per_cast: (mana_cost_per_cast * 10.0).round() / 10.0,
+        life_cost_per_cast: (life_cost_per_cast * 10.0).round() / 10.0,
+        casts_per_sec: (casts_per_sec * 100.0).round() / 100.0,
+        mana_cost_per_sec: (mana_cost_per_sec * 10.0).round() / 10.0,
+        life_cost_per_sec: (life_cost_per_sec * 10.0).round() / 10.0,
+        mana_regen_speed_inc_pct: total_mana_regen_speed_inc,
+        mana_regen_per_sec: (mana_regen_per_sec * 10.0).round() / 10.0,
+        mana_on_hit_per_sec: (mana_on_hit_per_sec * 10.0).round() / 10.0,
+        mana_recovery_per_sec: (mana_recovery_per_sec * 10.0).round() / 10.0,
+        life_regen_speed_inc_pct: agg.life_regen_speed_inc,
+        life_regen_per_sec: (life_regen_per_sec * 10.0).round() / 10.0,
+        life_leech_per_sec: (life_leech_per_sec * 10.0).round() / 10.0,
+        life_recovery_per_sec: (life_recovery_per_sec * 10.0).round() / 10.0,
+        mana_net_per_sec: (mana_net_per_sec * 10.0).round() / 10.0,
+        life_net_per_sec: (life_net_per_sec * 10.0).round() / 10.0,
+        sustainable_uptime_pct,
+        is_auto_triggered,
+        is_resource_spender_build,
+        status_label: sustain_status_label,
     };
 
     let sheet = CharacterSheet {
@@ -7539,6 +9422,14 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
         hit_max_ratio,
         lucky_block: agg.lucky_block,
         enemy_debuffs,
+        frostbite_active,
+        frostbite_rating,
+        frostbite_hard_cap,
+        frostbite_effect_pct,
+        frostbite_cold_taken_pct,
+        freeze_active,
+        sustain,
+        support_lv_bonuses: SupportLevelBonuses::from_agg(&agg),
     };
 
     let survival = SurvivalBreakdown {
@@ -7561,8 +9452,8 @@ pub fn calculate_build_dps(ctx: &BuildContext, include_unverified: bool) -> DpsR
             total_inc_pct: eff_inc_pct,
             increased_factor: eff_inc_factor,
             more_factor: eff_more_factor,
-            total_taken_pct,
-            taken_factor,
+            total_taken_pct: eff_taken_pct,
+            taken_factor: eff_taken_factor,
             crit_factor,
             effective_crit_chance_pct: effective_crit_chance * 100.0,
             effective_crit_damage_pct: total_crit_dmg_pct,

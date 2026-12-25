@@ -266,9 +266,37 @@ function main() {
     if (!fs.existsSync(p)) throw new Error(`找不到發布資產：${p}`);
   }
 
-  // 2. 建立並推送 Tag
-  const head = git(['rev-parse', 'HEAD']);
-  git(['tag', tag, head]);
+  // 2. 將 ci-build-release.ps1 同步後的 Cargo.toml / Cargo.lock 寫回分支（帶 [skip ci] 防重複觸發）
+  let head = git(['rev-parse', 'HEAD']);
+  const dirtyCargo = git([
+    'status',
+    '--porcelain',
+    'tli-desktop-rust/Cargo.toml',
+    'tli-desktop-rust/Cargo.lock',
+  ]);
+  let tagTarget = head;
+  if (dirtyCargo) {
+    try {
+      git(['config', 'user.name', 'github-actions[bot]']);
+      git(['config', 'user.email', '41898282+github-actions[bot]@users.noreply.github.com']);
+      git(['add', 'tli-desktop-rust/Cargo.toml', 'tli-desktop-rust/Cargo.lock']);
+      git(['commit', '-m', `chore(release): 同步 Cargo.toml 版本號至 ${tag} [skip ci]`]);
+      git(['push', 'origin', 'HEAD']);
+      tagTarget = git(['rev-parse', 'HEAD']);
+      console.log(`==> 已將 Cargo.toml / Cargo.lock 版本號 ${version} 同步回分支`);
+    } catch (err) {
+      console.warn(`==> 無法自動推送 Cargo.toml 版本同步提交（${err.message}），將改以原 HEAD 建立 Tag`);
+      try {
+        git(['reset', '--hard', head]);
+      } catch {
+        /* 盡力復原 */
+      }
+      tagTarget = head;
+    }
+  }
+
+  // 3. 建立並推送 Tag
+  git(['tag', tag, tagTarget]);
   git(['push', 'origin', `refs/tags/${tag}`]);
 
   // 3. 建立 GitHub Release 並上傳資產；失敗時回收 Tag

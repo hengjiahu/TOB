@@ -3194,17 +3194,18 @@ fn test_energy_slot_costs_and_lich_fixed_mana_multiplier() {
     assert_eq!(base_res.sheet.energy_max, 531);
     assert_eq!(base_res.sheet.energy_used, 175 + 0 + 0 + 25);
 
-    // 2. 獨闢蹊徑（輔助技能魔力倍率固定為 95%）：3 顆輔助 => 實際魔力封印 × 0.95^3
+    // 2. 獨闢蹊徑（+4 輔助技能等級 + 輔助技能魔力倍率固定為 95%）：
+    //    律己 Lv.20->24 (+8%->+10%)、節流 Lv.20->24 (+10%->+12%)，局部封印補償 1.18 -> 1.22，再乘 0.95^3
     let base_seal = base_res.sheet.aura_statuses[0].actual_seal_pct;
     assert!(base_seal > 0.0);
 
     let mut ctx_95 = ctx.clone();
     ctx_95.custom_mods_text = "+4 輔助技能等級\n輔助技能魔力倍率固定為 95%".to_string();
     let res_95 = calculate_build_dps(&ctx_95, false);
-    let expected_95 = base_seal * 0.95_f64.powi(3);
+    let expected_95 = (50.0 / 1.22) * 0.95_f64.powi(3);
     assert!(
         (res_95.sheet.aura_statuses[0].actual_seal_pct - expected_95).abs() < 1e-3,
-        "獨闢蹊徑 95% × 3 輔助應為 {:.3}%，實際 {:.3}%",
+        "獨闢蹊徑 (+4 輔助等級 + 95% × 3 輔助) 應為 {:.3}%，實際 {:.3}%",
         expected_95,
         res_95.sheet.aura_statuses[0].actual_seal_pct
     );
@@ -3937,4 +3938,106 @@ fn test_follower_icons_and_tartarus_skill_catalogs() {
         find_skill_icon_by_name("始源塔羅斯：秘法陣Ⅱ"),
         Some("UI_Skill_SoulStealArea_mercenary_Fuwen_Icon_128.webp")
     );
+}
+
+#[test]
+fn test_realm_beyond_reach_constellations_and_ailment_immune() {
+    use tli_assistant::models::GearKind;
+
+    // 1. 驗證「免疫異常狀態」與「免疫元素異常狀態」皆正確解析為 +100% 異常狀態免疫
+    let p1 = parse_affix_line("免疫異常狀態", 0.95, 0.85);
+    assert_eq!(p1.bucket, DamageBucket::AilmentAvoidPct);
+    assert_eq!(p1.values, vec![100.0]);
+    let p2 = parse_affix_line("免疫元素異常狀態", 0.95, 0.85);
+    assert_eq!(p2.bucket, DamageBucket::AilmentAvoidPct);
+    assert_eq!(p2.values, vec![100.0]);
+
+    // 2. 建立前人未抵之境（武仙座，門檻 8 層）+ 侵蝕傳奇裝輔助函式
+    let make_corroded_leg = |slot: GearSlot, name: &str, lines: &[(&str, bool)]| {
+        let mut structured = Vec::new();
+        let mut affixes = Vec::new();
+        for (txt, is_corr) in lines {
+            structured.push(GearAffixEntry {
+                section: GearAffixSection::Legendary,
+                tier: String::new(),
+                lib: "傳奇".to_string(),
+                normal_template: (*txt).to_string(),
+                corroded_template: if *is_corr { (*txt).to_string() } else { String::new() },
+                is_corroded: *is_corr,
+                values: vec![],
+                family_idx: None,
+            });
+            affixes.extend(parse_affix_block(txt, 0.95, 0.85));
+        }
+        EquipmentItem {
+            id: format!("test_{:?}", slot),
+            name: name.to_string(),
+            slot,
+            icon_url: String::new(),
+            kind: GearKind::Legendary,
+            is_two_handed: false,
+            base_type: "測試傳奇".to_string(),
+            corroded: lines.iter().any(|(_, c)| *c),
+            req_level: 86,
+            base_stats: String::new(),
+            structured_affixes: structured,
+            affixes,
+        }
+    };
+
+    let mut ctx = BuildContext::blank();
+    ctx.main_skill.name = "碎冰刺擊".to_string();
+    ctx.main_skill.is_spell = false;
+    ctx.main_skill.base_flat_min = 100.0;
+    ctx.main_skill.base_flat_max = 100.0;
+    ctx.equipped.insert(
+        GearSlot::Necklace,
+        make_corroded_leg(
+            GearSlot::Necklace,
+            "前人未抵之境",
+            &[
+                ("+1 全部技能等級", true),
+                ("免疫異常狀態", true),
+                ("裝備的傳奇裝備中每包含 1 條侵蝕詞綴，獲得 1 層武仙座；至少擁有 8 層武仙座時，獲得武仙座星耀", false),
+            ],
+        ),
+    );
+    // 只有 2 條侵蝕詞綴（未達 8 層門檻）→ 不觸發武仙座星耀，但免疫異常狀態仍應為 100%
+    let r_low = calculate_build_dps(&ctx, false);
+    assert!((r_low.sheet.ailment_avoid_pct - 100.0).abs() < 1e-2);
+    assert!(
+        !r_low.sources.more.iter().any(|s| s.source.contains("武仙座星耀")),
+        "僅 2 層武仙座不應觸發武仙座星耀"
+    );
+
+    // 補滿另外 3 件各含 2 條侵蝕詞的傳奇裝（合計 8 條 → 8 層武仙座，達門檻觸發武仙座星耀）
+    for (slot, name) in [
+        (GearSlot::Gloves, "暴君的鐵腕"),
+        (GearSlot::Belt, "生息代償"),
+        (GearSlot::Boots, "獨行者之靴"),
+    ] {
+        ctx.equipped.insert(
+            slot,
+            make_corroded_leg(slot, name, &[("+10 智慧", true), ("+10 智慧", true)]),
+        );
+    }
+    let r_high = calculate_build_dps(&ctx, false);
+    assert!(
+        r_high.sources.more.iter().any(|s| s.source.contains("武仙座星耀:公牛之怒")),
+        "達 8 層武仙座後應觸發武仙座星耀並納入公牛之怒等激發增傷"
+    );
+    assert!(
+        r_high.estimated_dps > r_low.estimated_dps * 1.25,
+        "武仙座星耀應顯著提升 DPS ({:.2} vs {:.2})",
+        r_high.estimated_dps,
+        r_low.estimated_dps
+    );
+
+    // 3. 驗證 SupportLevelBonuses 標籤加成快照：+1 全部（項鍊）+ 15 輔助 + 4 攻擊 → 碾壓 +20、精密 封印轉化 +16
+    ctx.custom_mods_text = "+15 輔助技能等級\n+4 攻擊技能等級".to_string();
+    let r_sup = calculate_build_dps(&ctx, false);
+    let (crush_bonus, _) = r_sup.sheet.support_lv_bonuses.bonus_for_support_name("碾壓");
+    let (seal_bonus, _) = r_sup.sheet.support_lv_bonuses.bonus_for_support_name("精密 封印轉化");
+    assert_eq!(crush_bonus, 20, "碾壓（攻擊+輔助）應吃 +1全部 +15輔助 +4攻擊 = +20");
+    assert_eq!(seal_bonus, 16, "精密 封印轉化（輔助）應吃 +1全部 +15輔助 = +16");
 }

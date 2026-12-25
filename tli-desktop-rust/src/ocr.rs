@@ -447,7 +447,12 @@ fn compile_rules() -> Vec<PatternRule> {
         PatternRule {
             stat_id: "ailment_avoid",
             bucket: DamageBucket::AilmentAvoidPct,
-            regex: Regex::new(r"(?i)(?:([+-]?\d+(?:\.\d+)?)%\s*(?:[機机幾几]率)?避免元素[異异]常[狀状][態态]|避免元素[異异]常[狀状][態态]\s*([+-]?\d+(?:\.\d+)?)%)").unwrap(),
+            regex: Regex::new(r"(?i)(?:([+-]?\d+(?:\.\d+)?)%\s*(?:[機机幾几]率)?避免(?:元素)?[異异]常[狀状][態态]|避免(?:元素)?[異异]常[狀状][態态]\s*([+-]?\d+(?:\.\d+)?)%)").unwrap(),
+        },
+        PatternRule {
+            stat_id: "ailment_immune",
+            bucket: DamageBucket::AilmentAvoidPct,
+            regex: Regex::new(r"(?i)免疫(?:元素)?[異异]常[狀状][態态]").unwrap(),
         },
         // 25c. 技能等級 / 冷卻恢復速度 / 技能效果持續時間
         PatternRule {
@@ -823,6 +828,9 @@ pub fn parse_affix_line(raw_text: &str, confidence: f32, threshold: f32) -> Pars
                     *v = -*v;
                 }
             }
+            if rule.stat_id == "ailment_immune" && values.is_empty() {
+                values.push(100.0);
+            }
 
             let is_verified = confidence >= threshold && !values.is_empty();
             let refined_id = refine_stat_id(resolved_stat_id, resolved_bucket, text);
@@ -869,6 +877,7 @@ pub fn is_scaling_affix_line(text: &str) -> bool {
         || t.contains("每封印")
         || t.contains("每+1")
         || t.contains("每 +1")
+        || t.contains("每消耗")
 }
 
 /// 判斷詞條是否為「條件觸發」詞條（應顯示在右側「條件」面板供手動勾選生效，不可無條件常駐套用）
@@ -877,7 +886,10 @@ pub fn is_conditional_affix_line(text: &str) -> bool {
     if t.is_empty() {
         return false;
     }
-    // 動態公式（「每 10 點力量」/「每擁有 27% 有效元素抗性」）由 calculator 依角色屬性自動計算，不當作勾選開關
+    // 動態公式（「每 10 點力量」/「每擁有 27% 有效元素抗性」/「最近每消耗 X 魔力/生命」）由 calculator 依角色屬性或實戰消耗自動計算，不當作勾選開關
+    if t.contains("每消耗") && (t.contains("魔力") || t.contains("生命")) {
+        return false;
+    }
     if (t.contains("每 ") || t.contains("每擁有"))
         && !t.contains("移動")
         && !t.contains("靜止")
@@ -909,7 +921,7 @@ pub fn expand_affix_lines(raw_text: &str) -> Vec<String> {
             continue;
         }
         // 支援分號分隔的多子句（但保留含「同樣作用於」的完整連動句不被截斷）
-        let sub_lines: Vec<&str> = if (line_trim.contains('；') || line_trim.contains(';'))
+        let raw_subs: Vec<&str> = if (line_trim.contains('；') || line_trim.contains(';'))
             && !line_trim.contains("同樣作用於")
             && !line_trim.contains("同样作用于")
         {
@@ -917,7 +929,44 @@ pub fn expand_affix_lines(raw_text: &str) -> Vec<String> {
         } else {
             vec![line_trim]
         };
-        for sub in sub_lines {
+        // 拆解無空白相連的雙段詞條（例如「+16% 元素抗性+16% 腐蝕抗性」、「+19% 護甲值+143 最大生命」）
+        let mut sub_lines: Vec<String> = Vec::with_capacity(raw_subs.len());
+        for s in raw_subs {
+            let mut start = 0usize;
+            let chars: Vec<(usize, char)> = s.char_indices().collect();
+            for idx in 1..chars.len() {
+                let (byte_pos, ch) = chars[idx];
+                if ch != '+' && ch != '-' {
+                    continue;
+                }
+                let prev = chars[idx - 1].1;
+                let next = chars.get(idx + 1).map(|(_, c)| *c);
+                let prev_is_cjk = ('\u{4E00}'..='\u{9FFF}').contains(&prev);
+                let prev_is_prefix = matches!(
+                    prev,
+                    '每' | '外' | '加' | '為' | '为' | '至' | '於' | '于' | '到' | '得' | '予'
+                        | '有' | '達' | '达' | '高' | '低' | '少' | '多' | '超' | '內' | '内'
+                        | '上' | '下' | '前' | '後' | '后' | '約' | '约' | '與' | '和' | '或'
+                        | '及' | '成' | '是' | '的'
+                );
+                let next_starts_num = matches!(next, Some('0'..='9' | '('));
+                if prev_is_cjk && !prev_is_prefix && next_starts_num {
+                    let right = &s[byte_pos..];
+                    if right.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)) {
+                        let left = s[start..byte_pos].trim();
+                        if !left.is_empty() {
+                            sub_lines.push(left.to_string());
+                        }
+                        start = byte_pos;
+                    }
+                }
+            }
+            let tail = s[start..].trim();
+            if !tail.is_empty() {
+                sub_lines.push(tail.to_string());
+            }
+        }
+        for sub in &sub_lines {
             let t = sub.trim();
             if t.is_empty() {
                 continue;
