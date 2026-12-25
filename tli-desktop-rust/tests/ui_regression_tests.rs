@@ -401,12 +401,24 @@ fn test_ui_regression_docked_dummy_panel_keeps_right_panel_and_no_overflow() {
 
                 let dummy_hdr = texts
                     .iter()
-                    .find(|(t, _)| t.contains("無敵二號 · 模擬打樁"))
-                    .expect("停靠式打樁面板標題必須可見");
+                    .find(|(t, _)| t.contains("無敵二號"))
+                    .expect("停靠式打樁面板無敵二號模式切換鈕必須可見");
                 assert!(
                     dummy_hdr.1.right() < right_panel_hdr.1.left() + 8.0,
                     "打樁面板不可覆蓋右側「數值與計算面板」 at {}x{} scale={}: dummy={:?} right={:?}",
                     w, h, scale, dummy_hdr.1, right_panel_hdr.1
+                );
+
+                assert!(
+                    texts.iter().any(|(t, _)| t.contains("首領征伐·邪龍")),
+                    "停靠式打樁面板頂欄必須顯示「首領征伐·邪龍」模式切換鈕 at {}x{} scale={}",
+                    w, h, scale
+                );
+
+                assert!(
+                    texts.iter().any(|(t, _)| t.contains("預估邪龍 3 分鐘")),
+                    "無敵二號模式必須顯示「預估邪龍 3 分鐘」精簡摘要列 at {}x{} scale={}",
+                    w, h, scale
                 );
 
                 assert!(
@@ -436,6 +448,83 @@ fn test_ui_regression_docked_dummy_panel_keeps_right_panel_and_no_overflow() {
         closed_texts.iter().any(|(t, _)| t == "打樁" || t == "打樁 ●"),
         "關閉打樁後頂部按鈕應顯示「打樁」"
     );
+}
+
+#[test]
+fn test_ui_regression_dragon_mode_no_overflow_and_controls() {
+    use tli_assistant::app::DummySimMode;
+
+    let ctx = egui::Context::default();
+    let mut app = TliDesktopApp::new_for_ctx(&ctx);
+    app.sandbox_bd_mut().slate_board = tli_assistant::slates::SlateBoard::default();
+    app.set_dummy_mode_for_test(&ctx, DummySimMode::Dragon);
+
+    fn collect_text_shapes<'a>(
+        shapes: &'a [egui::epaint::ClippedShape],
+        out: &mut Vec<(String, egui::Rect)>,
+    ) {
+        for cs in shapes {
+            match &cs.shape {
+                egui::Shape::Text(ts) => {
+                    out.push((ts.galley.text().to_string(), ts.visual_bounding_rect()));
+                }
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        if let egui::Shape::Text(ts) = s {
+                            out.push((ts.galley.text().to_string(), ts.visual_bounding_rect()));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let viewports = [(1180.0_f32, 720.0_f32), (1480.0, 880.0), (1920.0, 1080.0)];
+    let font_scales = [1.0_f32, 1.25, 1.40];
+
+    for &(w, h) in &viewports {
+        for &scale in &font_scales {
+            app.set_font_scale(&ctx, scale);
+            let _ = run_headless_frame(&ctx, &mut app, w, h);
+            let (used, out) = run_headless_frame(&ctx, &mut app, w, h);
+
+            assert!(
+                used.right() <= w + 4.0 && used.bottom() <= h + 4.0,
+                "Dragon mode overflow at {}x{} scale={}: used={:?}",
+                w, h, scale, used
+            );
+
+            let mut texts = Vec::new();
+            collect_text_shapes(&out.shapes, &mut texts);
+
+            let right_panel_hdr = texts
+                .iter()
+                .find(|(t, _)| t.contains("數值與計算面板"))
+                .expect("邪龍模式開啟時右側「數值與計算面板」必須保持可見");
+            assert!(
+                right_panel_hdr.1.left() > w * 0.55,
+                "右側面板位置異常 at {}x{} scale={}: {:?}",
+                w, h, scale, right_panel_hdr.1
+            );
+
+            assert!(
+                texts.iter().any(|(t, _)| t.contains("當前突破層數")),
+                "邪龍模式必須顯示「當前突破層數」卡片 at {}x{} scale={}",
+                w, h, scale
+            );
+            assert!(
+                texts.iter().any(|(t, _)| t.contains("邪龍衝層曲線")),
+                "邪龍模式必須顯示「邪龍衝層曲線」圖表 at {}x{} scale={}",
+                w, h, scale
+            );
+            assert!(
+                texts.iter().any(|(t, _)| t == "30x"),
+                "邪龍模式底部控制列必須顯示「30x」快轉倍速 at {}x{} scale={}",
+                w, h, scale
+            );
+        }
+    }
 }
 
 #[test]

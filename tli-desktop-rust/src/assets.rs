@@ -434,11 +434,13 @@ pub const MEMORY_ICON_ORIGIN: &str = "embedded://memory/origin";
 pub const MEMORY_ICON_DISCIPLINE: &str = "embedded://memory/discipline";
 pub const MEMORY_ICON_PROGRESS: &str = "embedded://memory/progress";
 pub const DUMMY_SPRITE_ICON: &str = "embedded://dummy_invincible2";
+pub const DRAGON_SPRITE_ICON: &str = "embedded://boss_ordrak";
 
 const MEMORY_ORIGIN_BYTES: &[u8] = include_bytes!("../assets/memories/memory-of-origin.webp");
 const MEMORY_DISCIPLINE_BYTES: &[u8] = include_bytes!("../assets/memories/memory-of-discipline.webp");
 const MEMORY_PROGRESS_BYTES: &[u8] = include_bytes!("../assets/memories/memory-of-progress.webp");
 const DUMMY_SPRITE_BYTES: &[u8] = include_bytes!("../assets/dummy_invincible2.png");
+const DRAGON_SPRITE_BYTES: &[u8] = include_bytes!("../assets/ordrak_dragon.png");
 
 pub fn memory_icon_for_level(level: u32) -> &'static str {
     match level {
@@ -819,6 +821,7 @@ impl IconCache {
             MEMORY_ICON_DISCIPLINE => Some(MEMORY_DISCIPLINE_BYTES),
             MEMORY_ICON_PROGRESS => Some(MEMORY_PROGRESS_BYTES),
             DUMMY_SPRITE_ICON => Some(DUMMY_SPRITE_BYTES),
+            DRAGON_SPRITE_ICON => Some(DRAGON_SPRITE_BYTES),
             _ => None,
         } {
             if let Ok(dyn_img) = image::load_from_memory(embedded_bytes) {
