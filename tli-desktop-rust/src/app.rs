@@ -10686,20 +10686,21 @@ impl TliDesktopApp {
                                     egui::Color32::WHITE
                                 };
                                 if is_dragon {
-                                    // 維持 480×348 (1.379:1) 原始比例 contain 顯示真實遊戲內「金色浩劫·奧達克」
-                                    const DRAGON_ASPECT: f32 = 480.0 / 348.0;
-                                    let max_w = (aw * 0.92).max(80.0);
-                                    let max_h = (canvas_h * 0.96).max(60.0);
-                                    let (dw, dh) = if max_w / max_h > DRAGON_ASPECT {
-                                        (max_h * DRAGON_ASPECT, max_h)
-                                    } else {
-                                        (max_w, max_w / DRAGON_ASPECT)
-                                    };
-                                    let sprite_rect = egui::Rect::from_center_size(
-                                        egui::pos2(cx + shake_x, cy),
-                                        egui::vec2(dw, dh),
-                                    );
+                                    // 動態依內嵌立繪原生寬高比 contain 顯示，完整呈現雙翼且零變形
                                     if let Some(tex) = self.icon_cache.get_or_request(ctx, DRAGON_SPRITE_ICON) {
+                                        let ts = tex.size_vec2();
+                                        let dragon_aspect = (ts.x / ts.y.max(1.0)).max(0.2);
+                                        let max_w = (aw * 0.96).max(80.0);
+                                        let max_h = (canvas_h * 0.98).max(60.0);
+                                        let (dw, dh) = if max_w / max_h > dragon_aspect {
+                                            (max_h * dragon_aspect, max_h)
+                                        } else {
+                                            (max_w, max_w / dragon_aspect)
+                                        };
+                                        let sprite_rect = egui::Rect::from_center_size(
+                                            egui::pos2(cx + shake_x, cy),
+                                            egui::vec2(dw, dh),
+                                        );
                                         p.image(
                                             tex.id(),
                                             sprite_rect,
