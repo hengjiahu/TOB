@@ -814,3 +814,114 @@ pub fn button_min_width(
     }
     resp
 }
+
+/// 繪製固定高度的雙色向量圖示按鈕（確保橫列所有按鈕與膠囊像素級齊高）
+#[allow(clippy::too_many_arguments)]
+pub fn button_fixed_height(
+    ui: &mut egui::Ui,
+    kind: IconKind,
+    text: &str,
+    icon_size: f32,
+    text_size: f32,
+    fg: Color32,
+    fill: Color32,
+    stroke: Stroke,
+    rounding: Rounding,
+    pad_x: f32,
+    fixed_height: f32,
+    enabled: bool,
+) -> egui::Response {
+    let font_id = egui::FontId::proportional(text_size);
+    let galley = ui.fonts(|f| f.layout_no_wrap(text.to_owned(), font_id, fg));
+    let gap = 5.0;
+    let content_w = icon_size + gap + galley.size().x;
+    let desired = Vec2::new(content_w + pad_x * 2.0, fixed_height);
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(desired, sense);
+
+    if ui.is_rect_visible(rect) {
+        let hover_t = ui
+            .ctx()
+            .animate_bool_with_time(resp.id.with("icon_btn_fh_hover"), enabled && resp.hovered(), 0.12);
+        let active = enabled && resp.is_pointer_button_down_on();
+        let brighten = if active { 14.0 } else { 26.0 * hover_t } as u8;
+        let bg = Color32::from_rgba_unmultiplied(
+            fill.r().saturating_add(brighten),
+            fill.g().saturating_add(brighten),
+            fill.b().saturating_add(brighten),
+            fill.a(),
+        );
+        let border = Stroke::new(stroke.width, stroke.color.gamma_multiply(1.0 + 0.25 * hover_t));
+
+        ui.painter().rect_filled(rect, rounding, bg);
+        ui.painter().rect_stroke(rect, rounding, border);
+
+        let start_x = rect.center().x - content_w * 0.5;
+        let icon_rect = Rect::from_center_size(
+            egui::pos2(start_x + icon_size * 0.5, rect.center().y),
+            Vec2::splat(icon_size),
+        );
+        if enabled {
+            let (p_col, a_col) = palette(kind);
+            paint_duo(
+                ui.painter(),
+                icon_rect,
+                kind,
+                lerp_color(fg, p_col, 0.72),
+                a_col,
+            );
+        } else {
+            paint(ui.painter(), icon_rect, kind, fg);
+        }
+        ui.painter().galley(
+            egui::pos2(start_x + icon_size + gap, rect.center().y - galley.size().y * 0.5),
+            galley,
+            fg,
+        );
+    }
+
+    if enabled && resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+/// 繪製固定正方形尺寸的深色金屬圖示按鈕（支援懸停變色平滑過渡，供標頭關閉鈕等使用）
+#[allow(clippy::too_many_arguments)]
+pub fn icon_square_button(
+    ui: &mut egui::Ui,
+    kind: IconKind,
+    icon_size: f32,
+    size: f32,
+    fg: Color32,
+    fill: Color32,
+    stroke: Stroke,
+    hover_fg: Color32,
+    hover_fill: Color32,
+    hover_stroke: Stroke,
+    rounding: Rounding,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let hover_t = ui
+            .ctx()
+            .animate_bool_with_time(resp.id.with("icon_sq_btn_hover"), resp.hovered(), 0.12);
+        let bg = lerp_color(fill, hover_fill, hover_t);
+        let br_col = lerp_color(stroke.color, hover_stroke.color, hover_t);
+        let br_w = stroke.width + (hover_stroke.width - stroke.width) * hover_t;
+        let icon_col = lerp_color(fg, hover_fg, hover_t);
+
+        ui.painter().rect_filled(rect, rounding, bg);
+        ui.painter().rect_stroke(rect, rounding, Stroke::new(br_w, br_col));
+        let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(icon_size));
+        paint(ui.painter(), icon_rect, kind, icon_col);
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}

@@ -13,8 +13,9 @@ use crate::analysis_prompt::{
     build_diff_section, build_full_analysis_summary as build_prompt_summary, estimate_tokens,
 };
 use crate::calculator::{
-    calculate_marginal_gains, compare_builds, support_level_seal_and_aura_summary,
-    BucketSourceItem, BuildDiff, MarginalGainEntry,
+    calculate_build_dps, calculate_marginal_gains, compare_builds,
+    support_level_seal_and_aura_summary, BucketSourceItem, BuildDiff, DpsResult,
+    MarginalGainEntry,
 };
 use crate::llm::{
     analyze_build_with_llm_focus, build_analysis_prompt_with_focus, fetch_available_models,
@@ -45,7 +46,8 @@ use crate::ui_widgets::{
     beveled_panel, memory_quality_colors, paint_91tob_memory_slot, paint_91tob_trait_icon,
     paint_beveled_frame, paint_constellation_web, paint_image_contain,
     paint_licorice_elixir_capsule,
-    paint_image_cover, paint_skill_hex_slot, paint_support_hex_slot, revival_tier_color,
+    paint_image_cover, paint_skill_hex_slot, paint_support_hex_slot, pill_badge,
+    revival_tier_color,
     scaled_font, scaled_size, set_ctx_font_scale, titled_bronze_panel, ui_font_scale, ARCANE_BLUE,
     ARCANE_CYAN, BG_CANVAS, BG_INNER_CARD, BG_PANEL_DARK, BG_RAIL, BRONZE_BORDER, BRONZE_DARK,
     EMBER_GOLD, EMBER_ORANGE, GREEN_UP, RARITY_LEGENDARY, RARITY_PRECIOUS, RARITY_RARE, RED_DOWN,
@@ -229,6 +231,14 @@ const DUMMY_LEVEL_PRESETS: &[(u8, &str, f64, f64)] = &[
     (75, "Lv.75 木樁（抗性 40% · 護甲 60%）", 40.0, 60.0),
     (85, "Lv.85 木樁（抗性 60% · 護甲 80%）", 60.0, 80.0),
 ];
+
+fn dummy_preset_for_level(level: u8) -> (u8, &'static str, f64, f64) {
+    DUMMY_LEVEL_PRESETS
+        .iter()
+        .copied()
+        .find(|&(lv, _, _, _)| lv == level)
+        .unwrap_or((85, "Lv.85 木樁（抗性 60% · 護甲 80%）", 60.0, 80.0))
+}
 
 #[derive(Debug, Clone)]
 struct FloatingDmgText {
@@ -824,8 +834,8 @@ impl DummySimState {
             self.recent_hits.push_back((hit_t, weighted_dmg));
             self.hit_flash = 1.0;
 
-            // Spawn floating combat damage number (cap at 12 & maximize spacing so single hits stay legible)
-            if self.floating_nums.len() < 12 && (sim_iters <= 2 || i == sim_iters - 1 || is_double) {
+            // Spawn floating combat damage number (cap at 6 & maximize spacing so single hits stay legible)
+            if self.floating_nums.len() < 6 && (sim_iters <= 2 || i == sim_iters - 1 || is_double) {
                 let mut best_x = 0.5_f32;
                 let mut best_y = 0.0_f32;
                 let mut best_min_dist = -1.0_f32;
@@ -916,19 +926,22 @@ impl DummySimState {
             // 遊戲內紅字模擬（無上限／邪龍基準）：刷新近 5 秒內的 1 秒累積總傷新高時跳出亮紅大字
             if cur_1s > 0.0
                 && cur_1s > prev_peak_1s
-                && (self.last_red_peak_time < 0.0 || self.elapsed_sec - self.last_red_peak_time >= 0.35)
+                && (self.last_red_peak_time < 0.0 || self.elapsed_sec - self.last_red_peak_time >= 0.45)
             {
                 self.last_red_peak_time = self.elapsed_sec;
-                let rx = 0.30 + (self.next_rand_f64() as f32) * 0.40;
-                let ry = 22.0 + (self.next_rand_f64() as f32) * 26.0;
+                if self.floating_nums.len() >= 6 {
+                    self.floating_nums.remove(0);
+                }
+                let rx = 0.28 + (self.next_rand_f64() as f32) * 0.44;
+                let ry = 18.0 + (self.next_rand_f64() as f32) * 24.0;
                 self.floating_nums.push(FloatingDmgText {
                     x_norm: rx,
                     y_offset: ry,
                     age: 0.0,
-                    max_age: 1.25,
+                    max_age: 1.15,
                     text: format!("{} 1s總傷!", format_dps_human(cur_1s)),
                     color: egui::Color32::from_rgb(255, 68, 78),
-                    font_size: 20.5,
+                    font_size: 18.5,
                 });
             }
             self.recent_1s_samples.push_back((self.elapsed_sec, cur_1s));
@@ -1015,6 +1028,12 @@ pub enum BgCalcMsg {
         seq: u64,
         gains: Vec<MarginalGainEntry>,
     },
+    DummyTarget {
+        seq: u64,
+        level: u8,
+        calc_hash: u64,
+        result: DpsResult,
+    },
 }
 
 pub struct TliDesktopApp {
@@ -1040,6 +1059,10 @@ pub struct TliDesktopApp {
     bg_calc_running: bool,
     bg_calc_tx: Sender<BgCalcMsg>,
     bg_calc_rx: Receiver<BgCalcMsg>,
+    // 獨立打樁木樁目標快取（Lv.40/60/75 獨立計算，絕不改寫主構築 Lv.85 基準）
+    dummy_target_seq: u64,
+    dummy_target_pending_key: Option<(u8, u64)>,
+    dummy_target_result: Option<(u8, u64, Arc<DpsResult>)>,
     // Cached prompt summary so Analysis tab does not rebuild long text every frame
     cached_prompt_summary: Option<(u64, AnalysisPromptFocus, String)>,
 
@@ -1119,8 +1142,18 @@ struct VisualVerifyState {
     out_dir: PathBuf,
     step: usize,
     settle_frames: u32,
+    min_settle_frames: u32,
     waiting_screenshot: bool,
+    just_captured_frame: bool,
     current_filename: String,
+    current_category: String,
+    current_desc: String,
+    requested_viewport: [f32; 2],
+    current_font_scale: f32,
+    expect_dps_positive: bool,
+    expect_dps_increased: bool,
+    prev_dps: f64,
+    entries: Vec<crate::visual_verify::VisualAuditEntry>,
 }
 
 impl TliDesktopApp {
@@ -1157,6 +1190,8 @@ impl TliDesktopApp {
                 s.sandbox_bd.sync_main_skill_from_active_slot0();
                 let _ = s.baseline_bd.sanitize_and_validate();
                 let _ = s.sandbox_bd.sanitize_and_validate();
+                s.baseline_bd.enforce_endgame_lv85_target();
+                s.sandbox_bd.enforce_endgame_lv85_target();
                 let sref = if s.selected_skill_is_passive {
                     SkillSlotRef::Passive(s.selected_skill_idx.min(3))
                 } else {
@@ -1227,6 +1262,9 @@ impl TliDesktopApp {
             bg_calc_running: false,
             bg_calc_tx,
             bg_calc_rx,
+            dummy_target_seq: 0,
+            dummy_target_pending_key: None,
+            dummy_target_result: None,
             cached_prompt_summary: None,
             has_user_session: restored,
             last_seen_hash: calc_hash,
@@ -1309,12 +1347,22 @@ impl TliDesktopApp {
             out_dir,
             step: 0,
             settle_frames: 0,
+            min_settle_frames: 8,
             waiting_screenshot: false,
+            just_captured_frame: false,
             current_filename: String::new(),
+            current_category: String::new(),
+            current_desc: String::new(),
+            requested_viewport: [1440.0, 800.0],
+            current_font_scale: 1.0,
+            expect_dps_positive: false,
+            expect_dps_increased: false,
+            prev_dps: 0.0,
+            entries: Vec::new(),
         });
     }
 
-    fn tick_visual_verify(&mut self, ctx: &egui::Context) {
+    fn tick_visual_verify_prepare(&mut self, ctx: &egui::Context) {
         let Some(ref mut vv) = self.visual_verify else {
             return;
         };
@@ -1344,6 +1392,7 @@ impl TliDesktopApp {
             vv.step += 1;
             vv.settle_frames = 0;
             vv.waiting_screenshot = false;
+            vv.just_captured_frame = true;
             ctx.request_repaint();
             return;
         }
@@ -1356,104 +1405,288 @@ impl TliDesktopApp {
         // 2. Setup scene on frame 0 of each step
         let step = vv.step;
         let settle = vv.settle_frames;
+        let mut need_recalc = false;
+        let mut finish_now = false;
         if settle == 0 {
+            vv.min_settle_frames = 8;
+            vv.expect_dps_positive = false;
+            vv.expect_dps_increased = false;
             match step {
+                // ===== Phase A: 1440x800 (100%) 端對端 BD 構築動線 =====
                 0 => {
-                    vv.current_filename = "01_armory.png".to_string();
+                    vv.current_filename = "01_armory_blank.png".to_string();
+                    vv.current_category = "e2e_flow".to_string();
+                    vv.current_desc = "初始空白軍械庫 (1440x800 100%)".to_string();
+                    vv.requested_viewport = [1440.0, 800.0];
+                    vv.current_font_scale = 1.0;
+                    self.set_font_scale(ctx, 1.0);
                     self.nav_page = NavPage::Armory;
+                    self.right_tab = RightTab::Stats;
                     self.active_modal = ActiveModal::None;
                 }
                 1 => {
-                    vv.current_filename = "02_weapon_picker.png".to_string();
+                    vv.current_filename = "02_hero_picker.png".to_string();
+                    vv.current_category = "modal".to_string();
+                    vv.current_desc = "英雄與特性選擇器彈窗".to_string();
+                    self.nav_page = NavPage::Armory;
+                    self.active_modal = ActiveModal::HeroPicker;
+                }
+                2 => {
+                    vv.current_filename = "03_armory_hero_selected.png".to_string();
+                    vv.current_category = "e2e_flow".to_string();
+                    vv.current_desc = "選定聖槍卡里諾·榮光遊俠與特性節點".to_string();
+                    self.active_modal = ActiveModal::None;
+                    self.nav_page = NavPage::Armory;
+                    self.sandbox_bd.hero.hero_name = "聖槍 卡里諾".to_string();
+                    self.sandbox_bd.hero.trait_name = "榮光遊俠".to_string();
+                    if let Some(h) = HERO_PRESETS
+                        .iter()
+                        .find(|h| h.hero_name == "聖槍 卡里諾" && h.trait_name == "榮光遊俠")
+                    {
+                        self.sandbox_bd.hero.icon_url = h.icon_url.to_string();
+                    }
+                    self.sandbox_bd.hero.selected_trait_nodes[0] = Some(0);
+                    need_recalc = true;
+                }
+                3 => {
+                    vv.current_filename = "04_memory_editor.png".to_string();
+                    vv.current_category = "modal".to_string();
+                    vv.current_desc = "英雄追憶編輯器（固有+隨機詞綴與特性等級預覽）".to_string();
+                    self.nav_page = NavPage::Armory;
+                    self.memory_revival_search.clear();
+                    self.memory_fixed_search.clear();
+                    self.memory_random_search.clear();
+                    if let Some(m) = self.sandbox_bd.hero.memories.get_mut(0) {
+                        m.name = "至臻·+132% 傷害".to_string();
+                        m.enabled = true;
+                        m.enhance_level = 50;
+                        m.fixed_affixes = [(0, 0.0); 2];
+                        m.random_affixes = [(0, 0.0); 2];
+                        m.raw_text = "+132% 傷害".to_string();
+                    }
+                    self.memory_editor_base_levels =
+                        Some(crate::calculator::compute_hero_trait_levels(&self.sandbox_bd));
+                    if let Some(m) = self.sandbox_bd.hero.memories.get_mut(0) {
+                        m.fixed_affixes = [(1, 2.0), (10, 42.0)];
+                        m.random_affixes = [(81, 68.0), (137, 12.0)];
+                        m.raw_text.clear();
+                    }
+                    self.active_modal = ActiveModal::MemoryEditor(0);
+                    need_recalc = true;
+                }
+                4 => {
+                    vv.current_filename = "05_skill_picker.png".to_string();
+                    vv.current_category = "modal".to_string();
+                    vv.current_desc = "主動技能選擇器並裝備寒冰射擊".to_string();
+                    self.nav_page = NavPage::Armory;
+                    if let Some(sk) = crate::tlidb_skills::FULL_ACTIVE_SKILLS
+                        .iter()
+                        .find(|s| s.name == "寒冰射擊")
+                    {
+                        self.equip_active_skill_entry(0, sk);
+                    }
+                    self.active_modal = ActiveModal::SkillPicker(SkillSlotRef::Active(0));
+                    need_recalc = true;
+                }
+                5 => {
+                    vv.current_filename = "06_support_picker_catalyst.png".to_string();
+                    vv.current_category = "modal".to_string();
+                    vv.current_desc = "輔助技能選擇器（1格觸媒）並裝入實效輔助".to_string();
+                    self.nav_page = NavPage::Armory;
+                    if let Some(sup) = crate::tlidb_skills::FULL_SUPPORT_SKILLS
+                        .iter()
+                        .find(|s| s.default_more_pct >= 20.0 && s.for_active)
+                    {
+                        if let Some(slot) = self.sandbox_bd.active_skills.get_mut(0) {
+                            slot.supports[1] = Some(SupportGem {
+                                name: sup.name.to_string(),
+                                icon_url: resolve_skill_icon_url(sup.icon_url),
+                                level: 20,
+                                more_pct: sup.default_more_pct,
+                                category: sup.category,
+                                desc: sup.desc.to_string(),
+                            });
+                        }
+                    }
+                    self.active_modal = ActiveModal::SupportPicker {
+                        skill: SkillSlotRef::Active(0),
+                        support_idx: 0,
+                    };
+                    need_recalc = true;
+                }
+                6 => {
+                    vv.current_filename = "07_modular_affix_picker.png".to_string();
+                    vv.current_category = "modal".to_string();
+                    vv.current_desc = "模組化技能詞綴選擇器彈窗".to_string();
+                    self.nav_page = NavPage::Armory;
+                    self.active_modal = ActiveModal::ModularAffixPicker(0);
+                }
+                7 => {
+                    vv.current_filename = "08_weapon_picker.png".to_string();
+                    vv.current_category = "modal".to_string();
+                    vv.current_desc = "主手武器底材選擇器（自製分類）".to_string();
                     self.nav_page = NavPage::Armory;
                     self.active_modal = ActiveModal::Equipment(GearSlot::WeaponMain);
                     self.gear_editor.open_for_slot(GearSlot::WeaponMain, None);
                     self.gear_editor.view = crate::gear_ui::GearEditorView::BasePicker;
                     self.gear_editor.picker_kind = crate::gear_ui::PickerKindFilter::Crafted;
                 }
-                2 => {
-                    vv.current_filename = "03_belt_picker.png".to_string();
+                8 => {
+                    vv.current_filename = "09_weapon_editor_tower.png".to_string();
+                    vv.current_category = "e2e_flow".to_string();
+                    vv.current_desc = "主手自製武器編輯（高塔序列+前後綴）並裝備驗算 DPS".to_string();
+                    vv.expect_dps_positive = true;
+                    vv.expect_dps_increased = true;
+                    self.nav_page = NavPage::Armory;
+                    self.active_modal = ActiveModal::Equipment(GearSlot::WeaponMain);
+                    if let Some(base) =
+                        crate::tlidb_crafted::craft_bases_for_slot(GearSlot::WeaponMain, false)
+                            .first()
+                    {
+                        self.gear_editor.load_craft_base(GearSlot::WeaponMain, base);
+                    }
+                    self.gear_editor.entries.push(
+                        crate::models::GearAffixEntry::from_template(
+                            crate::models::GearAffixSection::TowerSequence,
+                            "高階序列",
+                            "高塔序列",
+                            "該裝備附加 (45–55) - (70–85) 點冰冷傷害",
+                            "",
+                            false,
+                            None,
+                        ),
+                    );
+                    self.gear_editor.entries.push(
+                        crate::models::GearAffixEntry::from_template(
+                            crate::models::GearAffixSection::Prefix,
+                            "T0",
+                            "進階詞綴",
+                            "該裝備物理傷害提高 +(80–95)%",
+                            "",
+                            false,
+                            None,
+                        ),
+                    );
+                    self.gear_editor.entries.push(
+                        crate::models::GearAffixEntry::from_template(
+                            crate::models::GearAffixSection::Suffix,
+                            "T0",
+                            "初階詞綴",
+                            "+(22–28)% 該裝備攻擊速度",
+                            "",
+                            false,
+                            None,
+                        ),
+                    );
+                    let item = self.gear_editor.build_equipment_item(GearSlot::WeaponMain);
+                    self.sandbox_bd.equipped.insert(GearSlot::WeaponMain, item);
+                    need_recalc = true;
+                }
+                9 => {
+                    vv.current_filename = "10_belt_picker.png".to_string();
+                    vv.current_category = "modal".to_string();
+                    vv.current_desc = "腰帶底材選擇器（全部）".to_string();
                     self.nav_page = NavPage::Armory;
                     self.active_modal = ActiveModal::Equipment(GearSlot::Belt);
                     self.gear_editor.open_for_slot(GearSlot::Belt, None);
                     self.gear_editor.view = crate::gear_ui::GearEditorView::BasePicker;
                     self.gear_editor.picker_kind = crate::gear_ui::PickerKindFilter::All;
                 }
-                3 => {
-                    vv.current_filename = "04_belt_editor.png".to_string();
+                10 => {
+                    vv.current_filename = "11_belt_editor_blending.png".to_string();
+                    vv.current_category = "e2e_flow".to_string();
+                    vv.current_desc = "腰帶編輯器（調香秘儀+前後綴）並裝備".to_string();
+                    vv.expect_dps_positive = true;
                     self.nav_page = NavPage::Armory;
                     self.active_modal = ActiveModal::Equipment(GearSlot::Belt);
-                    if let Some(base) = crate::tlidb_crafted::craft_bases_for_slot(GearSlot::Belt, false).first() {
+                    if let Some(base) =
+                        crate::tlidb_crafted::craft_bases_for_slot(GearSlot::Belt, false).first()
+                    {
                         self.gear_editor.load_craft_base(GearSlot::Belt, base);
                     }
                     if let Some(blend) = crate::tlidb_crafted::TLIDB_BELT_BLENDING.first() {
-                        self.gear_editor.entries.push(crate::models::GearAffixEntry::from_template(
-                            crate::models::GearAffixSection::BeltBlending,
-                            blend.tier,
-                            format!("調香 · {}", blend.recipe),
-                            blend.text,
+                        self.gear_editor.entries.push(
+                            crate::models::GearAffixEntry::from_template(
+                                crate::models::GearAffixSection::BeltBlending,
+                                blend.tier,
+                                format!("調香 · {}", blend.recipe),
+                                blend.text,
+                                "",
+                                false,
+                                None,
+                            ),
+                        );
+                    }
+                    self.gear_editor.entries.push(
+                        crate::models::GearAffixEntry::from_template(
+                            crate::models::GearAffixSection::Prefix,
+                            "T0",
+                            "進階詞綴",
+                            "+(60–70)% 最大生命",
                             "",
                             false,
                             None,
-                        ));
-                    }
-                    self.gear_editor.entries.push(crate::models::GearAffixEntry::from_template(
-                        crate::models::GearAffixSection::Prefix,
-                        "T0",
-                        "進階詞綴",
-                        "+(60–70)% 最大生命",
-                        "",
-                        false,
-                        None,
-                    ));
-                    self.gear_editor.entries.push(crate::models::GearAffixEntry::from_template(
-                        crate::models::GearAffixSection::Suffix,
-                        "T0",
-                        "初階詞綴",
-                        "+(18–22)% 全元素抗性",
-                        "",
-                        false,
-                        None,
-                    ));
+                        ),
+                    );
+                    self.gear_editor.entries.push(
+                        crate::models::GearAffixEntry::from_template(
+                            crate::models::GearAffixSection::Suffix,
+                            "T0",
+                            "初階詞綴",
+                            "+(18–22)% 全元素抗性",
+                            "",
+                            false,
+                            None,
+                        ),
+                    );
+                    let item = self.gear_editor.build_equipment_item(GearSlot::Belt);
+                    self.sandbox_bd.equipped.insert(GearSlot::Belt, item);
+                    need_recalc = true;
                 }
-                4 => {
-                    vv.current_filename = "05_gloves_vorax_editor.png".to_string();
+                11 => {
+                    vv.current_filename = "12_gloves_vorax_editor.png".to_string();
+                    vv.current_category = "e2e_flow".to_string();
+                    vv.current_desc = "渴血手套編輯器並裝備".to_string();
+                    vv.expect_dps_positive = true;
+                    vv.expect_dps_increased = true;
                     self.nav_page = NavPage::Armory;
                     self.active_modal = ActiveModal::Equipment(GearSlot::Gloves);
-                    if let Some(vbase) = crate::tlidb_crafted::vorax_bases_for_slot(GearSlot::Gloves).first() {
+                    if let Some(vbase) =
+                        crate::tlidb_crafted::vorax_bases_for_slot(GearSlot::Gloves).first()
+                    {
                         self.gear_editor.load_craft_base(GearSlot::Gloves, vbase);
                     }
-                    self.gear_editor.entries.push(crate::models::GearAffixEntry::from_template(
-                        crate::models::GearAffixSection::Prefix,
-                        "T1",
-                        "進階詞綴",
-                        "攻擊和法術附加 (40–48) - (54–62) 點冰冷傷害",
-                        "",
-                        false,
-                        None,
-                    ));
-                    self.gear_editor.entries.push(crate::models::GearAffixEntry::from_template(
-                        crate::models::GearAffixSection::Suffix,
-                        "T0",
-                        "初階詞綴",
-                        "+(55–65)% 加劇效果",
-                        "",
-                        false,
-                        None,
-                    ));
+                    self.gear_editor.entries.push(
+                        crate::models::GearAffixEntry::from_template(
+                            crate::models::GearAffixSection::Prefix,
+                            "T1",
+                            "進階詞綴",
+                            "攻擊和法術附加 (40–48) - (54–62) 點冰冷傷害",
+                            "",
+                            false,
+                            None,
+                        ),
+                    );
+                    self.gear_editor.entries.push(
+                        crate::models::GearAffixEntry::from_template(
+                            crate::models::GearAffixSection::Suffix,
+                            "T0",
+                            "初階詞綴",
+                            "+(55–65)% 加劇效果",
+                            "",
+                            false,
+                            None,
+                        ),
+                    );
+                    let item = self.gear_editor.build_equipment_item(GearSlot::Gloves);
+                    self.sandbox_bd.equipped.insert(GearSlot::Gloves, item);
+                    need_recalc = true;
                 }
-                5 => {
-                    vv.current_filename = "06_slates.png".to_string();
-                    self.active_modal = ActiveModal::None;
-                    self.nav_page = NavPage::Slates;
-                }
-                6 => {
-                    vv.current_filename = "07_pacts.png".to_string();
-                    self.active_modal = ActiveModal::None;
-                    self.nav_page = NavPage::PactAndFate;
-                }
-                7 => {
-                    vv.current_filename = "08_lone_walker_boots.png".to_string();
+                12 => {
+                    vv.current_filename = "13_boots_legendary_corroded.png".to_string();
+                    vv.current_category = "e2e_flow".to_string();
+                    vv.current_desc = "傳奇獨行者之靴（隨機精密光環+侵蝕詞條）並裝備".to_string();
+                    vv.expect_dps_positive = true;
                     self.nav_page = NavPage::Armory;
                     self.active_modal = ActiveModal::Equipment(GearSlot::Boots);
                     if let Some(leg) = crate::tlidb_gear::TLIDB_LEGENDARY_GEAR
@@ -1461,7 +1694,6 @@ impl TliDesktopApp {
                         .find(|g| g.name == "獨行者之靴")
                     {
                         self.gear_editor.load_legendary(GearSlot::Boots, leg);
-                        // Pick first precise aura and toggle corrosion on line 0 & line 1 to verify alignment
                         if let Some(pool) = crate::tlidb_legendary_randoms::legendary_random_pool(
                             "獨行者之靴",
                             "<你擁有隨機 20 級精密增傷光環>",
@@ -1480,128 +1712,84 @@ impl TliDesktopApp {
                             e1.sync_values_to_active_template();
                         }
                         self.gear_editor.corroded = true;
+                        let item = self.gear_editor.build_equipment_item(GearSlot::Boots);
+                        self.sandbox_bd.equipped.insert(GearSlot::Boots, item);
+                        need_recalc = true;
                     }
-                }
-                8 => {
-                    vv.current_filename = "09_skill_picker_140.png".to_string();
-                    self.set_font_scale(ctx, 1.40);
-                    self.nav_page = NavPage::Armory;
-                    self.pact_ui.pact_modal_open = false;
-                    self.active_modal = ActiveModal::SkillPicker(SkillSlotRef::Active(0));
-                }
-                9 => {
-                    vv.current_filename = "10_support_picker_140.png".to_string();
-                    self.set_font_scale(ctx, 1.40);
-                    self.nav_page = NavPage::Armory;
-                    self.active_modal = ActiveModal::SupportPicker {
-                        skill: SkillSlotRef::Active(0),
-                        support_idx: 0,
-                    };
-                }
-                10 => {
-                    vv.current_filename = "11_gear_editor_140.png".to_string();
-                    self.set_font_scale(ctx, 1.40);
-                    self.nav_page = NavPage::Armory;
-                    self.active_modal = ActiveModal::Equipment(GearSlot::Belt);
-                    if let Some(base) = crate::tlidb_crafted::craft_bases_for_slot(GearSlot::Belt, false).first() {
-                        self.gear_editor.load_craft_base(GearSlot::Belt, base);
-                    }
-                    self.gear_editor.entries.push(crate::models::GearAffixEntry::from_template(
-                        crate::models::GearAffixSection::Prefix,
-                        "T0",
-                        "進階詞綴",
-                        "+(60–70)% 最大生命",
-                        "",
-                        false,
-                        None,
-                    ));
-                }
-                11 => {
-                    vv.current_filename = "12_pact_modal_140.png".to_string();
-                    self.set_font_scale(ctx, 1.40);
-                    self.active_modal = ActiveModal::None;
-                    self.nav_page = NavPage::PactAndFate;
-                    self.pact_ui.pact_modal_open = true;
-                }
-                12 => {
-                    vv.current_filename = "13_memory_editor.png".to_string();
-                    self.set_font_scale(ctx, 1.0);
-                    self.pact_ui.pact_modal_open = false;
-                    self.nav_page = NavPage::Armory;
-                    self.memory_revival_search.clear();
-                    self.memory_fixed_search.clear();
-                    self.memory_random_search.clear();
-                    self.sandbox_bd.hero.hero_name = "聖槍 卡里諾".to_string();
-                    self.sandbox_bd.hero.trait_name = "榮光遊俠".to_string();
-                    self.sandbox_bd.hero.selected_trait_nodes[0] = Some(0); // 彈藥專家
-                    if let Some(m) = self.sandbox_bd.hero.memories.get_mut(0) {
-                        m.name = "至臻·+132% 傷害".to_string();
-                        m.enabled = true;
-                        m.enhance_level = 50;
-                        m.fixed_affixes = [(0, 0.0); 2];
-                        m.random_affixes = [(0, 0.0); 2];
-                        m.raw_text = "+132% 傷害".to_string();
-                    }
-                    self.memory_editor_base_levels = Some(crate::calculator::compute_hero_trait_levels(&self.sandbox_bd));
-                    if let Some(m) = self.sandbox_bd.hero.memories.get_mut(0) {
-                        // 預填真實編年史固有詞（T1 +2 英雄特性等級、T1 +(38–42)% 暴擊傷害）
-                        // 與真實隨機詞（T0 +(58–68)% 攻擊傷害、T0 連攜起手/終結技）供視覺驗收
-                        m.fixed_affixes = [(1, 2.0), (10, 42.0)];
-                        m.random_affixes = [(81, 68.0), (137, 12.0)];
-                        m.raw_text.clear();
-                    }
-                    self.active_modal = ActiveModal::MemoryEditor(0);
                 }
                 13 => {
-                    vv.current_filename = "14_talents_tree.png".to_string();
+                    vv.current_filename = "14_armory_geared.png".to_string();
+                    vv.current_category = "e2e_flow".to_string();
+                    vv.current_desc = "完成裝備與技能構築後的軍械庫總覽".to_string();
+                    vv.expect_dps_positive = true;
+                    self.active_modal = ActiveModal::None;
+                    self.nav_page = NavPage::Armory;
+                    self.right_tab = RightTab::Stats;
+                }
+                // ===== Phase B: 1440x800 (100%) 進階系統全頁 =====
+                14 => {
+                    vv.current_filename = "15_talents_tree.png".to_string();
+                    vv.current_category = "e2e_flow".to_string();
+                    vv.current_desc = "天賦樹（巨力之神 12 點+核心天賦+勇者副職盤）".to_string();
+                    vv.expect_dps_positive = true;
+                    vv.expect_dps_increased = true;
                     self.active_modal = ActiveModal::None;
                     self.nav_page = NavPage::Talents;
                     self.talent_ui.prism_modal_open = false;
                     self.talent_ui.core_picker = None;
                     self.talent_ui.active_slot = 0;
-                    // 預填巨力之神 12 點與核心天賦「淘汰」+ 勇者副職盤
                     let tb = &mut self.sandbox_bd.talent_board;
                     *tb = crate::talents::TalentBoard::default();
                     tb.select_tree(0, "God_of_Might");
                     tb.select_tree(1, "The_Brave");
-                    // 自動依序投入 12 點解鎖 12 點核心天賦
                     for _ in 0..12 {
                         let nodes = tb.resolved_nodes_for_slot(0);
                         if let Some(n) = nodes.iter().find(|n| tb.can_allocate_node(0, n).is_ok()) {
                             tb.allocate_node(0, n.x, n.y, false);
                         }
                     }
-                    if let Some(c12) = crate::tlidb_talents::core_talents_for("God_of_Might", 12).next() {
+                    if let Some(c12) =
+                        crate::tlidb_talents::core_talents_for("God_of_Might", 12).next()
+                    {
                         tb.slots[0].core_12_id = Some(c12.data_id.to_string());
                     }
+                    need_recalc = true;
                 }
-                14 => {
-                    vv.current_filename = "15_talents_inverse.png".to_string();
+                15 => {
+                    vv.current_filename = "16_talents_inverse.png".to_string();
+                    vv.current_category = "page".to_string();
+                    vv.current_desc = "天賦逆像外圈對稱映射與節點標籤顯示".to_string();
+                    vv.expect_dps_positive = true;
                     self.nav_page = NavPage::Talents;
                     self.talent_ui.prism_modal_open = false;
                     self.talent_ui.core_picker = None;
                     self.talent_ui.show_node_labels = true;
                     self.talent_ui.active_slot = 1;
                     let tb = &mut self.sandbox_bd.talent_board;
-                    let mut inv = crate::talents::InverseImageConfig::default_new(tb.alloc_id("inv"));
+                    let mut inv =
+                        crate::talents::InverseImageConfig::default_new(tb.alloc_id("inv"));
                     inv.micro_effect_pct = 100;
                     inv.medium_effect_pct = 50;
                     inv.legendary_effect_pct = 25;
                     let inv_id = inv.id.clone();
                     tb.inverse_inventory.push(inv);
-                    if let Some(outer) = tb.slots[1]
-                        .tree_def()
-                        .and_then(|t| t.nodes.iter().find(|n| crate::talents::is_outer_ring(n.x, n.y)))
-                    {
+                    if let Some(outer) = tb.slots[1].tree_def().and_then(|t| {
+                        t.nodes
+                            .iter()
+                            .find(|n| crate::talents::is_outer_ring(n.x, n.y))
+                    }) {
                         let _ = tb.place_inverse(1, inv_id, outer.x, outer.y);
                         let nodes = tb.resolved_nodes_for_slot(1);
                         if let Some(rn) = nodes.iter().find(|n| n.is_reflected) {
                             tb.allocate_node(1, rn.x, rn.y, true);
                         }
                     }
+                    need_recalc = true;
                 }
-                15 => {
-                    vv.current_filename = "16_talents_prism_modal.png".to_string();
+                16 => {
+                    vv.current_filename = "17_talents_prism_modal.png".to_string();
+                    vv.current_category = "modal".to_string();
+                    vv.current_desc = "異度稜鏡工作台彈窗".to_string();
                     self.nav_page = NavPage::Talents;
                     self.talent_ui.show_node_labels = false;
                     self.talent_ui.core_picker = None;
@@ -1610,36 +1798,178 @@ impl TliDesktopApp {
                     self.talent_ui.prism_tab = crate::talent_ui::PrismWorkbenchTab::Creator;
                     self.talent_ui.create_kind = crate::talent_ui::PrismCreateKind::EtherealPrism;
                 }
-                16 => {
-                    vv.current_filename = "17_talents_core_modal.png".to_string();
+                17 => {
+                    vv.current_filename = "18_talents_core_modal.png".to_string();
+                    vv.current_category = "modal".to_string();
+                    vv.current_desc = "核心天賦選擇彈窗".to_string();
                     self.nav_page = NavPage::Talents;
                     self.talent_ui.prism_modal_open = false;
                     self.talent_ui.active_slot = 0;
                     self.talent_ui.core_picker = Some((0, 12));
                 }
-                17 => {
-                    vv.current_filename = "18_analysis_panel.png".to_string();
-                    self.set_font_scale(ctx, 1.0);
+                18 => {
+                    vv.current_filename = "19_slates_populated.png".to_string();
+                    vv.current_category = "e2e_flow".to_string();
+                    vv.current_desc = "神格石板 6x6（六神方板+神之譜系+詞條編輯區）".to_string();
+                    vv.expect_dps_positive = true;
+                    vv.expect_dps_increased = true;
                     self.talent_ui.core_picker = None;
                     self.talent_ui.prism_modal_open = false;
                     self.active_modal = ActiveModal::None;
+                    self.nav_page = NavPage::Slates;
+                    self.sandbox_bd.slate_board = crate::slates::SlateBoard::default();
+                    if let Ok(sq_uid) = self
+                        .sandbox_bd
+                        .slate_board
+                        .try_add_slate(crate::slates::SlateKind::SixGodSquare)
+                    {
+                        if let Some(s) = self.sandbox_bd.slate_board.get_mut(sq_uid) {
+                            s.god = crate::slates::GodKind::Might;
+                            s.custom_raw_text = "額外 +18% 冰冷傷害 （神格生效上限：1）".to_string();
+                        }
+                        self.slate_editor_ui.selected_uid = Some(sq_uid);
+                    }
+                    let _ = self
+                        .sandbox_bd
+                        .slate_board
+                        .try_add_slate(crate::slates::SlateKind::PedigreeOfGods);
+                    need_recalc = true;
+                }
+                19 => {
+                    vv.current_filename = "20_pacts_populated.png".to_string();
+                    vv.current_category = "e2e_flow".to_string();
+                    vv.current_desc = "契靈天命星盤（安裝契靈+小中雙生天命+未定宿命）".to_string();
+                    vv.expect_dps_positive = true;
+                    self.active_modal = ActiveModal::None;
+                    self.nav_page = NavPage::PactAndFate;
+                    self.pact_ui.pact_modal_open = false;
+                    if let Some(p0) = crate::tlidb_pacts::PACTSPIRIT_DEFS.first() {
+                        self.sandbox_bd.pact_board.sectors[0].set_pact(Some(p0.slug.to_string()));
+                        self.sandbox_bd.pact_board.sectors[0].level = 6;
+                    }
+                    if let Some(p1) = crate::tlidb_pacts::PACTSPIRIT_DEFS.get(1) {
+                        self.sandbox_bd.pact_board.sectors[1].set_pact(Some(p1.slug.to_string()));
+                        self.sandbox_bd.pact_board.sectors[1].level = 4;
+                    }
+                    self.sandbox_bd.pact_board.sectors[0].apply_undetermined_layout(&[
+                        crate::pacts::UndeterminedChildKind::Micro,
+                        crate::pacts::UndeterminedChildKind::Medium,
+                    ]);
+                    if let Some(micro) = crate::tlidb_pacts::DESTINY_DEFS
+                        .iter()
+                        .find(|d| d.destiny_type == crate::tlidb_pacts::DestinyType::MicroFate)
+                    {
+                        let _ = self.sandbox_bd.pact_board.try_set_ring_destiny(
+                            0,
+                            0,
+                            Some(micro.id.to_string()),
+                        );
+                    }
+                    need_recalc = true;
+                }
+                20 => {
+                    vv.current_filename = "21_pact_modal.png".to_string();
+                    vv.current_category = "modal".to_string();
+                    vv.current_desc = "契靈圖鑑選擇彈窗 (100%)".to_string();
+                    self.nav_page = NavPage::PactAndFate;
+                    self.pact_ui.pact_modal_open = true;
+                }
+                21 => {
+                    vv.current_filename = "22_follower_page.png".to_string();
+                    vv.current_category = "e2e_flow".to_string();
+                    vv.current_desc = "追隨者系統頁面（啟用引薦信+稀有度+詞條）".to_string();
+                    vv.expect_dps_positive = true;
+                    self.pact_ui.pact_modal_open = false;
+                    self.active_modal = ActiveModal::None;
+                    self.nav_page = NavPage::Follower;
+                    self.sandbox_bd.follower.enabled = true;
+                    if let Some(letter) = crate::tlidb_followers::FOLLOWER_LETTERS.first() {
+                        self.sandbox_bd.follower.apply_letter(letter);
+                    }
+                    self.sandbox_bd.follower.rarity = crate::tlidb_followers::FollowerRarity::Rare;
+                    self.sandbox_bd.follower.custom_affix_text = "+15% 額外傷害".to_string();
+                    need_recalc = true;
+                }
+                22 => {
+                    vv.current_filename = "23_settings_page.png".to_string();
+                    vv.current_category = "page".to_string();
+                    vv.current_desc = "設定頁面（字體縮放、AI 服務商、模型與更新設定）".to_string();
+                    self.active_modal = ActiveModal::None;
+                    self.nav_page = NavPage::Settings;
+                }
+                // ===== Phase C: 1440x800 (100%) 右側四頁籤與系統彈窗 =====
+                23 => {
+                    vv.current_filename = "24_right_tab_formula.png".to_string();
+                    vv.current_category = "right_tab".to_string();
+                    vv.current_desc = "右側乘區計算樹頁籤".to_string();
+                    vv.expect_dps_positive = true;
+                    self.nav_page = NavPage::Armory;
+                    self.right_tab = RightTab::Formula;
+                }
+                24 => {
+                    vv.current_filename = "25_right_tab_conditions.png".to_string();
+                    vv.current_category = "right_tab".to_string();
+                    vv.current_desc = "右側動態條件頁籤".to_string();
+                    vv.expect_dps_positive = true;
+                    self.nav_page = NavPage::Armory;
+                    self.right_tab = RightTab::Conditions;
+                }
+                25 => {
+                    vv.current_filename = "26_right_tab_analysis.png".to_string();
+                    vv.current_category = "right_tab".to_string();
+                    vv.current_desc = "右側 AI 分析頁籤（免 Key 複製卡+直連卡）".to_string();
+                    vv.expect_dps_positive = true;
                     self.nav_page = NavPage::Armory;
                     self.right_tab = RightTab::Analysis;
                     self.analysis_prompt_focus = AnalysisPromptFocus::Comprehensive;
                     self.analysis_copy_preview_open = false;
                 }
-                18 => {
-                    vv.current_filename = "19_dummy_docked.png".to_string();
-                    self.set_font_scale(ctx, 1.0);
+                26 => {
+                    vv.current_filename = "27_modal_feedback.png".to_string();
+                    vv.current_category = "modal".to_string();
+                    vv.current_desc = "回報問題彈窗".to_string();
+                    self.nav_page = NavPage::Armory;
+                    self.right_tab = RightTab::Stats;
+                    self.active_modal = ActiveModal::FeedbackReport;
+                }
+                27 => {
+                    vv.current_filename = "28_modal_confirm_reset.png".to_string();
+                    vv.current_category = "modal".to_string();
+                    vv.current_desc = "清空重置確認彈窗".to_string();
+                    self.active_modal = ActiveModal::ConfirmReset;
+                }
+                28 => {
+                    vv.current_filename = "29_modal_update_dialog.png".to_string();
+                    vv.current_category = "modal".to_string();
+                    vv.current_desc = "自動更新提示彈窗（模擬新版資訊）".to_string();
+                    self.update_state.phase = crate::updater::UpdatePhase::Available;
+                    self.update_state.release = Some(crate::updater::ReleaseInfo {
+                        version: "14.9.0".to_string(),
+                        tag_name: "v14.9.0".to_string(),
+                        notes: "### 更新重點\n- AI 視覺回歸自動化驗證測試彈窗預覽\n- 修復多項介面排版細節".to_string(),
+                        html_url: "https://github.com/hengjiahu/TOB/releases".to_string(),
+                        exe_name: "tli-assistant.exe".to_string(),
+                        exe_url: "https://github.com/hengjiahu/TOB/releases".to_string(),
+                        exe_size: Some(12_500_000),
+                        sha256_url: None,
+                        min_version: None,
+                        force_update: false,
+                    });
+                    self.active_modal = ActiveModal::UpdateDialog;
+                }
+                // ===== Phase D: 1440x800 (100%) 停靠式無敵二號與邪龍 =====
+                29 => {
+                    vv.current_filename = "30_dummy_docked.png".to_string();
+                    vv.current_category = "e2e_flow".to_string();
+                    vv.current_desc = "停靠式無敵二號打樁 Lv.85 (1440x800 100%)".to_string();
+                    vv.expect_dps_positive = true;
+                    self.update_state = crate::updater::UpdateState::default();
                     self.active_modal = ActiveModal::None;
                     self.nav_page = NavPage::Armory;
                     self.right_tab = RightTab::Stats;
-                    if let Some(&(lv, _, _, _)) = DUMMY_LEVEL_PRESETS.iter().find(|&&(_, _, r, a)| {
-                        (self.sandbox_bd.baseline.enemy_resistance_pct - r).abs() < 0.5
-                            && (self.sandbox_bd.baseline.enemy_armor_mit_pct - a).abs() < 0.5
-                    }) {
-                        self.dummy_sim.dummy_level = lv;
-                    }
+                    self.dummy_sim.dummy_level = 85;
+                    self.dummy_target_result = None;
+                    self.dummy_target_pending_key = None;
                     self.dummy_sim.mode = DummySimMode::Dummy;
                     self.dummy_sim.dock_open = true;
                     self.dummy_sim.reset();
@@ -1647,8 +1977,87 @@ impl TliDesktopApp {
                     self.dummy_sim.speed_mult = 5.0;
                     self.dummy_sim.last_frame_time = Some(Instant::now());
                 }
-                19 => {
-                    vv.current_filename = "20_dummy_docked_140.png".to_string();
+                30 => {
+                    vv.current_filename = "31_dragon_mode_docked.png".to_string();
+                    vv.current_category = "e2e_flow".to_string();
+                    vv.current_desc = "停靠式首領征伐·邪龍衝層曲線 (48s)".to_string();
+                    vv.expect_dps_positive = true;
+                    self.active_modal = ActiveModal::None;
+                    self.nav_page = NavPage::Armory;
+                    self.right_tab = RightTab::Stats;
+                    self.dummy_sim.dock_open = true;
+                    self.switch_dummy_mode(ctx, DummySimMode::Dragon);
+                    self.dummy_sim.speed_mult = 30.0;
+                    self.advance_dummy_sim_for_preview(48.0);
+                }
+                // ===== Phase E: 1440x800 (140%) 大字體壓力測試 =====
+                31 => {
+                    vv.current_filename = "32_armory_140.png".to_string();
+                    vv.current_category = "stress_140".to_string();
+                    vv.current_desc = "軍械庫 140% 大字體壓力測試".to_string();
+                    vv.current_font_scale = 1.40;
+                    self.set_font_scale(ctx, 1.40);
+                    self.dummy_sim.dock_open = false;
+                    self.dummy_sim.running = false;
+                    self.active_modal = ActiveModal::None;
+                    self.nav_page = NavPage::Armory;
+                    self.right_tab = RightTab::Stats;
+                }
+                32 => {
+                    vv.current_filename = "33_skill_picker_140.png".to_string();
+                    vv.current_category = "stress_140".to_string();
+                    vv.current_desc = "技能選擇器 140% 大字體".to_string();
+                    vv.current_font_scale = 1.40;
+                    self.set_font_scale(ctx, 1.40);
+                    self.nav_page = NavPage::Armory;
+                    self.active_modal = ActiveModal::SkillPicker(SkillSlotRef::Active(0));
+                }
+                33 => {
+                    vv.current_filename = "34_support_picker_140.png".to_string();
+                    vv.current_category = "stress_140".to_string();
+                    vv.current_desc = "輔助選擇器 140% 大字體".to_string();
+                    vv.current_font_scale = 1.40;
+                    self.set_font_scale(ctx, 1.40);
+                    self.nav_page = NavPage::Armory;
+                    self.active_modal = ActiveModal::SupportPicker {
+                        skill: SkillSlotRef::Active(0),
+                        support_idx: 0,
+                    };
+                }
+                34 => {
+                    vv.current_filename = "35_gear_editor_140.png".to_string();
+                    vv.current_category = "stress_140".to_string();
+                    vv.current_desc = "腰帶編輯器 140% 大字體".to_string();
+                    vv.current_font_scale = 1.40;
+                    self.set_font_scale(ctx, 1.40);
+                    self.nav_page = NavPage::Armory;
+                    self.open_gear_modal(GearSlot::Belt);
+                }
+                35 => {
+                    vv.current_filename = "36_pact_modal_140.png".to_string();
+                    vv.current_category = "stress_140".to_string();
+                    vv.current_desc = "契靈圖鑑彈窗 140% 大字體".to_string();
+                    vv.current_font_scale = 1.40;
+                    self.set_font_scale(ctx, 1.40);
+                    self.active_modal = ActiveModal::None;
+                    self.nav_page = NavPage::PactAndFate;
+                    self.pact_ui.pact_modal_open = true;
+                }
+                36 => {
+                    vv.current_filename = "37_follower_140.png".to_string();
+                    vv.current_category = "stress_140".to_string();
+                    vv.current_desc = "追隨者頁面 140% 大字體".to_string();
+                    vv.current_font_scale = 1.40;
+                    self.set_font_scale(ctx, 1.40);
+                    self.pact_ui.pact_modal_open = false;
+                    self.active_modal = ActiveModal::None;
+                    self.nav_page = NavPage::Follower;
+                }
+                37 => {
+                    vv.current_filename = "38_dummy_docked_140.png".to_string();
+                    vv.current_category = "stress_140".to_string();
+                    vv.current_desc = "無敵二號打樁 140% 大字體".to_string();
+                    vv.current_font_scale = 1.40;
                     self.set_font_scale(ctx, 1.40);
                     self.active_modal = ActiveModal::None;
                     self.nav_page = NavPage::Armory;
@@ -1656,49 +2065,185 @@ impl TliDesktopApp {
                     self.dummy_sim.mode = DummySimMode::Dummy;
                     self.dummy_sim.dock_open = true;
                 }
-                20 => {
-                    vv.current_filename = "21_dragon_mode_docked.png".to_string();
-                    self.set_font_scale(ctx, 1.0);
-                    self.active_modal = ActiveModal::None;
-                    self.nav_page = NavPage::Armory;
-                    self.right_tab = RightTab::Stats;
-                    self.dummy_sim.dock_open = true;
-                    self.switch_dummy_mode(ctx, DummySimMode::Dragon);
-                    self.dummy_sim.speed_mult = 30.0;
-                    // 推進約 48 秒模擬時間，完整呈現前 30s 急衝點、衝層曲線與當前層血條
-                    self.advance_dummy_sim_for_preview(48.0);
-                }
-                21 => {
-                    vv.current_filename = "22_dragon_mode_docked_140.png".to_string();
+                38 => {
+                    vv.current_filename = "39_dragon_mode_docked_140.png".to_string();
+                    vv.current_category = "stress_140".to_string();
+                    vv.current_desc = "首領征伐·邪龍 140% 大字體".to_string();
+                    vv.current_font_scale = 1.40;
                     self.set_font_scale(ctx, 1.40);
                     self.active_modal = ActiveModal::None;
                     self.nav_page = NavPage::Armory;
                     self.right_tab = RightTab::Stats;
-                    self.dummy_sim.dock_open = true;
                     self.dummy_sim.mode = DummySimMode::Dragon;
+                    self.dummy_sim.dock_open = true;
                 }
-                _ => {
+                // ===== Phase F: 1180x720 最小視窗壓力測試 (100% 字體) =====
+                39 => {
+                    vv.current_filename = "40_armory_1180x720.png".to_string();
+                    vv.current_category = "stress_1180".to_string();
+                    vv.current_desc = "軍械庫 1180x720 最小視窗".to_string();
+                    vv.requested_viewport = [1180.0, 720.0];
+                    vv.current_font_scale = 1.0;
+                    vv.min_settle_frames = 16;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1180.0, 720.0)));
                     self.set_font_scale(ctx, 1.0);
                     self.dummy_sim.dock_open = false;
                     self.dummy_sim.running = false;
-                    self.pact_ui.pact_modal_open = false;
-                    self.talent_ui.prism_modal_open = false;
-                    self.talent_ui.core_picker = None;
                     self.active_modal = ActiveModal::None;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    return;
+                    self.nav_page = NavPage::Armory;
+                    self.right_tab = RightTab::Stats;
+                }
+                40 => {
+                    vv.current_filename = "41_talents_1180x720.png".to_string();
+                    vv.current_category = "stress_1180".to_string();
+                    vv.current_desc = "天賦頁 1180x720 最小視窗".to_string();
+                    vv.requested_viewport = [1180.0, 720.0];
+                    self.nav_page = NavPage::Talents;
+                    self.talent_ui.active_slot = 0;
+                }
+                41 => {
+                    vv.current_filename = "42_slates_1180x720.png".to_string();
+                    vv.current_category = "stress_1180".to_string();
+                    vv.current_desc = "神格石板 1180x720 最小視窗".to_string();
+                    vv.requested_viewport = [1180.0, 720.0];
+                    self.nav_page = NavPage::Slates;
+                }
+                42 => {
+                    vv.current_filename = "43_pacts_1180x720.png".to_string();
+                    vv.current_category = "stress_1180".to_string();
+                    vv.current_desc = "契靈天命 1180x720 最小視窗".to_string();
+                    vv.requested_viewport = [1180.0, 720.0];
+                    self.nav_page = NavPage::PactAndFate;
+                }
+                43 => {
+                    vv.current_filename = "44_follower_1180x720.png".to_string();
+                    vv.current_category = "stress_1180".to_string();
+                    vv.current_desc = "追隨者頁 1180x720 最小視窗".to_string();
+                    vv.requested_viewport = [1180.0, 720.0];
+                    self.nav_page = NavPage::Follower;
+                }
+                44 => {
+                    vv.current_filename = "45_gear_editor_1180x720.png".to_string();
+                    vv.current_category = "stress_1180".to_string();
+                    vv.current_desc = "裝備編輯器 1180x720 最小視窗".to_string();
+                    vv.requested_viewport = [1180.0, 720.0];
+                    self.nav_page = NavPage::Armory;
+                    self.open_gear_modal(GearSlot::Belt);
+                }
+                45 => {
+                    vv.current_filename = "46_dummy_docked_1180x720.png".to_string();
+                    vv.current_category = "stress_1180".to_string();
+                    vv.current_desc = "停靠式無敵二號 1180x720 最小視窗".to_string();
+                    vv.requested_viewport = [1180.0, 720.0];
+                    self.active_modal = ActiveModal::None;
+                    self.nav_page = NavPage::Armory;
+                    self.right_tab = RightTab::Stats;
+                    self.dummy_sim.mode = DummySimMode::Dummy;
+                    self.dummy_sim.dock_open = true;
+                }
+                _ => {
+                    finish_now = true;
                 }
             }
         }
 
-        if let Some(ref mut vv) = self.visual_verify {
-            vv.settle_frames += 1;
-            if vv.settle_frames >= 10 {
+        if need_recalc {
+            self.trigger_recalculate_now();
+        }
+
+        if finish_now {
+            let report_payload = self.visual_verify.as_ref().map(|vv| {
+                (
+                    vv.out_dir.clone(),
+                    crate::visual_verify::VisualAuditReport::from_entries(
+                        env!("CARGO_PKG_VERSION"),
+                        vv.entries.clone(),
+                    ),
+                )
+            });
+            if let Some((out_dir, report)) = report_payload {
+                let _ = crate::visual_verify::write_report(&out_dir, &report);
+            }
+            self.set_font_scale(ctx, 1.0);
+            self.dummy_sim.dock_open = false;
+            self.dummy_sim.running = false;
+            self.pact_ui.pact_modal_open = false;
+            self.talent_ui.prism_modal_open = false;
+            self.talent_ui.core_picker = None;
+            self.active_modal = ActiveModal::None;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+    }
+
+    fn tick_visual_verify_finalize(&mut self, ctx: &egui::Context) {
+        let Some(ref mut vv) = self.visual_verify else {
+            return;
+        };
+        if vv.just_captured_frame {
+            vv.just_captured_frame = false;
+            ctx.request_repaint();
+            return;
+        }
+        if vv.waiting_screenshot {
+            ctx.request_repaint();
+            return;
+        }
+
+        vv.settle_frames += 1;
+        let should_snap = vv.settle_frames >= vv.min_settle_frames;
+        if should_snap {
+            let screen = ctx.screen_rect();
+            let used = ctx.used_rect();
+            let dps_sandbox = self.cached_diff.sandbox_dps;
+            let dps_baseline = self.cached_diff.baseline_dps;
+            let ehp_sandbox = self.cached_diff.sandbox_result.survival.ehp_phys;
+            let garbled_hits = crate::visual_verify::scan_build_for_garbled_text(
+                &self.sandbox_bd,
+                &self.status_message,
+            );
+            let has_nan = !used.left().is_finite()
+                || !used.top().is_finite()
+                || !used.right().is_finite()
+                || !used.bottom().is_finite()
+                || !dps_sandbox.is_finite()
+                || !dps_baseline.is_finite()
+                || !ehp_sandbox.is_finite();
+
+            if let Some(ref mut vv) = self.visual_verify {
+                let horiz_ov = (used.right() - screen.right()).max(0.0);
+                let vert_ov = (used.bottom() - screen.bottom()).max(0.0);
+                let mut entry = crate::visual_verify::VisualAuditEntry {
+                    step: vv.step,
+                    filename: vv.current_filename.clone(),
+                    category: vv.current_category.clone(),
+                    description: vv.current_desc.clone(),
+                    viewport_requested: vv.requested_viewport,
+                    viewport_actual: [screen.width(), screen.height()],
+                    font_scale: vv.current_font_scale,
+                    used_rect: [used.left(), used.top(), used.right(), used.bottom()],
+                    horizontal_overflow_px: horiz_ov,
+                    vertical_overflow_px: vert_ov,
+                    dps_sandbox,
+                    dps_baseline,
+                    ehp_sandbox,
+                    dps_delta_from_prev: dps_sandbox - vv.prev_dps,
+                    has_nan_or_inf: has_nan,
+                    garbled_text_hits: garbled_hits,
+                    anomalies: Vec::new(),
+                };
+                crate::visual_verify::evaluate_entry_anomalies(
+                    &mut entry,
+                    vv.expect_dps_positive,
+                    vv.expect_dps_increased,
+                );
+                vv.prev_dps = dps_sandbox;
+                vv.entries.push(entry);
                 vv.waiting_screenshot = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
             }
-            ctx.request_repaint();
         }
+        ctx.request_repaint();
     }
 
     fn save_session_now(&mut self) {
@@ -1724,6 +2269,8 @@ impl TliDesktopApp {
     }
 
     fn trigger_recalculate_now(&mut self) {
+        self.baseline_bd.enforce_endgame_lv85_target();
+        self.sandbox_bd.enforce_endgame_lv85_target();
         self.sandbox_bd.sync_main_skill_from_active_slot0();
         let h = compute_build_hash(&self.baseline_bd, &self.sandbox_bd, self.include_unverified);
         self.bg_calc_seq = self.bg_calc_seq.wrapping_add(1);
@@ -1739,15 +2286,25 @@ impl TliDesktopApp {
         self.last_calc_hash = h;
         self.last_seen_hash = h;
         self.calc_pending = false;
+        self.dummy_target_pending_key = None;
+        if self.dummy_sim.dock_open && self.dummy_sim.dummy_level != 85 {
+            let lv = self.dummy_sim.dummy_level;
+            let res = self.compute_dummy_target_result_sync(lv);
+            self.dummy_target_result = Some((lv, h, Arc::new(res)));
+        } else {
+            self.dummy_target_result = None;
+        }
         self.save_session_now();
         self.status_message = format!(
-            "計算完成！當前估算 DPS：{}（已自動暫存）",
+            "計算完成！當前估算 DPS（Lv.85）：{}（已自動暫存）",
             format_dps_human(self.cached_diff.sandbox_dps)
         );
     }
 
     /// 於背景執行緒非同步重算（不阻塞 UI 主執行緒，先快速回傳主 DPS 結果，再補算邊際收益）
     fn trigger_recalculate_async(&mut self, ctx: &egui::Context, reset_dummy: bool) {
+        self.baseline_bd.enforce_endgame_lv85_target();
+        self.sandbox_bd.enforce_endgame_lv85_target();
         self.sandbox_bd.sync_main_skill_from_active_slot0();
         let baseline = self.baseline_bd.clone();
         let sandbox = self.sandbox_bd.clone();
@@ -1781,14 +2338,63 @@ impl TliDesktopApp {
         });
     }
 
-    fn open_dummy_dock(&mut self, ctx: &egui::Context) {
-        if let Some(&(lv, _, _, _)) = DUMMY_LEVEL_PRESETS.iter().find(|&&(_, _, r, a)| {
-            (self.sandbox_bd.baseline.enemy_resistance_pct - r).abs() < 0.5
-                && (self.sandbox_bd.baseline.enemy_armor_mit_pct - a).abs() < 0.5
-        }) {
-            self.dummy_sim.dummy_level = lv;
+    /// 針對指定木樁等級建立獨立副本並同步計算（完全不改寫 sandbox_bd 的 Lv.85 終局基準）
+    fn compute_dummy_target_result_sync(&self, level: u8) -> DpsResult {
+        let (_, _, res_pct, armor_pct) = dummy_preset_for_level(level);
+        let mut probe = self.sandbox_bd.clone();
+        probe.baseline.enemy_resistance_pct = res_pct;
+        probe.baseline.enemy_armor_mit_pct = armor_pct;
+        probe.baseline.enemy_non_phys_armor_eff = 0.6;
+        calculate_build_dps(&probe, self.include_unverified)
+    }
+
+    /// 於背景執行緒計算獨立木樁目標（Lv.40/60/75），不影響主面板 Lv.85 DPS
+    fn request_dummy_target_recalc(&mut self, ctx: &egui::Context) {
+        let level = self.dummy_sim.dummy_level;
+        if level == 85 {
+            self.dummy_target_seq = self.dummy_target_seq.wrapping_add(1);
+            self.dummy_target_pending_key = None;
+            self.dummy_target_result = None;
+            return;
         }
+        let calc_hash = self.last_calc_hash;
+        if self.dummy_target_pending_key == Some((level, calc_hash)) {
+            return;
+        }
+        let (_, _, res_pct, armor_pct) = dummy_preset_for_level(level);
+        let mut probe = self.sandbox_bd.clone();
+        probe.baseline.enemy_resistance_pct = res_pct;
+        probe.baseline.enemy_armor_mit_pct = armor_pct;
+        probe.baseline.enemy_non_phys_armor_eff = 0.6;
+        let include_unverified = self.include_unverified;
+        self.dummy_target_seq = self.dummy_target_seq.wrapping_add(1);
+        let seq = self.dummy_target_seq;
+        self.dummy_target_pending_key = Some((level, calc_hash));
+        let tx = self.bg_calc_tx.clone();
+        let ctx_clone = ctx.clone();
+        std::thread::spawn(move || {
+            let result = calculate_build_dps(&probe, include_unverified);
+            if tx
+                .send(BgCalcMsg::DummyTarget {
+                    seq,
+                    level,
+                    calc_hash,
+                    result,
+                })
+                .is_ok()
+            {
+                ctx_clone.request_repaint();
+            }
+        });
+    }
+
+    fn open_dummy_dock(&mut self, ctx: &egui::Context) {
         self.active_modal = ActiveModal::None;
+        self.dummy_sim.mode = DummySimMode::Dummy;
+        self.dummy_sim.dummy_level = 85;
+        self.dummy_target_seq = self.dummy_target_seq.wrapping_add(1);
+        self.dummy_target_pending_key = None;
+        self.dummy_target_result = None;
         self.dummy_sim.dock_open = true;
         self.dummy_sim.running = true;
         self.dummy_sim.reset();
@@ -1800,6 +2406,11 @@ impl TliDesktopApp {
     fn close_dummy_dock(&mut self) {
         self.dummy_sim.dock_open = false;
         self.dummy_sim.running = false;
+        self.dummy_sim.mode = DummySimMode::Dummy;
+        self.dummy_sim.dummy_level = 85;
+        self.dummy_target_seq = self.dummy_target_seq.wrapping_add(1);
+        self.dummy_target_pending_key = None;
+        self.dummy_target_result = None;
         self.dummy_sim.reset();
     }
 
@@ -1807,24 +2418,22 @@ impl TliDesktopApp {
         self.dummy_sim.mode = mode;
         match mode {
             DummySimMode::Dragon => {
-                let is_lv85 = (self.sandbox_bd.baseline.enemy_resistance_pct - 60.0).abs() < 0.5
-                    && (self.sandbox_bd.baseline.enemy_armor_mit_pct - 80.0).abs() < 0.5;
-                self.dummy_sim.dummy_level = 85;
-                if !is_lv85 {
-                    self.sandbox_bd.baseline.enemy_resistance_pct = 60.0;
-                    self.sandbox_bd.baseline.enemy_armor_mit_pct = 80.0;
-                    self.sandbox_bd.baseline.enemy_non_phys_armor_eff = 0.6;
-                    self.trigger_recalculate_async(ctx, true);
-                    self.status_message =
-                        "已切換至首領征伐·邪龍模式（對齊 Lv.85 基準：抗 60% · 甲 80%），背景同步重算 DPS 中…".to_string();
-                } else {
-                    self.status_message =
-                        "已切換至首領征伐·邪龍（金色浩劫·奧達克 · 3 分鐘衝層模擬）".to_string();
-                }
+                // 保留無敵二號先前選過的 dummy_level，邪龍本身固定直用主構築 Lv.85 基準（零重算）
+                self.status_message =
+                    "已切換至首領征伐·邪龍（金色浩劫·奧達克 · Lv.85 基準 · 3 分鐘衝層模擬）".to_string();
             }
             DummySimMode::Dummy => {
                 if self.dummy_sim.speed_mult > 5.0 {
                     self.dummy_sim.speed_mult = 5.0;
+                }
+                if self.dummy_sim.dummy_level != 85 {
+                    let cache_hit = matches!(
+                        &self.dummy_target_result,
+                        Some((lv, h, _)) if *lv == self.dummy_sim.dummy_level && *h == self.last_calc_hash
+                    );
+                    if !cache_hit {
+                        self.request_dummy_target_recalc(ctx);
+                    }
                 }
             }
         }
@@ -1836,7 +2445,19 @@ impl TliDesktopApp {
     /// 供視覺驗證截圖穩定推進指定模擬秒數
     fn advance_dummy_sim_for_preview(&mut self, sim_secs: f64) {
         let diff_arc = Arc::clone(&self.cached_diff);
-        let res = &diff_arc.sandbox_result;
+        let dummy_override_arc = if self.dummy_sim.mode == DummySimMode::Dummy
+            && self.dummy_sim.dummy_level != 85
+        {
+            self.dummy_target_result
+                .as_ref()
+                .filter(|(lv, h, _)| *lv == self.dummy_sim.dummy_level && *h == self.last_calc_hash)
+                .map(|(_, _, r)| Arc::clone(r))
+        } else {
+            None
+        };
+        let res = dummy_override_arc
+            .as_deref()
+            .unwrap_or(&diff_arc.sandbox_result);
         let b = &res.buckets;
         let panel_dps = res.estimated_dps;
         let effective_hits_per_sec = if res.avg_hit > 1e-9 && panel_dps > 0.0 {
@@ -1912,6 +2533,12 @@ impl TliDesktopApp {
                     self.last_calc_hash = calc_hash;
                     self.last_seen_hash = calc_hash;
                     self.cached_prompt_summary = None;
+                    self.dummy_target_pending_key = None;
+                    if let Some((_, h, _)) = &self.dummy_target_result {
+                        if *h != calc_hash {
+                            self.dummy_target_result = None;
+                        }
+                    }
                     let cur_hash = compute_build_hash(
                         &self.baseline_bd,
                         &self.sandbox_bd,
@@ -1925,7 +2552,7 @@ impl TliDesktopApp {
                         self.dirty_since.get_or_insert_with(Instant::now);
                     }
                     self.status_message = format!(
-                        "計算完成！當前估算 DPS：{}（已自動暫存）",
+                        "計算完成！當前估算 DPS（Lv.85）：{}（已自動暫存）",
                         format_dps_human(self.cached_diff.sandbox_dps)
                     );
                 }
@@ -1936,6 +2563,20 @@ impl TliDesktopApp {
                     self.cached_gains = gains;
                     self.cached_prompt_summary = None;
                     self.bg_calc_running = false;
+                }
+                BgCalcMsg::DummyTarget {
+                    seq,
+                    level,
+                    calc_hash,
+                    result,
+                } => {
+                    if seq != self.dummy_target_seq {
+                        continue;
+                    }
+                    self.dummy_target_pending_key = None;
+                    if level == self.dummy_sim.dummy_level && calc_hash == self.last_calc_hash {
+                        self.dummy_target_result = Some((level, calc_hash, Arc::new(result)));
+                    }
                 }
             }
         }
@@ -2052,6 +2693,10 @@ impl TliDesktopApp {
     /// 供自動化測試切換停靠式打樁面板
     pub fn set_dummy_dock_open(&mut self, open: bool) {
         if open {
+            self.dummy_sim.mode = DummySimMode::Dummy;
+            self.dummy_sim.dummy_level = 85;
+            self.dummy_target_pending_key = None;
+            self.dummy_target_result = None;
             self.dummy_sim.dock_open = true;
             self.dummy_sim.running = true;
             self.dummy_sim.reset();
@@ -2064,6 +2709,39 @@ impl TliDesktopApp {
     pub fn set_dummy_mode_for_test(&mut self, ctx: &egui::Context, mode: DummySimMode) {
         self.dummy_sim.dock_open = true;
         self.switch_dummy_mode(ctx, mode);
+    }
+
+    /// 供自動化測試同步切換無敵二號獨立木樁等級（不改寫主構築 Lv.85）
+    pub fn set_dummy_level_for_test(&mut self, level: u8) {
+        let (lv, _, _, _) = dummy_preset_for_level(level);
+        self.dummy_sim.dummy_level = lv;
+        self.dummy_target_pending_key = None;
+        if lv == 85 {
+            self.dummy_target_result = None;
+        } else {
+            let res = self.compute_dummy_target_result_sync(lv);
+            self.dummy_target_result = Some((lv, self.last_calc_hash, Arc::new(res)));
+        }
+        self.dummy_sim.reset();
+    }
+
+    pub fn dummy_level_for_test(&self) -> u8 {
+        self.dummy_sim.dummy_level
+    }
+
+    pub fn sandbox_dps_for_test(&self) -> f64 {
+        self.cached_diff.sandbox_dps
+    }
+
+    pub fn dummy_target_dps_for_test(&self) -> f64 {
+        if self.dummy_sim.mode == DummySimMode::Dummy && self.dummy_sim.dummy_level != 85 {
+            if let Some((lv, h, r)) = &self.dummy_target_result {
+                if *lv == self.dummy_sim.dummy_level && *h == self.last_calc_hash {
+                    return r.estimated_dps;
+                }
+            }
+        }
+        self.cached_diff.sandbox_result.estimated_dps
     }
 
     #[allow(dead_code)]
@@ -2100,6 +2778,79 @@ impl TliDesktopApp {
     #[allow(dead_code)]
     pub fn set_right_tab_stats_for_test(&mut self) {
         self.right_tab = RightTab::Stats;
+    }
+
+    #[allow(dead_code)]
+    pub fn set_right_tab_index_for_test(&mut self, idx: usize) {
+        self.right_tab = match idx {
+            0 => RightTab::Stats,
+            1 => RightTab::Formula,
+            2 => RightTab::Conditions,
+            _ => RightTab::Analysis,
+        };
+    }
+
+    #[allow(dead_code)]
+    pub fn open_hero_picker_for_test(&mut self) {
+        self.active_modal = ActiveModal::HeroPicker;
+    }
+
+    #[allow(dead_code)]
+    pub fn open_active_skill_picker_for_test(&mut self, slot_idx: usize) {
+        self.active_modal = ActiveModal::SkillPicker(SkillSlotRef::Active(slot_idx));
+    }
+
+    #[allow(dead_code)]
+    pub fn open_modular_affix_picker_for_test(&mut self, slot_idx: usize) {
+        self.active_modal = ActiveModal::ModularAffixPicker(slot_idx);
+    }
+
+    #[allow(dead_code)]
+    pub fn open_feedback_modal_for_test(&mut self) {
+        self.active_modal = ActiveModal::FeedbackReport;
+    }
+
+    #[allow(dead_code)]
+    pub fn open_confirm_reset_modal_for_test(&mut self) {
+        self.active_modal = ActiveModal::ConfirmReset;
+    }
+
+    #[allow(dead_code)]
+    pub fn open_update_dialog_for_test(&mut self) {
+        self.update_state.phase = crate::updater::UpdatePhase::Available;
+        self.update_state.release = Some(crate::updater::ReleaseInfo {
+            version: "14.9.0".to_string(),
+            tag_name: "v14.9.0".to_string(),
+            notes: "### 測試更新\n- 視覺回歸測試彈窗".to_string(),
+            html_url: "https://github.com/hengjiahu/TOB/releases".to_string(),
+            exe_name: "tli-assistant.exe".to_string(),
+            exe_url: "https://github.com/hengjiahu/TOB/releases".to_string(),
+            exe_size: Some(12_000_000),
+            sha256_url: None,
+            min_version: None,
+            force_update: false,
+        });
+        self.active_modal = ActiveModal::UpdateDialog;
+    }
+
+    #[allow(dead_code)]
+    pub fn close_modal_for_test(&mut self) {
+        self.active_modal = ActiveModal::None;
+    }
+
+    #[allow(dead_code)]
+    pub fn equip_active_skill_by_name_for_test(&mut self, slot_idx: usize, name: &str) {
+        if let Some(sk) = crate::tlidb_skills::FULL_ACTIVE_SKILLS
+            .iter()
+            .find(|s| s.name == name)
+        {
+            self.equip_active_skill_entry(slot_idx, sk);
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn status_message_for_test(&self) -> &str {
+        &self.status_message
     }
 
     #[allow(dead_code)]
@@ -2266,7 +3017,7 @@ fn format_dps_human(dps: f64) -> String {
 
 impl eframe::App for TliDesktopApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.tick_visual_verify(ctx);
+        self.tick_visual_verify_prepare(ctx);
         // 啟動後背景檢查一次更新；--verify-ui 自動截圖模式下跳過，避免影響畫面
         if !self.update_auto_check_started && self.visual_verify.is_none() {
             self.update_auto_check_started = true;
@@ -2274,6 +3025,7 @@ impl eframe::App for TliDesktopApp {
             crate::updater::spawn_check(self.update_tx.clone(), ctx.clone());
         }
         self.render_ui_frame(ctx);
+        self.tick_visual_verify_finalize(ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -2422,7 +3174,7 @@ impl TliDesktopApp {
 
                             ui.separator();
 
-                            // Live Estimated DPS + Training Dummy Button
+                            // Live Estimated DPS + Lv.85 Benchmark Tag + Training Dummy Button
                             ui.colored_label(
                                 EMBER_ORANGE,
                                 egui::RichText::new(format_dps_human(diff.sandbox_dps))
@@ -2430,6 +3182,20 @@ impl TliDesktopApp {
                                     .strong(),
                             );
                             ui.colored_label(TEXT_LIGHT, egui::RichText::new("DPS").size(scaled_size(ui, 15.0)).strong());
+                            let hud_badge_h = (24.0 * self.font_scale.max(1.0)).clamp(24.0, 30.0);
+                            pill_badge(
+                                ui,
+                                "Lv.85",
+                                scaled_size(ui, 11.0),
+                                EMBER_GOLD,
+                                egui::Color32::from_rgb(33, 27, 18),
+                                egui::Stroke::new(1.1_f32, BRONZE_BORDER),
+                                egui::Rounding::same(5.0),
+                                7.5,
+                                hud_badge_h,
+                                None,
+                            )
+                            .on_hover_text("終局目標基準：Lv.85（敵人抗性 60% · 護甲減傷 80% · 非物理護甲 48%，對齊幽邃／首領征伐·邪龍）；模擬打樁內切換低等木樁不會影響此數值");
 
                             let custom_active_lines: Vec<&str> = self
                                 .sandbox_bd
@@ -2440,23 +3206,18 @@ impl TliDesktopApp {
                                 .collect();
                             if !custom_active_lines.is_empty() {
                                 ui.add_space(6.0);
-                                let badge_resp = egui::Frame::none()
-                                    .fill(egui::Color32::from_rgb(68, 42, 16))
-                                    .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(217, 119, 6)))
-                                    .rounding(egui::Rounding::same(5.0))
-                                    .inner_margin(egui::Margin::symmetric(6.0, 2.0))
-                                    .show(ui, |ui| {
-                                        ui.colored_label(
-                                            egui::Color32::from_rgb(255, 196, 61),
-                                            egui::RichText::new(format!(
-                                                "⚠ 含自訂詞條 ({})",
-                                                custom_active_lines.len()
-                                            ))
-                                            .size(scaled_size(ui, 11.5))
-                                            .strong(),
-                                        )
-                                    })
-                                    .response;
+                                let badge_resp = pill_badge(
+                                    ui,
+                                    &format!("⚠ 含自訂詞條 ({})", custom_active_lines.len()),
+                                    scaled_size(ui, 11.0),
+                                    egui::Color32::from_rgb(255, 196, 61),
+                                    egui::Color32::from_rgb(68, 42, 16),
+                                    egui::Stroke::new(1.1_f32, egui::Color32::from_rgb(217, 119, 6)),
+                                    egui::Rounding::same(5.0),
+                                    7.5,
+                                    hud_badge_h,
+                                    None,
+                                );
                                 let preview = custom_active_lines
                                     .iter()
                                     .take(8)
@@ -2495,17 +3256,19 @@ impl TliDesktopApp {
                                         "於左側＋中間欄開啟「無敵二號 · 模擬打樁」（0 秒自動開打），右側全程保留數值與計算面板（F5 亦可快速重算）",
                                     )
                                 };
-                            if crate::ui_icons::button(
+                            let hud_btn_h = (28.0 * self.font_scale.max(1.0)).clamp(28.0, 36.0);
+                            if crate::ui_icons::button_fixed_height(
                                 ui,
                                 dummy_icon,
                                 dummy_text,
-                                14.5,
-                                scaled_size(ui, 13.0),
+                                14.0,
+                                scaled_size(ui, 12.5),
                                 egui::Color32::from_rgb(255, 248, 248),
                                 dummy_fill,
-                                egui::Stroke::new(1.5_f32, dummy_stroke),
-                                egui::Rounding::same(6.0),
-                                egui::vec2(10.0, 5.0),
+                                egui::Stroke::new(1.3_f32, dummy_stroke),
+                                egui::Rounding::same(5.0),
+                                10.0,
+                                hud_btn_h,
                                 true,
                             )
                             .on_hover_text(dummy_tip)
@@ -2572,17 +3335,24 @@ impl TliDesktopApp {
                                                 Ok(mut loaded) => {
                                                     loaded.sync_main_skill_from_active_slot0();
                                                     let rule_warnings = loaded.sanitize_and_validate();
+                                                    let calibrated_lv85 = loaded.enforce_endgame_lv85_target();
                                                     self.sandbox_bd = loaded.clone();
                                                     self.baseline_bd = loaded;
                                                     self.trigger_recalculate_now();
+                                                    let lv85_note = if calibrated_lv85 {
+                                                        "（舊檔敵人防禦已自動校準為 Lv.85 終局基準：抗 60% · 甲 80%）"
+                                                    } else {
+                                                        ""
+                                                    };
                                                     if rule_warnings.is_empty() {
                                                         self.status_message =
-                                                            format!("已匯入 BD：{}", path.display());
+                                                            format!("已匯入 BD：{}{}", path.display(), lv85_note);
                                                     } else {
                                                         self.status_message = format!(
-                                                            "已匯入 BD（偵測並修正/停用 {} 項違規：{}）",
+                                                            "已匯入 BD（偵測並修正/停用 {} 項違規：{}）{}",
                                                             rule_warnings.len(),
-                                                            rule_warnings[0]
+                                                            rule_warnings[0],
+                                                            lv85_note
                                                         );
                                                     }
                                                 }
@@ -3735,8 +4505,9 @@ impl TliDesktopApp {
             _ => None,
         };
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
             ui.weak("技能等級:");
-            ui.spacing_mut().slider_width = 120.0;
+            ui.spacing_mut().slider_width = 84.0;
             ui.add(egui::Slider::new(&mut new_lv, 1..=30).text("級"));
             for preset_lv in [20u32, 25, 30] {
                 if ui
@@ -3774,13 +4545,18 @@ impl TliDesktopApp {
             let bar_w = 52.0_f32;
             let total_avail = ui.available_width();
             let canvas_w = (total_avail - bar_w - 14.0).max(260.0);
+            let avail_h = ui.available_height().max(210.0);
+            let canvas_h = (avail_h - 6.0).clamp(200.0, 376.0);
+            let scale_y = (canvas_h / 376.0).clamp(0.56, 1.0);
+            let active_hex_r = (18.0 * scale_y.sqrt()).clamp(11.0, 18.0);
+            let passive_hex_r = (17.0 * scale_y.sqrt()).clamp(10.5, 17.0);
 
             ui.allocate_ui_with_layout(
-                egui::vec2(bar_w, 420.0),
+                egui::vec2(bar_w, canvas_h),
                 egui::Layout::top_down(egui::Align::Center),
                 |ui| {
                     ui.set_max_width(bar_w);
-                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.spacing_mut().item_spacing.y = if scale_y < 0.80 { 1.5 } else { 3.0 };
                     for i in 0..5 {
                         let sref = SkillSlotRef::Active(i);
                         let selected = self.selected_skill == sref;
@@ -3794,7 +4570,7 @@ impl TliDesktopApp {
                             &mut self.icon_cache,
                             url,
                             fallback,
-                            18.0,
+                            active_hex_r,
                             if i == 0 { EMBER_ORANGE } else { ARCANE_CYAN },
                             selected,
                             Some(active_badges[i]),
@@ -3832,7 +4608,7 @@ impl TliDesktopApp {
                             &mut self.icon_cache,
                             url,
                             fallback,
-                            17.0,
+                            passive_hex_r,
                             RARITY_PRECIOUS,
                             selected,
                             Some(passive_badges[i]),
@@ -3884,7 +4660,6 @@ impl TliDesktopApp {
 
             // Right Constellation Canvas: Tightly fitted next to the 9-skill column!
             let avail_w = canvas_w;
-            let canvas_h = 376.0_f32;
 
             egui::Frame::none()
                 .fill(BG_INNER_CARD)
@@ -3894,9 +4669,9 @@ impl TliDesktopApp {
                     let (canvas_rect, _) =
                         ui.allocate_exact_size(egui::vec2(avail_w, canvas_h), egui::Sense::hover());
 
-                    let center = egui::pos2(canvas_rect.center().x, canvas_rect.center().y + 8.0);
-                    let ring_rx = (avail_w * 0.31).clamp(88.0, 142.0);
-                    let ring_ry = 118.0_f32;
+                    let center = egui::pos2(canvas_rect.center().x, canvas_rect.center().y + 4.0 * scale_y);
+                    let ring_rx = (avail_w * 0.31).clamp(84.0, 142.0);
+                    let ring_ry = (118.0 * scale_y).clamp(58.0, 118.0);
 
                     // 5 pentagon slots starting from Top and counting COUNTER-CLOCKWISE:
                     // 0 (① 上): -90°  -> 觸媒專屬位 (+一般輔助)
@@ -3922,7 +4697,7 @@ impl TliDesktopApp {
                     let is_passive = matches!(self.selected_skill, SkillSlotRef::Passive(_));
 
                     // 2. Draw Center Active/Passive Skill Hexagon
-                    let center_r = 34.0_f32;
+                    let center_r = (34.0 * scale_y.sqrt()).clamp(22.0, 34.0);
                     let center_box =
                         egui::Rect::from_center_size(center, egui::vec2(center_r * 2.3, center_r * 2.3));
                     let mut center_ui = ui.new_child(egui::UiBuilder::new().max_rect(center_box));
@@ -5805,30 +6580,21 @@ impl TliDesktopApp {
                 });
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
-                    ui.weak("抗性:");
-                    ui.add(
-                        egui::DragValue::new(&mut self.sandbox_bd.baseline.enemy_resistance_pct)
-                            .speed(1.0)
-                            .range(-50.0..=90.0)
-                            .suffix("%"),
-                    );
-                    ui.weak("護甲:");
-                    ui.add(
-                        egui::DragValue::new(&mut self.sandbox_bd.baseline.enemy_armor_mit_pct)
-                            .speed(1.0)
-                            .range(0.0..=90.0)
-                            .suffix("%"),
-                    );
-                    for &(lv, _, res_v, arm_v) in DUMMY_LEVEL_PRESETS {
-                        let cur = (self.sandbox_bd.baseline.enemy_resistance_pct - res_v).abs() < 0.1
-                            && (self.sandbox_bd.baseline.enemy_armor_mit_pct - arm_v).abs() < 0.1;
-                        if ui.selectable_label(cur, format!("Lv.{}", lv)).clicked() {
-                            self.sandbox_bd.baseline.enemy_resistance_pct = res_v;
-                            self.sandbox_bd.baseline.enemy_armor_mit_pct = arm_v;
-                            self.sandbox_bd.baseline.enemy_non_phys_armor_eff = 0.6;
-                            self.dummy_sim.dummy_level = lv;
-                        }
-                    }
+                    ui.weak("終局基準:");
+                    let badge_h = (22.0 * self.font_scale.max(1.0)).clamp(22.0, 28.0);
+                    pill_badge(
+                        ui,
+                        "Lv.85 · 抗性 60% · 護甲 80%（非物理 48%）",
+                        scaled_size(ui, 10.8),
+                        EMBER_GOLD,
+                        egui::Color32::from_rgb(30, 26, 18),
+                        egui::Stroke::new(1.0_f32, BRONZE_BORDER),
+                        egui::Rounding::same(5.0),
+                        7.5,
+                        badge_h,
+                        Some((ui.available_width() - 4.0).max(120.0)),
+                    )
+                    .on_hover_text("主面板與 AI 診斷統一鎖定 Lv.85 幽邃／首領征伐·邪龍基準；若要測試 Lv.40–75 木樁請至上方「模擬打樁」內獨立切換，絕不影響此基準");
                 });
             });
 
@@ -8150,9 +8916,15 @@ impl TliDesktopApp {
                 let is_passive = matches!(sref, SkillSlotRef::Passive(_));
                 let win_w = 960.0_f32.min(max_modal_w);
                 let title = if is_passive {
-                    "🛡 選擇被動 / 光環技能（編年史全 55 項 · 點擊立即套用）"
+                    format!(
+                        "🛡 選擇被動 / 光環技能（編年史全 {} 項 · 點擊立即套用）",
+                        crate::tlidb_skills::FULL_PASSIVE_SKILLS.len()
+                    )
                 } else {
-                    "⚡ 選擇主動技能（編年史全 214 項 · 預設 Lv.20 自動計算）"
+                    format!(
+                        "⚡ 選擇主動技能（編年史全 {} 項 · 預設 Lv.20 自動計算）",
+                        crate::tlidb_skills::FULL_ACTIVE_SKILLS.len()
+                    )
                 };
                 egui::Window::new(title)
                     .order(egui::Order::Foreground)
@@ -9968,10 +10740,32 @@ impl TliDesktopApp {
         panel_h: f32,
     ) {
         let mut close = false;
+        let is_dragon = self.dummy_sim.mode == DummySimMode::Dragon;
+
+        // 無敵二號選用非 Lv.85 時，於背景確保獨立木樁目標快取與最新構築同步（絕不改動主構築）
+        if !is_dragon && self.dummy_sim.dummy_level != 85 {
+            let cache_hit = matches!(
+                &self.dummy_target_result,
+                Some((lv, h, _)) if *lv == self.dummy_sim.dummy_level && *h == self.last_calc_hash
+            );
+            if !cache_hit {
+                self.request_dummy_target_recalc(ctx);
+            }
+        }
 
         // Pull current calculated DPS stats via Arc (zero deep-clone per frame) & advance simulation
         let diff_arc = Arc::clone(&self.cached_diff);
-        let res = &diff_arc.sandbox_result;
+        let lv85_res = &diff_arc.sandbox_result;
+        let lv85_panel_dps = lv85_res.estimated_dps;
+        let dummy_override_arc = if !is_dragon && self.dummy_sim.dummy_level != 85 {
+            self.dummy_target_result
+                .as_ref()
+                .filter(|(lv, h, _)| *lv == self.dummy_sim.dummy_level && *h == self.last_calc_hash)
+                .map(|(_, _, r)| Arc::clone(r))
+        } else {
+            None
+        };
+        let res = dummy_override_arc.as_deref().unwrap_or(lv85_res);
         let b = &res.buckets;
         let panel_dps = res.estimated_dps;
 
@@ -10015,11 +10809,21 @@ impl TliDesktopApp {
         let cycle_avg = self.dummy_sim.cycle_avg_dps();
         let peak_5s = self.dummy_sim.peak_5s_dps();
         let avg_5s = self.dummy_sim.avg_5s_dps();
-        let is_dragon = self.dummy_sim.mode == DummySimMode::Dragon;
-        let est_input_dps = if self.dummy_sim.elapsed_sec >= 1.0 && cycle_avg > 0.0 {
-            cycle_avg
+        // 邪龍預估永遠以 Lv.85 終局基準 DPS 換算（無敵二號低等木樁僅套用即時爬坡／斷藍折減比例，絕不虛胖）
+        let est_input_dps = if is_dragon {
+            if self.dummy_sim.elapsed_sec >= 1.0 && cycle_avg > 0.0 {
+                cycle_avg
+            } else {
+                lv85_panel_dps
+            }
         } else {
-            panel_dps
+            let ramp_sustain_ratio =
+                if self.dummy_sim.elapsed_sec >= 1.0 && panel_dps > 1e-9 && cycle_avg > 0.0 {
+                    (cycle_avg / panel_dps).clamp(0.0, 5.0)
+                } else {
+                    1.0
+                };
+            lv85_panel_dps * ramp_sustain_ratio
         };
         let dragon_est = estimate_dragon_summary(est_input_dps);
         let dragon_prog = dragon_progress_from_total_damage(self.dummy_sim.total_damage);
@@ -10039,123 +10843,205 @@ impl TliDesktopApp {
             ui.set_min_height(inner_h);
             ui.set_max_height(inner_h);
 
-            // 1. Header（左側雙模式切換＋防禦膠囊，右側等級選單／邪龍基準標記＋關閉鈕）
-            let right_ctrl_w = (inner_w * 0.36).clamp(155.0, 250.0);
-            let title_w = (inner_w - right_ctrl_w - 8.0).max(150.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                ui.allocate_ui_with_layout(
-                    egui::vec2(title_w, 26.0),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.set_max_width(title_w);
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        let draw_mode_btn = |ui: &mut egui::Ui, label: &str, active: bool| {
-                            let btn = egui::Button::new(
-                                egui::RichText::new(label)
-                                    .size(scaled_size(ui, 12.2))
-                                    .color(if active { EMBER_GOLD } else { TEXT_MUTED })
-                                    .strong(),
-                            )
-                            .fill(if active {
-                                egui::Color32::from_rgb(48, 34, 16)
-                            } else {
-                                egui::Color32::from_rgb(20, 26, 38)
-                            })
-                            .stroke(egui::Stroke::new(
-                                1.1_f32,
-                                if active { EMBER_GOLD } else { STEEL_DARK },
-                            ))
-                            .rounding(egui::Rounding::same(5.0));
-                            ui.add(btn)
-                        };
-                        if draw_mode_btn(ui, "🔥 無敵二號", !is_dragon).clicked() && is_dragon {
-                            switch_to_mode = Some(DummySimMode::Dummy);
-                        }
-                        if draw_mode_btn(ui, "★ 首領征伐·邪龍", is_dragon).clicked() && !is_dragon {
-                            switch_to_mode = Some(DummySimMode::Dragon);
-                        }
-                        egui::Frame::none()
-                            .fill(egui::Color32::from_rgb(24, 32, 46))
-                            .stroke(egui::Stroke::new(1.0_f32, STEEL_BORDER))
-                            .rounding(egui::Rounding::same(4.0))
-                            .inner_margin(egui::Margin::symmetric(5.0, 1.5))
-                            .show(ui, |ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(format!(
-                                            "Lv.{}·抗{:.0}%·甲{:.0}%",
-                                            self.dummy_sim.dummy_level,
-                                            self.sandbox_bd.baseline.enemy_resistance_pct,
-                                            self.sandbox_bd.baseline.enemy_armor_mit_pct,
-                                        ))
-                                        .size(scaled_size(ui, 9.8))
-                                        .color(TEXT_MUTED),
-                                    )
-                                    .truncate(),
-                                );
-                            });
-                    },
+            // 1. Header（全列統一高度 hdr_h、深鐵藍／古銅金風格，左側雙模式切換＋防禦膠囊，右側貼齊面板右緣）
+            let hdr_h = (28.0 * self.font_scale.max(1.0)).clamp(28.0, 36.0);
+            let right_ctrl_w = (inner_w * 0.34).clamp(160.0, 240.0);
+            let left_w = (inner_w - right_ctrl_w - 8.0).max(160.0);
+            let (hdr_rect, _) = ui.allocate_exact_size(
+                egui::vec2(inner_w, hdr_h),
+                egui::Sense::hover(),
+            );
+
+            // 左側區：無敵二號 / 首領征伐·邪龍 / 防禦資訊膠囊
+            let left_rect = egui::Rect::from_min_size(hdr_rect.min, egui::vec2(left_w, hdr_h));
+            {
+                let mut left_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(left_rect)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 );
-                ui.allocate_ui_with_layout(
-                    egui::vec2(right_ctrl_w, 26.0),
-                    egui::Layout::right_to_left(egui::Align::Center),
-                    |ui| {
-                        ui.set_max_width(right_ctrl_w);
-                        if ui.button("✖").on_hover_text("關閉打樁面板 (Esc)").clicked() {
-                            close = true;
-                        }
-                        if is_dragon {
-                            egui::Frame::none()
-                                .fill(egui::Color32::from_rgb(33, 27, 18))
-                                .stroke(egui::Stroke::new(1.0_f32, BRONZE_BORDER))
-                                .rounding(egui::Rounding::same(4.0))
-                                .inner_margin(egui::Margin::symmetric(6.0, 2.0))
-                                .show(ui, |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new("金色浩劫·奧達克")
-                                                .size(scaled_size(ui, 10.6))
-                                                .color(EMBER_GOLD)
-                                                .strong(),
-                                        )
-                                        .truncate(),
-                                    );
-                                });
+                left_ui.spacing_mut().item_spacing.x = 6.0;
+
+                let draw_mode_btn = |ui: &mut egui::Ui,
+                                     icon: crate::ui_icons::IconKind,
+                                     label: &str,
+                                     active: bool| {
+                    crate::ui_icons::button_fixed_height(
+                        ui,
+                        icon,
+                        label,
+                        13.0,
+                        scaled_size(ui, 11.8),
+                        if active { EMBER_GOLD } else { TEXT_MUTED },
+                        if active {
+                            egui::Color32::from_rgb(48, 34, 16)
                         } else {
-                            let cur_label = format!("Lv.{} 木樁", self.dummy_sim.dummy_level);
-                            let combo_w = (right_ctrl_w - 40.0).clamp(96.0, 185.0);
-                            let mut selected_preset: Option<(u8, f64, f64)> = None;
-                            egui::ComboBox::from_id_salt("dummy_level_selector")
-                                .width(combo_w)
-                                .selected_text(cur_label)
-                                .show_ui(ui, |ui| {
-                                    for &(lv, lbl, res_pct, armor_pct) in DUMMY_LEVEL_PRESETS {
-                                        let is_sel = self.dummy_sim.dummy_level == lv;
-                                        if ui.selectable_label(is_sel, lbl).clicked() {
-                                            selected_preset = Some((lv, res_pct, armor_pct));
-                                        }
-                                    }
-                                });
-                            if let Some((lv, res_pct, armor_pct)) = selected_preset {
-                                self.dummy_sim.dummy_level = lv;
-                                self.sandbox_bd.baseline.enemy_resistance_pct = res_pct;
-                                self.sandbox_bd.baseline.enemy_armor_mit_pct = armor_pct;
-                                self.sandbox_bd.baseline.enemy_non_phys_armor_eff = 0.6;
-                                self.trigger_recalculate_async(ctx, true);
-                                self.dummy_sim.reset();
-                                self.status_message = format!(
-                                    "已切換至 Lv.{} 木樁（抗性 {:.0}% · 護甲 {:.0}% · 非物理護甲減傷 {:.0}%），背景同步重算 DPS 中…",
-                                    lv,
-                                    res_pct,
-                                    armor_pct,
-                                    armor_pct * 0.6
-                                );
-                            }
-                        }
-                    },
+                            egui::Color32::from_rgb(20, 26, 38)
+                        },
+                        egui::Stroke::new(
+                            1.1_f32,
+                            if active { EMBER_GOLD } else { STEEL_BORDER },
+                        ),
+                        egui::Rounding::same(5.0),
+                        9.0,
+                        hdr_h,
+                        true,
+                    )
+                };
+                if draw_mode_btn(&mut left_ui, crate::ui_icons::IconKind::Flame, "無敵二號", !is_dragon)
+                    .clicked()
+                    && is_dragon
+                {
+                    switch_to_mode = Some(DummySimMode::Dummy);
+                }
+                if draw_mode_btn(&mut left_ui, crate::ui_icons::IconKind::Star, "首領征伐·邪龍", is_dragon)
+                    .clicked()
+                    && !is_dragon
+                {
+                    switch_to_mode = Some(DummySimMode::Dragon);
+                }
+
+                let (cap_lv, _, cap_res, cap_arm) = if is_dragon {
+                    dummy_preset_for_level(85)
+                } else {
+                    dummy_preset_for_level(self.dummy_sim.dummy_level)
+                };
+                let is_independent_low_lv = !is_dragon && cap_lv != 85;
+                let rem_w = left_ui.available_width().max(48.0);
+                let cap_font_sz = scaled_size(&left_ui, 10.6);
+                pill_badge(
+                    &mut left_ui,
+                    &format!("Lv.{}·抗{:.0}%·甲{:.0}%", cap_lv, cap_res, cap_arm),
+                    cap_font_sz,
+                    if is_independent_low_lv { ARCANE_CYAN } else { TEXT_MUTED },
+                    egui::Color32::from_rgb(20, 26, 38),
+                    egui::Stroke::new(
+                        1.1_f32,
+                        if is_independent_low_lv { ARCANE_CYAN } else { STEEL_BORDER },
+                    ),
+                    egui::Rounding::same(5.0),
+                    8.0,
+                    hdr_h,
+                    Some(rem_w),
+                )
+                .on_hover_text(if is_independent_low_lv {
+                    "獨立木樁目標：僅影響本面板打樁傷害，不會改變上方與右側的 Lv.85 終局預估 DPS"
+                } else {
+                    "已對齊 Lv.85 終局基準（抗性 60% · 護甲減傷 80% · 非物理護甲 48%）"
+                });
+            }
+
+            // 右側區：精準貼齊面板右緣（關閉鈕＋木樁等級下拉／邪龍首領膠囊）
+            let right_rect = egui::Rect::from_min_size(
+                egui::pos2(hdr_rect.right() - right_ctrl_w, hdr_rect.top()),
+                egui::vec2(right_ctrl_w, hdr_h),
+            );
+            {
+                let mut right_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(right_rect)
+                        .layout(egui::Layout::right_to_left(egui::Align::Center)),
                 );
-            });
+                right_ui.spacing_mut().item_spacing.x = 6.0;
+
+                if crate::ui_icons::icon_square_button(
+                    &mut right_ui,
+                    crate::ui_icons::IconKind::Cross,
+                    11.5,
+                    hdr_h,
+                    TEXT_MUTED,
+                    egui::Color32::from_rgb(20, 26, 38),
+                    egui::Stroke::new(1.1_f32, STEEL_BORDER),
+                    egui::Color32::WHITE,
+                    egui::Color32::from_rgb(172, 34, 44),
+                    egui::Stroke::new(1.1_f32, egui::Color32::from_rgb(255, 118, 124)),
+                    egui::Rounding::same(5.0),
+                )
+                .on_hover_text("關閉打樁面板 (Esc)")
+                .clicked()
+                {
+                    close = true;
+                }
+
+                if is_dragon {
+                    let boss_max_w = (right_ctrl_w - hdr_h - 8.0).max(80.0);
+                    let boss_font_sz = scaled_size(&right_ui, 11.0);
+                    pill_badge(
+                        &mut right_ui,
+                        "金色浩劫·奧達克",
+                        boss_font_sz,
+                        EMBER_GOLD,
+                        egui::Color32::from_rgb(33, 27, 18),
+                        egui::Stroke::new(1.1_f32, BRONZE_BORDER),
+                        egui::Rounding::same(5.0),
+                        9.0,
+                        hdr_h,
+                        Some(boss_max_w),
+                    );
+                } else {
+                    let cur_label = format!("Lv.{} 木樁", self.dummy_sim.dummy_level);
+                    let combo_w = (right_ctrl_w - hdr_h - 10.0).clamp(96.0, 156.0);
+                    let mut selected_preset: Option<(u8, f64, f64)> = None;
+                    right_ui.scope(|ui| {
+                        let st = ui.style_mut();
+                        st.spacing.interact_size.y = hdr_h;
+                        st.spacing.button_padding = egui::vec2(8.0, 0.0);
+                        st.visuals.widgets.inactive.weak_bg_fill =
+                            egui::Color32::from_rgb(20, 26, 38);
+                        st.visuals.widgets.inactive.bg_fill =
+                            egui::Color32::from_rgb(20, 26, 38);
+                        st.visuals.widgets.inactive.bg_stroke =
+                            egui::Stroke::new(1.1_f32, STEEL_BORDER);
+                        st.visuals.widgets.inactive.rounding = egui::Rounding::same(5.0);
+                        st.visuals.widgets.inactive.fg_stroke =
+                            egui::Stroke::new(1.0_f32, TEXT_LIGHT);
+                        st.visuals.widgets.hovered.weak_bg_fill =
+                            egui::Color32::from_rgb(28, 36, 52);
+                        st.visuals.widgets.hovered.bg_fill =
+                            egui::Color32::from_rgb(28, 36, 52);
+                        st.visuals.widgets.hovered.bg_stroke =
+                            egui::Stroke::new(1.1_f32, EMBER_GOLD);
+                        st.visuals.widgets.hovered.rounding = egui::Rounding::same(5.0);
+                        st.visuals.widgets.open.weak_bg_fill =
+                            egui::Color32::from_rgb(32, 42, 60);
+                        st.visuals.widgets.open.bg_fill =
+                            egui::Color32::from_rgb(32, 42, 60);
+                        st.visuals.widgets.open.bg_stroke =
+                            egui::Stroke::new(1.1_f32, EMBER_GOLD);
+                        st.visuals.widgets.open.rounding = egui::Rounding::same(5.0);
+
+                        egui::ComboBox::from_id_salt("dummy_level_selector")
+                            .width(combo_w)
+                            .selected_text(
+                                egui::RichText::new(cur_label)
+                                    .size(scaled_size(ui, 11.4))
+                                    .color(TEXT_LIGHT),
+                            )
+                            .show_ui(ui, |ui| {
+                                for &(lv, lbl, res_pct, armor_pct) in DUMMY_LEVEL_PRESETS {
+                                    let is_sel = self.dummy_sim.dummy_level == lv;
+                                    if ui.selectable_label(is_sel, lbl).clicked() {
+                                        selected_preset = Some((lv, res_pct, armor_pct));
+                                    }
+                                }
+                            });
+                    });
+                    if let Some((lv, res_pct, armor_pct)) = selected_preset {
+                        self.dummy_sim.dummy_level = lv;
+                        self.dummy_target_pending_key = None;
+                        self.request_dummy_target_recalc(ctx);
+                        self.dummy_sim.reset();
+                        self.status_message = if lv == 85 {
+                            "已切換無敵二號至 Lv.85 木樁（抗性 60% · 護甲 80%，對齊終局基準）".to_string()
+                        } else {
+                            format!(
+                                "已切換無敵二號至 Lv.{} 木樁（抗性 {:.0}% · 護甲 {:.0}%，獨立計算，不影響上方 Lv.85 預估 DPS）",
+                                lv, res_pct, armor_pct
+                            )
+                        };
+                    }
+                }
+            }
 
             // 1b. 若右側條件或構築有變更，顯示提示條與一鍵同步按鈕（維持手動 F5 規範）
             if self.calc_pending {
@@ -10360,18 +11246,8 @@ impl TliDesktopApp {
                                             .color(TEXT_MUTED),
                                         )
                                         .truncate(),
-                                    );
-                                    if self.dummy_sim.dummy_level != 85 {
-                                        ui.add(
-                                            egui::Label::new(
-                                                egui::RichText::new("建議切 Lv.85")
-                                                    .size(scaled_size(ui, 9.8))
-                                                    .color(EMBER_ORANGE)
-                                                    .strong(),
-                                            )
-                                            .truncate(),
-                                        );
-                                    }
+                                    )
+                                    .on_hover_text("固定以 Lv.85 終局基準 DPS（含即時資源爬坡／斷藍折減）換算，不受無敵二號低等木樁影響");
                                 },
                             );
                             ui.allocate_ui_with_layout(
@@ -10726,9 +11602,13 @@ impl TliDesktopApp {
 
                                 for f in &self.dummy_sim.floating_nums {
                                     let alpha = (1.0 - (f.age / f.max_age)).clamp(0.0, 1.0);
+                                    let scaled_fs = (f.font_size * 0.88).max(11.0);
+                                    let half_w = (f.text.chars().count() as f32 * scaled_fs * 0.42)
+                                        .clamp(44.0, (arena_rect.width() * 0.46).max(44.0));
                                     let fx = (arena_rect.left() + arena_rect.width() * f.x_norm)
-                                        .clamp(arena_rect.left() + 34.0, arena_rect.right() - 34.0);
-                                    let fy = (cy - 2.0) - f.y_offset * 0.72;
+                                        .clamp(arena_rect.left() + half_w, arena_rect.right() - half_w);
+                                    let fy = ((cy - 2.0) - f.y_offset * 0.72)
+                                        .clamp(arena_rect.top() + 14.0, arena_rect.bottom() - 28.0);
                                     let shadow_col = egui::Color32::from_rgba_unmultiplied(
                                         0,
                                         0,
@@ -10736,7 +11616,7 @@ impl TliDesktopApp {
                                         (210.0 * alpha) as u8,
                                     );
                                     let col = f.color.gamma_multiply(alpha);
-                                    let fid = egui::FontId::proportional((f.font_size * 0.88).max(11.0));
+                                    let fid = egui::FontId::proportional(scaled_fs);
                                     p.text(
                                         egui::pos2(fx + 1.0, fy + 1.0),
                                         egui::Align2::CENTER_CENTER,
@@ -10889,7 +11769,7 @@ impl TliDesktopApp {
                                     egui::Sense::hover(),
                                 );
                                 let cp = ui.painter_at(chart_rect);
-                                let pad_l = 52.0_f32;
+                                let pad_l = (54.0 * self.font_scale).clamp(54.0, 78.0);
                                 let pad_r = 10.0_f32;
                                 let pad_t = 10.0_f32;
                                 let pad_b = 18.0_f32;
@@ -11044,10 +11924,16 @@ impl TliDesktopApp {
                                                 egui::Color32::from_rgba_unmultiplied(120, 140, 170, 38),
                                             ),
                                         );
+                                        let tick_val = y_max * (frac as f64);
+                                        let tick_str = if tick_val >= 1000.0 && tick_val < 10_000.0 {
+                                            format!("{:.1}K", tick_val / 1000.0)
+                                        } else {
+                                            format_dps_human(tick_val)
+                                        };
                                         cp.text(
                                             egui::pos2(plot.left() - 5.0, y),
                                             egui::Align2::RIGHT_CENTER,
-                                            format_dps_human(y_max * (frac as f64)),
+                                            tick_str,
                                             scaled_font(ui, 9.8),
                                             TEXT_MUTED,
                                         );
@@ -12282,9 +13168,12 @@ impl TliDesktopApp {
                 if ui.button("🔄 重置整個 BD 為預設範例").clicked() {
                     let mut fresh = BuildContext::default();
                     fresh.sync_main_skill_from_active_slot0();
+                    fresh.enforce_endgame_lv85_target();
                     self.sandbox_bd = fresh.clone();
                     self.baseline_bd = fresh;
-                    self.status_message = "已重置為預設範例 BD。".to_string();
+                    self.dummy_target_pending_key = None;
+                    self.dummy_target_result = None;
+                    self.status_message = "已重置為預設範例 BD（Lv.85 終局基準）。".to_string();
                 }
                 let _ = provider;
             });

@@ -129,3 +129,11 @@
 ### 首領征伐·邪龍（金色浩劫·奧達克）預估層數與 3 分鐘衝層模擬（`feature/combat-dummy-dragon-estimation`，2026-12-25）
 - 新增 `src/dragon.rs` 閉式血量模型（每 100 層翻倍、`Lv.85` 基準 `25T×180s = 3,750 層`／`50T = 3,850 層`／`60T = 3,876 層`，單層血量 `S(L)-S(L-1)` 零漂移）與內嵌真實遊戲金龍圖像 `assets/ordrak_dragon.png`（`DRAGON_SPRITE_ICON`）。
 - `app.rs` 打樁面板支援雙模式切換（`無敵二號` 附預估邪龍摘要列與一鍵切換 ↔ `首領征伐·邪龍` 3 分鐘倒數自動結算、當前層血條、`0–180s` 衝層曲線含 30s 標記線、`1x/5x/10x/30x` 子步防卡藍快轉）；`cargo test`（`lib` 27/27、`core_tests` 67/67、`ui_regression_tests` 6/6）0 警告全過，`dist/tli-assistant.exe` 與 `--verify-ui` 截圖（`19~22`）已目檢確認零溢位。
+
+### 主面板 Lv.85 終局基準鎖定、獨立木樁解耦與標頭 UI 統一（`fix/dragon-health-desync`，2026-12-26）
+- `models.rs`／`app.rs` 全面將主面板（頂部大字 DPS、右側屬性／計算／AI 診斷、載入與匯入舊檔）鎖定 Lv.85 終局基準（抗 60% · 甲 80% · 非物理有效率 0.6）；無敵二號切換 Lv.40/60/75 改以獨立副本背景計算（`BgCalcMsg::DummyTarget`）絕不汙染主構築，邪龍摘要列固定以 Lv.85 × 即時資源折減比例換算；開啟預設 Lv.85、開著時切邪龍保留原木樁等級、關閉重設回 Lv.85。
+- `ui_widgets.rs` 新增固定高度 `pill_badge`、`ui_icons.rs` 新增 `button_fixed_height`／`icon_square_button`，根除橫排 `Frame::show` 縱向撐爆，並統一頂部 HUD 與打樁標頭全列高度、深鐵藍／古銅金風格與左右貼齊；`cargo test`（`lib` 27/27、`core_tests` 68/68、`ui_regression_tests` 7/7）0 警告全過，`dist/tli-assistant.exe` 與新版 `--verify-ui` 截圖（`01`、`19~22`）已目檢確認。
+
+### AI 視覺回歸測試系統升級與全站健檢修復（`feature/ai-visual-regression-testing`，2026-12-26）
+- 新增 `src/visual_verify.rs`（輸出結構化 `audit_report.json` 含溢位／視窗尺寸／DPS 連動／NaN／`\uFFFD` 亂碼探針），並將 `app.rs` 的 `--verify-ui` 升級為 46 步端對端全覆蓋劇本（6 大頁＋右欄 4 頁籤＋全彈窗＋`140%` 大字體＋`1180×720` 實機縮窗）；`ui_regression_tests.rs` 補入 `NavPage::Follower`、全彈窗與模擬點擊／DPS 連動測試。
+- 透過 Pass 1 全站 46 圖審查並修復 8 項 P0～P2 缺陷：`follower_ui.rs` `1180×720` 水平溢位與 `render_toggle_group` 夾限、軍械庫五連星陣自適應高度防裁切、`talent_ui.rs` 逆像置中膠囊與底列留白、打樁曲線 Y 軸 `140%` 防左裁與高倍速飄字上限/夾限、`SkillPicker` 動態技能總數（232 項）與裝備／追隨者孤立 `)` 換行；Pass 2 `cargo test`（`lib` 28/28、`core_tests` 68/68、`ui_regression_tests` 9/9）0 警告、`audit_report.json` 46/46 零異常且已肉眼複驗。

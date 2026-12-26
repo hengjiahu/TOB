@@ -30,3 +30,4 @@ pub mod tlidb_traits;
 pub mod ui_icons;
 pub mod ui_widgets;
 pub mod updater;
+pub mod visual_verify;

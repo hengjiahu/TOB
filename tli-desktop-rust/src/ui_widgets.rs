@@ -1393,3 +1393,44 @@ pub fn paint_91tob_memory_slot(
 
     resp
 }
+
+/// 繪製固定高度的單行膠囊標籤（使用 allocate_exact_size，絕不會在橫排內被相鄰高元件縱向撐爆）
+#[allow(clippy::too_many_arguments)]
+pub fn pill_badge(
+    ui: &mut egui::Ui,
+    text: &str,
+    text_size: f32,
+    fg: egui::Color32,
+    fill: egui::Color32,
+    stroke: egui::Stroke,
+    rounding: egui::Rounding,
+    pad_x: f32,
+    fixed_height: f32,
+    max_width: Option<f32>,
+) -> egui::Response {
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        text.to_owned(),
+        egui::FontId::proportional(text_size),
+        fg,
+    );
+    if let Some(mw) = max_width {
+        job.wrap = egui::text::TextWrapping {
+            max_width: (mw - pad_x * 2.0).max(20.0),
+            max_rows: 1,
+            break_anywhere: true,
+            overflow_character: Some('…'),
+        };
+    }
+    let galley = ui.fonts(|f| f.layout_job(job));
+    let raw_w = galley.size().x + pad_x * 2.0;
+    let desired_w = max_width.map_or(raw_w, |mw| raw_w.min(mw));
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(desired_w, fixed_height), egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        ui.painter().rect_filled(rect, rounding, fill);
+        ui.painter().rect_stroke(rect, rounding, stroke);
+        let text_x = rect.left() + (rect.width() - galley.size().x).max(0.0) * 0.5;
+        let text_y = rect.center().y - galley.size().y * 0.5;
+        ui.painter().galley(egui::pos2(text_x, text_y), galley, fg);
+    }
+    resp
+}

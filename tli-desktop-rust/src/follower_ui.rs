@@ -470,7 +470,8 @@ fn render_toggle_group(
             .or_insert(cls.default_on);
         let is_on = *entry;
         inner_card_frame(if is_on { accent } else { STEEL_BORDER }).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
+            let card_w = (ui.available_width() - 24.0).max(120.0);
+            ui.set_max_width(card_w);
             ui.checkbox(
                 entry,
                 egui::RichText::new(line)
@@ -967,11 +968,11 @@ pub fn render_follower_page(
 ) {
     let total_w = ui.available_width();
     let total_h = ui.available_height();
-    let gap = 10.0_f32;
-    let usable_w = (total_w - gap * 2.0).max(780.0);
-    let left_w = (usable_w * 0.25).floor().clamp(235.0, 325.0);
-    let right_w = (usable_w * 0.29).floor().clamp(250.0, 360.0);
-    let mid_w = (usable_w - left_w - right_w).max(320.0);
+    let gap = 8.0_f32;
+    let usable_w = (total_w - gap * 2.0 - 18.0).max(540.0);
+    let left_w = (usable_w * 0.23).floor().clamp(195.0, 305.0);
+    let right_w = (usable_w * 0.27).floor().clamp(215.0, 345.0);
+    let mid_w = (usable_w - left_w - right_w).max(170.0);
 
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
@@ -982,8 +983,10 @@ pub fn render_follower_page(
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
                 panel_frame().show(ui, |ui| {
-                    ui.set_min_width((left_w - 24.0).max(180.0));
-                    ui.set_min_height((total_h - 24.0).max(300.0));
+                    let inner_left = (left_w - 28.0).max(150.0);
+                    ui.set_min_width(inner_left);
+                    ui.set_max_width(inner_left);
+                    ui.set_min_height((total_h - 28.0).max(300.0));
                     section_header(ui, "引薦信與稱號");
 
                     ui.horizontal_wrapped(|ui| {
@@ -1026,6 +1029,7 @@ pub fn render_follower_page(
                     let q = state.search_query.trim().to_lowercase();
                     egui::ScrollArea::vertical()
                         .id_salt("follower_letter_list")
+                        .max_width(inner_left)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             for entry in FOLLOWER_LETTERS {
@@ -1075,7 +1079,7 @@ pub fn render_follower_page(
                                     .rounding(egui::Rounding::same(6.0))
                                     .inner_margin(egui::Margin::same(8.0))
                                     .show(ui, |ui| {
-                                        ui.set_min_width(ui.available_width());
+                                        ui.set_max_width((inner_left - 24.0).max(120.0));
                                         ui.horizontal(|ui| {
                                             render_icon(
                                                 ui,
@@ -1086,7 +1090,7 @@ pub fn render_follower_page(
                                             );
                                             ui.add_space(5.0);
                                             ui.vertical(|ui| {
-                                                ui.horizontal(|ui| {
+                                                ui.horizontal_wrapped(|ui| {
                                                     ui.label(
                                                         egui::RichText::new(format!(
                                                             "{} · {}",
@@ -1165,11 +1169,14 @@ pub fn render_follower_page(
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
                 panel_frame().show(ui, |ui| {
-                    ui.set_min_width((mid_w - 24.0).max(240.0));
-                    ui.set_min_height((total_h - 24.0).max(300.0));
+                    let inner_mid = (mid_w - 28.0).max(180.0);
+                    ui.set_min_width(inner_mid);
+                    ui.set_max_width(inner_mid);
+                    ui.set_min_height((total_h - 28.0).max(300.0));
 
                     egui::ScrollArea::vertical()
                         .id_salt("follower_detail_scroll")
+                        .max_width(inner_mid)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             section_header(ui, "塔羅斯技能與歷練");
@@ -1317,9 +1324,10 @@ pub fn render_follower_page(
                             ui.add_space(10.0);
 
                             // ── 三欄並排技能槽位（消除右側大片空白，對齊遊戲內並排展示）──
-                            let avail_w = ui.available_width();
-                            let col_gap = 8.0_f32;
-                            let col_w = ((avail_w - col_gap * 2.0) / 3.0).max(170.0);
+                            let avail_w = (inner_mid - 16.0).max(260.0);
+                            let col_gap = 6.0_f32;
+                            let col_w = ((avail_w - col_gap * 2.0) / 3.0).floor().max(80.0);
+                            let card_inner_w = (col_w - 24.0).max(56.0);
 
                             ui.horizontal_top(|ui| {
                                 ui.spacing_mut().item_spacing.x = col_gap;
@@ -1330,13 +1338,14 @@ pub fn render_follower_page(
                                     egui::Layout::top_down(egui::Align::Min),
                                     |ui| {
                                         inner_card_frame(BRONZE_BORDER).show(ui, |ui| {
-                                            ui.set_min_width((col_w - 20.0).max(145.0));
+                                            ui.set_min_width(card_inner_w);
+                                            ui.set_max_width(card_inner_w);
                                             let excl_entry = find_tartarus_skill(&setup.exclusive_skill, false);
                                             let excl_icon = excl_entry
                                                 .map(|e| e.icon_file)
                                                 .or_else(|| find_skill_icon_by_name(&setup.exclusive_skill));
 
-                                            ui.horizontal(|ui| {
+                                            ui.horizontal_wrapped(|ui| {
                                                 ui.label(
                                                     egui::RichText::new("固有技能")
                                                         .size(scaled_size(ui, 12.2))
@@ -1441,8 +1450,9 @@ pub fn render_follower_page(
                                         egui::Layout::top_down(egui::Align::Min),
                                         |ui| {
                                             inner_card_frame(border).show(ui, |ui| {
-                                                ui.set_min_width((col_w - 20.0).max(145.0));
-                                                ui.horizontal(|ui| {
+                                                ui.set_min_width(card_inner_w);
+                                                ui.set_max_width(card_inner_w);
+                                                ui.horizontal_wrapped(|ui| {
                                                     ui.label(
                                                         egui::RichText::new(format!("技能槽位 {}", idx + 1))
                                                             .size(scaled_size(ui, 12.2))
@@ -1620,11 +1630,14 @@ pub fn render_follower_page(
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
                 panel_frame().show(ui, |ui| {
-                    ui.set_min_width((right_w - 24.0).max(200.0));
-                    ui.set_min_height((total_h - 24.0).max(300.0));
+                    let inner_right = (right_w - 28.0).max(170.0);
+                    ui.set_min_width(inner_right);
+                    ui.set_max_width(inner_right);
+                    ui.set_min_height((total_h - 28.0).max(300.0));
 
                     egui::ScrollArea::vertical()
                         .id_salt("follower_conditions_scroll")
+                        .max_width(inner_right)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             section_header(ui, "生效開關與條件");
@@ -1632,7 +1645,7 @@ pub fn render_follower_page(
                             let audit = audit_follower_affixes(setup);
 
                             inner_card_frame(BRONZE_BORDER).show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
+                                ui.set_max_width((inner_right - 28.0).max(140.0));
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(
                                         egui::RichText::new(format!(
@@ -1656,11 +1669,11 @@ pub fn render_follower_page(
                                 ui.add_space(3.0);
                                 ui.label(
                                     egui::RichText::new(if setup.enabled {
-                                        "已依 5 類性質分組（開關與層數自動保存）"
+                                        "已依 5 類分組（開關與層數自動儲存）"
                                     } else {
-                                        "預覽模式：勾選中欄「啟用追隨者」即可調整開關"
+                                        "預覽模式：勾選中欄「啟用追隨者」即可調整"
                                     })
-                                    .size(scaled_size(ui, 11.2))
+                                    .size(scaled_size(ui, 10.6))
                                     .color(TEXT_MUTED),
                                 );
                             });
@@ -1714,7 +1727,7 @@ pub fn render_follower_page(
                                                 STEEL_BORDER
                                             })
                                             .show(ui, |ui| {
-                                                ui.set_min_width(ui.available_width());
+                                                ui.set_max_width((inner_right - 28.0).max(140.0));
                                                 ui.checkbox(
                                                     entry,
                                                     egui::RichText::new(line)
@@ -1726,6 +1739,8 @@ pub fn render_follower_page(
                                                         }),
                                                 );
                                                 ui.add_enabled_ui(is_on, |ui| {
+                                                    ui.spacing_mut().slider_width =
+                                                        (inner_right - 120.0).clamp(70.0, 160.0);
                                                     ui.add(
                                                         egui::Slider::new(stacks, 0..=spec.max_val)
                                                             .suffix(format!(" {}", spec.unit)),
@@ -1767,13 +1782,12 @@ pub fn render_follower_page(
                             }
 
                             let blocked_header = format!(
-                                "{}（{} 條）",
-                                AffixCategory::FollowerOnly.label(),
+                                "僅自身已阻擋（{} 條）",
                                 audit.blocked_follower_only.len()
                             );
                             egui::CollapsingHeader::new(
                                 egui::RichText::new(blocked_header)
-                                    .size(scaled_size(ui, 12.0))
+                                    .size(scaled_size(ui, 11.2))
                                     .color(TEXT_MUTED),
                             )
                             .default_open(false)
@@ -1789,7 +1803,7 @@ pub fn render_follower_page(
                                         inner_card_frame(egui::Color32::from_rgb(42, 48, 58)).show(
                                             ui,
                                             |ui| {
-                                                ui.set_min_width(ui.available_width());
+                                                ui.set_max_width((inner_right - 28.0).max(140.0));
                                                 ui.label(
                                                     egui::RichText::new(line)
                                                         .size(scaled_size(ui, 11.2))

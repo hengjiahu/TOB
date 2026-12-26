@@ -966,8 +966,16 @@ fn show_active_tree_editor(
 
     let node_r = ((canvas_w / 16.0).min(canvas_h / 12.0)).clamp(15.0, 23.0);
     let pad_x = (node_r + 28.0).min(canvas_w * 0.09);
-    let pad_top = 34.0 + node_r;
-    let pad_bottom = node_r + 26.0;
+    let pad_top = if state.show_node_labels {
+        40.0 + node_r
+    } else {
+        34.0 + node_r
+    };
+    let pad_bottom = if state.show_node_labels {
+        node_r + 44.0
+    } else {
+        node_r + 26.0
+    };
     let step_x = ((canvas_w - pad_x * 2.0) / (GRID_COLS as f32 - 1.0)).max(36.0);
     let step_y = ((canvas_h - pad_top - pad_bottom) / (GRID_ROWS as f32 - 1.0)).max(36.0);
 
@@ -1760,11 +1768,25 @@ fn paint_area_box(
         rect,
         egui::Rounding::same(6.0),
         egui::Stroke::new(2.0_f32, color));
+    let font_id =
+        egui::FontId::proportional(10.0 * crate::ui_widgets::ctx_font_scale(painter.ctx()));
+    let galley = painter.layout_no_wrap(label.to_string(), font_id.clone(), color);
+    let pill_w = galley.size().x + 12.0;
+    let pill_h = galley.size().y + 4.0;
+    let pill_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.center().x, rect.top() + pill_h * 0.5 + 3.0),
+        egui::vec2(pill_w, pill_h),
+    );
+    painter.rect_filled(
+        pill_rect,
+        egui::Rounding::same(3.0),
+        egui::Color32::from_rgba_unmultiplied(12, 14, 20, 215),
+    );
     painter.text(
-        egui::pos2(rect.left() + 8.0, rect.top() + 8.0),
-        egui::Align2::LEFT_TOP,
+        pill_rect.center(),
+        egui::Align2::CENTER_CENTER,
         label,
-        egui::FontId::proportional(10.0 * crate::ui_widgets::ctx_font_scale(painter.ctx())),
+        font_id,
         color,
     );
 }
