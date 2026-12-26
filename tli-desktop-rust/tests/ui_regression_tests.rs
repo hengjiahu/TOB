@@ -31,6 +31,7 @@ fn test_ui_regression_all_pages_multi_resolution_and_font_scales_no_overflow() {
         NavPage::Talents,
         NavPage::Slates,
         NavPage::PactAndFate,
+        NavPage::Follower,
         NavPage::Settings,
     ];
 
@@ -849,4 +850,298 @@ fn test_ui_regression_audit_split_buckets_weights_subengines_and_honest_slate_st
             }
         }
     }
+}
+
+#[test]
+fn test_ui_regression_all_modals_right_tabs_and_follower_no_overflow() {
+    let viewports = [(1180.0_f32, 720.0_f32), (1440.0, 800.0), (1920.0, 1080.0)];
+    let font_scales = [1.00_f32, 1.25, 1.40];
+
+    let ctx = egui::Context::default();
+    let mut app = TliDesktopApp::new_for_ctx(&ctx);
+    app.sandbox_bd_mut().slate_board = tli_assistant::slates::SlateBoard::default();
+    app.sandbox_bd_mut().follower.enabled = true;
+    if let Some(letter) = tli_assistant::tlidb_followers::FOLLOWER_LETTERS.first() {
+        app.sandbox_bd_mut().follower.apply_letter(letter);
+    }
+    app.sandbox_bd_mut().follower.rarity = tli_assistant::tlidb_followers::FollowerRarity::Rare;
+    app.sandbox_bd_mut().follower.custom_affix_text = "+15% 額外傷害".to_string();
+    app.recalculate_for_test();
+
+    for &(w, h) in &viewports {
+        for &scale in &font_scales {
+            app.set_font_scale(&ctx, scale);
+
+            // 1. All 4 right-panel tabs on Armory & Follower
+            app.close_modal_for_test();
+            for &page in &[NavPage::Armory, NavPage::Follower, NavPage::Settings] {
+                app.set_nav_page(page);
+                for tab_idx in 0..4 {
+                    app.set_right_tab_index_for_test(tab_idx);
+                    let _ = run_headless_frame(&ctx, &mut app, w, h);
+                    let (used, output) = run_headless_frame(&ctx, &mut app, w, h);
+                    assert!(
+                        used.right() <= w + 4.0 && used.bottom() <= h + 4.0,
+                        "Overflow on {:?} right_tab={} at {}x{} scale={}: used={:?}",
+                        page,
+                        tab_idx,
+                        w,
+                        h,
+                        scale,
+                        used
+                    );
+                    assert!(!output.shapes.is_empty());
+                }
+            }
+
+            // 2. All previously uncovered utility & picker modals
+            app.set_nav_page(NavPage::Armory);
+            app.set_right_tab_stats_for_test();
+            let modal_cases: [(&str, fn(&mut TliDesktopApp)); 5] = [
+                ("HeroPicker", |a| a.open_hero_picker_for_test()),
+                ("ModularAffixPicker", |a| a.open_modular_affix_picker_for_test(0)),
+                ("FeedbackReport", |a| a.open_feedback_modal_for_test()),
+                ("ConfirmReset", |a| a.open_confirm_reset_modal_for_test()),
+                ("UpdateDialog", |a| a.open_update_dialog_for_test()),
+            ];
+            for (name, opener) in modal_cases {
+                opener(&mut app);
+                let _ = run_headless_frame(&ctx, &mut app, w, h);
+                let (used, output) = run_headless_frame(&ctx, &mut app, w, h);
+                assert!(
+                    used.right().is_finite() && used.bottom().is_finite(),
+                    "NaN/Inf rect in modal {} at {}x{} scale={}",
+                    name,
+                    w,
+                    h,
+                    scale
+                );
+                assert!(
+                    used.right() <= w + 4.0 && used.bottom() <= h + 4.0,
+                    "Overflow in modal {} at {}x{} scale={}: used={:?}",
+                    name,
+                    w,
+                    h,
+                    scale,
+                    used
+                );
+                assert!(!output.shapes.is_empty());
+            }
+            app.close_modal_for_test();
+        }
+    }
+}
+
+#[test]
+fn test_ui_regression_e2e_simulated_interactions_and_dps_reactivity() {
+    let ctx = egui::Context::default();
+    let mut app = TliDesktopApp::new_for_ctx(&ctx);
+    *app.sandbox_bd_mut() = tli_assistant::models::BuildContext::default();
+    app.recalculate_for_test();
+
+    // Step 1: Select hero + active skill + weapon -> DPS must become > 0
+    app.sandbox_bd_mut().hero.hero_name = "聖槍 卡里諾".to_string();
+    app.sandbox_bd_mut().hero.trait_name = "榮光遊俠".to_string();
+    app.equip_active_skill_by_name_for_test(0, "寒冰射擊");
+    app.open_equipment_modal_for_test(tli_assistant::models::GearSlot::WeaponMain);
+    if let Some(base) = tli_assistant::tlidb_crafted::craft_bases_for_slot(
+        tli_assistant::models::GearSlot::WeaponMain,
+        false,
+    )
+    .first()
+    {
+        app.gear_editor_mut()
+            .load_craft_base(tli_assistant::models::GearSlot::WeaponMain, base);
+    }
+    app.gear_editor_mut().entries.push(
+        tli_assistant::models::GearAffixEntry::from_template(
+            tli_assistant::models::GearAffixSection::Prefix,
+            "T0",
+            "進階詞綴",
+            "該裝備物理傷害提高 +(80–95)%",
+            "",
+            false,
+            None,
+        ),
+    );
+    let weapon = app
+        .gear_editor_mut()
+        .build_equipment_item(tli_assistant::models::GearSlot::WeaponMain);
+    app.sandbox_bd_mut()
+        .equipped
+        .insert(tli_assistant::models::GearSlot::WeaponMain, weapon);
+    app.close_modal_for_test();
+    app.recalculate_for_test();
+    let dps_after_weapon = app.sandbox_dps_for_test();
+    assert!(
+        dps_after_weapon.is_finite() && dps_after_weapon > 0.0,
+        "裝備主手武器與主動技能後 DPS 應 > 0，實際={}",
+        dps_after_weapon
+    );
+
+    // Step 2: Add Vorax gloves with flat cold damage -> DPS must increase
+    if let Some(vbase) = tli_assistant::tlidb_crafted::vorax_bases_for_slot(
+        tli_assistant::models::GearSlot::Gloves,
+    )
+    .first()
+    {
+        app.gear_editor_mut()
+            .load_craft_base(tli_assistant::models::GearSlot::Gloves, vbase);
+    }
+    app.gear_editor_mut().entries.push(
+        tli_assistant::models::GearAffixEntry::from_template(
+            tli_assistant::models::GearAffixSection::Prefix,
+            "T1",
+            "進階詞綴",
+            "攻擊和法術附加 (40–48) - (54–62) 點冰冷傷害",
+            "",
+            false,
+            None,
+        ),
+    );
+    let gloves = app
+        .gear_editor_mut()
+        .build_equipment_item(tli_assistant::models::GearSlot::Gloves);
+    app.sandbox_bd_mut()
+        .equipped
+        .insert(tli_assistant::models::GearSlot::Gloves, gloves);
+    app.recalculate_for_test();
+    let dps_after_gloves = app.sandbox_dps_for_test();
+    assert!(
+        dps_after_gloves > dps_after_weapon,
+        "裝上點傷渴血手套後 DPS 應提升：before={}, after={}",
+        dps_after_weapon,
+        dps_after_gloves
+    );
+
+    // Step 3: Add Six-God Slate with +18% More Cold Damage -> DPS must increase
+    let sq_uid = app
+        .sandbox_bd_mut()
+        .slate_board
+        .try_add_slate(SlateKind::SixGodSquare)
+        .unwrap();
+    if let Some(s) = app.sandbox_bd_mut().slate_board.get_mut(sq_uid) {
+        s.god = GodKind::Might;
+        s.custom_raw_text = "額外 +18% 冰冷傷害 （神格生效上限：1）".to_string();
+    }
+    app.recalculate_for_test();
+    let dps_after_slate = app.sandbox_dps_for_test();
+    assert!(
+        dps_after_slate > dps_after_gloves,
+        "放上額外冰冷傷石板後 DPS 應提升：before={}, after={}",
+        dps_after_gloves,
+        dps_after_slate
+    );
+
+    // Step 4: Verify Armory 5-link pentagram at 1180x720 (100%) BEFORE widening ctx to 1440x800
+    fn collect_text_shapes(
+        shapes: &[egui::epaint::ClippedShape],
+        out: &mut Vec<(String, egui::Rect)>,
+    ) {
+        for cs in shapes {
+            match &cs.shape {
+                egui::Shape::Text(ts) => {
+                    out.push((ts.galley.text().to_string(), ts.visual_bounding_rect()));
+                }
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        if let egui::Shape::Text(ts) = s {
+                            out.push((ts.galley.text().to_string(), ts.visual_bounding_rect()));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    for &(w, h, scale) in &[(1180.0_f32, 720.0_f32, 1.0_f32), (1440.0, 800.0, 1.40)] {
+        app.set_font_scale(&ctx, scale);
+        app.set_nav_page(NavPage::Armory);
+        let _ = run_headless_frame(&ctx, &mut app, w, h);
+        let (used, out) = run_headless_frame(&ctx, &mut app, w, h);
+        assert!(
+            used.right() <= w + 4.0 && used.bottom() <= h + 4.0,
+            "Armory 技能星陣在 {}x{} scale={} 不應溢位：used={:?}",
+            w,
+            h,
+            scale,
+            used
+        );
+        let mut arm_texts = Vec::new();
+        collect_text_shapes(&out.shapes, &mut arm_texts);
+        assert!(
+            arm_texts
+                .iter()
+                .any(|(t, r)| t.contains("寒冰射擊") && r.bottom() <= h),
+            "Armory 技能星陣主技能應完整可見 ({}x{} scale={})",
+            w,
+            h,
+            scale
+        );
+    }
+
+    // Step 5: Simulate real pointer click on right-panel "計算樹" tab and verify render & SkillPicker count
+    app.set_font_scale(&ctx, 1.0);
+    let _ = run_headless_frame(&ctx, &mut app, 1440.0, 800.0);
+    let (_, out_armory) = run_headless_frame(&ctx, &mut app, 1440.0, 800.0);
+    let mut texts = Vec::new();
+    collect_text_shapes(&out_armory.shapes, &mut texts);
+    if let Some((_, rect)) = texts.iter().find(|(t, r)| t.contains("計算") && r.left() > 800.0) {
+        let click_pos = rect.center();
+        for pressed in [true, false] {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1440.0, 800.0),
+                )),
+                events: vec![
+                    egui::Event::PointerMoved(click_pos),
+                    egui::Event::PointerButton {
+                        pos: click_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            };
+            let _ = ctx.run(raw, |ctx| app.render_ui_frame(ctx));
+        }
+        let (used_after_click, out_after_click) = run_headless_frame(&ctx, &mut app, 1440.0, 800.0);
+        assert!(
+            used_after_click.right() <= 1444.0 && used_after_click.bottom() <= 804.0,
+            "點擊右側計算樹後不應溢位：used={:?}",
+            used_after_click
+        );
+        assert!(!out_after_click.shapes.is_empty());
+    }
+
+    let status_msg = app.status_message_for_test().to_string();
+    let garbled = tli_assistant::visual_verify::scan_build_for_garbled_text(
+        app.sandbox_bd_mut(),
+        &status_msg,
+    );
+    assert!(
+        garbled.is_empty(),
+        "端對端構築不應出現 UTF-8 亂碼：{:?}",
+        garbled
+    );
+
+    // SkillPicker title dynamically matches FULL_ACTIVE_SKILLS.len() (never stale 214)
+    app.set_nav_page(NavPage::Armory);
+    app.open_active_skill_picker_for_test(0);
+    let _ = run_headless_frame(&ctx, &mut app, 1440.0, 800.0);
+    let (_, out_sk) = run_headless_frame(&ctx, &mut app, 1440.0, 800.0);
+    let mut sk_texts = Vec::new();
+    collect_text_shapes(&out_sk.shapes, &mut sk_texts);
+    let expected_cnt = format!(
+        "編年史全 {} 項",
+        tli_assistant::tlidb_skills::FULL_ACTIVE_SKILLS.len()
+    );
+    assert!(
+        sk_texts.iter().any(|(t, _)| t.contains(&expected_cnt)),
+        "主動技能選擇器標題應動態顯示 '{}'，而非過時數字",
+        expected_cnt
+    );
+    app.close_modal_for_test();
 }

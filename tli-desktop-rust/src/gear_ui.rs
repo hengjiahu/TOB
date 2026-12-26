@@ -2691,7 +2691,7 @@ fn show_right_live_preview_card(
         .filter(|a| a.verification_status == VerificationStatus::Verified)
         .count();
     ui.weak(format!(
-        "即時解析：共 {} 條詞綴（{} 條已納入 DPS/防禦公式計算）",
+        "即時解析：共 {} 條詞綴（{} 條已計入公式）",
         preview_item.affixes.len(),
         verified_cnt
     ));
