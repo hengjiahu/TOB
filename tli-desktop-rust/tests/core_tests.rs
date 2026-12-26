@@ -5758,3 +5758,60 @@ fn test_dragon_layer_estimation_calibration_and_progress() {
     assert_eq!(estimate_dragon_layers(0.0, DRAGON_EARLY_BURST_SECS), 0);
     assert_eq!(estimate_dragon_layers(f64::NAN, DRAGON_DURATION_SECS), 0);
 }
+
+#[test]
+fn test_endgame_lv85_defaults_and_normalization() {
+    use tli_assistant::models::{
+        ENDGAME_ENEMY_ARMOR_MIT_PCT, ENDGAME_ENEMY_NON_PHYS_ARMOR_EFF,
+        ENDGAME_ENEMY_RESISTANCE_PCT,
+    };
+
+    // 1. 新建空白與預設構築皆直接對齊 Lv.85 終局基準（抗性 60% · 護甲減傷 80% · 非物理有效率 0.6）
+    let blank = BuildContext::blank();
+    assert!((blank.baseline.enemy_resistance_pct - ENDGAME_ENEMY_RESISTANCE_PCT).abs() < 1e-6);
+    assert!((blank.baseline.enemy_armor_mit_pct - ENDGAME_ENEMY_ARMOR_MIT_PCT).abs() < 1e-6);
+    assert!(
+        (blank.baseline.enemy_non_phys_armor_eff - ENDGAME_ENEMY_NON_PHYS_ARMOR_EFF).abs() < 1e-6
+    );
+
+    let def = BuildContext::default();
+    assert!((def.baseline.enemy_resistance_pct - 60.0).abs() < 1e-6);
+    assert!((def.baseline.enemy_armor_mit_pct - 80.0).abs() < 1e-6);
+
+    // 2. 舊檔 Lv.40 (0%/20%) 與 Lv.75 (40%/60%) 可由 enforce_endgame_lv85_target() 自動校準回 Lv.85
+    let mut legacy_lv40 = BuildContext::blank();
+    legacy_lv40.baseline.enemy_resistance_pct = 0.0;
+    legacy_lv40.baseline.enemy_armor_mit_pct = 20.0;
+    assert!(legacy_lv40.enforce_endgame_lv85_target());
+    assert!((legacy_lv40.baseline.enemy_resistance_pct - 60.0).abs() < 1e-6);
+    assert!((legacy_lv40.baseline.enemy_armor_mit_pct - 80.0).abs() < 1e-6);
+    assert!(!legacy_lv40.enforce_endgame_lv85_target());
+
+    let mut legacy_lv75 = BuildContext::blank();
+    legacy_lv75.baseline.enemy_resistance_pct = 40.0;
+    legacy_lv75.baseline.enemy_armor_mit_pct = 60.0;
+    assert!(legacy_lv75.enforce_endgame_lv85_target());
+    assert!((legacy_lv75.baseline.enemy_resistance_pct - 60.0).abs() < 1e-6);
+    assert!((legacy_lv75.baseline.enemy_armor_mit_pct - 80.0).abs() < 1e-6);
+
+    // 3. 同一構築在 Lv.40 獨立木樁下的 DPS 應嚴格高於 Lv.85 終局基準
+    let mut ctx_lv85 = BuildContext::blank();
+    ctx_lv85.main_skill.name = "靈視飛彈".to_string();
+    ctx_lv85.main_skill.is_spell = true;
+    ctx_lv85.main_skill.base_flat_min = 640.0;
+    ctx_lv85.main_skill.base_flat_max = 960.0;
+    ctx_lv85.custom_mods_text = "+100% 元素抗性穿透\n+32% 護甲減傷穿透".to_string();
+    let res_lv85 = calculate_build_dps(&ctx_lv85, false);
+
+    let mut ctx_lv40 = ctx_lv85.clone();
+    ctx_lv40.baseline.enemy_resistance_pct = 0.0;
+    ctx_lv40.baseline.enemy_armor_mit_pct = 20.0;
+    let res_lv40 = calculate_build_dps(&ctx_lv40, false);
+
+    assert!(
+        res_lv40.estimated_dps > res_lv85.estimated_dps * 1.5,
+        "Lv.40 木樁 DPS 應明顯高於 Lv.85：Lv.40={:.1}, Lv.85={:.1}",
+        res_lv40.estimated_dps,
+        res_lv85.estimated_dps
+    );
+}

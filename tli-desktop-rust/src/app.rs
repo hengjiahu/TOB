@@ -13,8 +13,9 @@ use crate::analysis_prompt::{
     build_diff_section, build_full_analysis_summary as build_prompt_summary, estimate_tokens,
 };
 use crate::calculator::{
-    calculate_marginal_gains, compare_builds, support_level_seal_and_aura_summary,
-    BucketSourceItem, BuildDiff, MarginalGainEntry,
+    calculate_build_dps, calculate_marginal_gains, compare_builds,
+    support_level_seal_and_aura_summary, BucketSourceItem, BuildDiff, DpsResult,
+    MarginalGainEntry,
 };
 use crate::llm::{
     analyze_build_with_llm_focus, build_analysis_prompt_with_focus, fetch_available_models,
@@ -45,7 +46,8 @@ use crate::ui_widgets::{
     beveled_panel, memory_quality_colors, paint_91tob_memory_slot, paint_91tob_trait_icon,
     paint_beveled_frame, paint_constellation_web, paint_image_contain,
     paint_licorice_elixir_capsule,
-    paint_image_cover, paint_skill_hex_slot, paint_support_hex_slot, revival_tier_color,
+    paint_image_cover, paint_skill_hex_slot, paint_support_hex_slot, pill_badge,
+    revival_tier_color,
     scaled_font, scaled_size, set_ctx_font_scale, titled_bronze_panel, ui_font_scale, ARCANE_BLUE,
     ARCANE_CYAN, BG_CANVAS, BG_INNER_CARD, BG_PANEL_DARK, BG_RAIL, BRONZE_BORDER, BRONZE_DARK,
     EMBER_GOLD, EMBER_ORANGE, GREEN_UP, RARITY_LEGENDARY, RARITY_PRECIOUS, RARITY_RARE, RED_DOWN,
@@ -229,6 +231,14 @@ const DUMMY_LEVEL_PRESETS: &[(u8, &str, f64, f64)] = &[
     (75, "Lv.75 木樁（抗性 40% · 護甲 60%）", 40.0, 60.0),
     (85, "Lv.85 木樁（抗性 60% · 護甲 80%）", 60.0, 80.0),
 ];
+
+fn dummy_preset_for_level(level: u8) -> (u8, &'static str, f64, f64) {
+    DUMMY_LEVEL_PRESETS
+        .iter()
+        .copied()
+        .find(|&(lv, _, _, _)| lv == level)
+        .unwrap_or((85, "Lv.85 木樁（抗性 60% · 護甲 80%）", 60.0, 80.0))
+}
 
 #[derive(Debug, Clone)]
 struct FloatingDmgText {
@@ -1015,6 +1025,12 @@ pub enum BgCalcMsg {
         seq: u64,
         gains: Vec<MarginalGainEntry>,
     },
+    DummyTarget {
+        seq: u64,
+        level: u8,
+        calc_hash: u64,
+        result: DpsResult,
+    },
 }
 
 pub struct TliDesktopApp {
@@ -1040,6 +1056,10 @@ pub struct TliDesktopApp {
     bg_calc_running: bool,
     bg_calc_tx: Sender<BgCalcMsg>,
     bg_calc_rx: Receiver<BgCalcMsg>,
+    // 獨立打樁木樁目標快取（Lv.40/60/75 獨立計算，絕不改寫主構築 Lv.85 基準）
+    dummy_target_seq: u64,
+    dummy_target_pending_key: Option<(u8, u64)>,
+    dummy_target_result: Option<(u8, u64, Arc<DpsResult>)>,
     // Cached prompt summary so Analysis tab does not rebuild long text every frame
     cached_prompt_summary: Option<(u64, AnalysisPromptFocus, String)>,
 
@@ -1157,6 +1177,8 @@ impl TliDesktopApp {
                 s.sandbox_bd.sync_main_skill_from_active_slot0();
                 let _ = s.baseline_bd.sanitize_and_validate();
                 let _ = s.sandbox_bd.sanitize_and_validate();
+                s.baseline_bd.enforce_endgame_lv85_target();
+                s.sandbox_bd.enforce_endgame_lv85_target();
                 let sref = if s.selected_skill_is_passive {
                     SkillSlotRef::Passive(s.selected_skill_idx.min(3))
                 } else {
@@ -1227,6 +1249,9 @@ impl TliDesktopApp {
             bg_calc_running: false,
             bg_calc_tx,
             bg_calc_rx,
+            dummy_target_seq: 0,
+            dummy_target_pending_key: None,
+            dummy_target_result: None,
             cached_prompt_summary: None,
             has_user_session: restored,
             last_seen_hash: calc_hash,
@@ -1634,12 +1659,9 @@ impl TliDesktopApp {
                     self.active_modal = ActiveModal::None;
                     self.nav_page = NavPage::Armory;
                     self.right_tab = RightTab::Stats;
-                    if let Some(&(lv, _, _, _)) = DUMMY_LEVEL_PRESETS.iter().find(|&&(_, _, r, a)| {
-                        (self.sandbox_bd.baseline.enemy_resistance_pct - r).abs() < 0.5
-                            && (self.sandbox_bd.baseline.enemy_armor_mit_pct - a).abs() < 0.5
-                    }) {
-                        self.dummy_sim.dummy_level = lv;
-                    }
+                    self.dummy_sim.dummy_level = 85;
+                    self.dummy_target_result = None;
+                    self.dummy_target_pending_key = None;
                     self.dummy_sim.mode = DummySimMode::Dummy;
                     self.dummy_sim.dock_open = true;
                     self.dummy_sim.reset();
@@ -1724,6 +1746,8 @@ impl TliDesktopApp {
     }
 
     fn trigger_recalculate_now(&mut self) {
+        self.baseline_bd.enforce_endgame_lv85_target();
+        self.sandbox_bd.enforce_endgame_lv85_target();
         self.sandbox_bd.sync_main_skill_from_active_slot0();
         let h = compute_build_hash(&self.baseline_bd, &self.sandbox_bd, self.include_unverified);
         self.bg_calc_seq = self.bg_calc_seq.wrapping_add(1);
@@ -1739,15 +1763,25 @@ impl TliDesktopApp {
         self.last_calc_hash = h;
         self.last_seen_hash = h;
         self.calc_pending = false;
+        self.dummy_target_pending_key = None;
+        if self.dummy_sim.dock_open && self.dummy_sim.dummy_level != 85 {
+            let lv = self.dummy_sim.dummy_level;
+            let res = self.compute_dummy_target_result_sync(lv);
+            self.dummy_target_result = Some((lv, h, Arc::new(res)));
+        } else {
+            self.dummy_target_result = None;
+        }
         self.save_session_now();
         self.status_message = format!(
-            "計算完成！當前估算 DPS：{}（已自動暫存）",
+            "計算完成！當前估算 DPS（Lv.85）：{}（已自動暫存）",
             format_dps_human(self.cached_diff.sandbox_dps)
         );
     }
 
     /// 於背景執行緒非同步重算（不阻塞 UI 主執行緒，先快速回傳主 DPS 結果，再補算邊際收益）
     fn trigger_recalculate_async(&mut self, ctx: &egui::Context, reset_dummy: bool) {
+        self.baseline_bd.enforce_endgame_lv85_target();
+        self.sandbox_bd.enforce_endgame_lv85_target();
         self.sandbox_bd.sync_main_skill_from_active_slot0();
         let baseline = self.baseline_bd.clone();
         let sandbox = self.sandbox_bd.clone();
@@ -1781,14 +1815,63 @@ impl TliDesktopApp {
         });
     }
 
-    fn open_dummy_dock(&mut self, ctx: &egui::Context) {
-        if let Some(&(lv, _, _, _)) = DUMMY_LEVEL_PRESETS.iter().find(|&&(_, _, r, a)| {
-            (self.sandbox_bd.baseline.enemy_resistance_pct - r).abs() < 0.5
-                && (self.sandbox_bd.baseline.enemy_armor_mit_pct - a).abs() < 0.5
-        }) {
-            self.dummy_sim.dummy_level = lv;
+    /// 針對指定木樁等級建立獨立副本並同步計算（完全不改寫 sandbox_bd 的 Lv.85 終局基準）
+    fn compute_dummy_target_result_sync(&self, level: u8) -> DpsResult {
+        let (_, _, res_pct, armor_pct) = dummy_preset_for_level(level);
+        let mut probe = self.sandbox_bd.clone();
+        probe.baseline.enemy_resistance_pct = res_pct;
+        probe.baseline.enemy_armor_mit_pct = armor_pct;
+        probe.baseline.enemy_non_phys_armor_eff = 0.6;
+        calculate_build_dps(&probe, self.include_unverified)
+    }
+
+    /// 於背景執行緒計算獨立木樁目標（Lv.40/60/75），不影響主面板 Lv.85 DPS
+    fn request_dummy_target_recalc(&mut self, ctx: &egui::Context) {
+        let level = self.dummy_sim.dummy_level;
+        if level == 85 {
+            self.dummy_target_seq = self.dummy_target_seq.wrapping_add(1);
+            self.dummy_target_pending_key = None;
+            self.dummy_target_result = None;
+            return;
         }
+        let calc_hash = self.last_calc_hash;
+        if self.dummy_target_pending_key == Some((level, calc_hash)) {
+            return;
+        }
+        let (_, _, res_pct, armor_pct) = dummy_preset_for_level(level);
+        let mut probe = self.sandbox_bd.clone();
+        probe.baseline.enemy_resistance_pct = res_pct;
+        probe.baseline.enemy_armor_mit_pct = armor_pct;
+        probe.baseline.enemy_non_phys_armor_eff = 0.6;
+        let include_unverified = self.include_unverified;
+        self.dummy_target_seq = self.dummy_target_seq.wrapping_add(1);
+        let seq = self.dummy_target_seq;
+        self.dummy_target_pending_key = Some((level, calc_hash));
+        let tx = self.bg_calc_tx.clone();
+        let ctx_clone = ctx.clone();
+        std::thread::spawn(move || {
+            let result = calculate_build_dps(&probe, include_unverified);
+            if tx
+                .send(BgCalcMsg::DummyTarget {
+                    seq,
+                    level,
+                    calc_hash,
+                    result,
+                })
+                .is_ok()
+            {
+                ctx_clone.request_repaint();
+            }
+        });
+    }
+
+    fn open_dummy_dock(&mut self, ctx: &egui::Context) {
         self.active_modal = ActiveModal::None;
+        self.dummy_sim.mode = DummySimMode::Dummy;
+        self.dummy_sim.dummy_level = 85;
+        self.dummy_target_seq = self.dummy_target_seq.wrapping_add(1);
+        self.dummy_target_pending_key = None;
+        self.dummy_target_result = None;
         self.dummy_sim.dock_open = true;
         self.dummy_sim.running = true;
         self.dummy_sim.reset();
@@ -1800,6 +1883,11 @@ impl TliDesktopApp {
     fn close_dummy_dock(&mut self) {
         self.dummy_sim.dock_open = false;
         self.dummy_sim.running = false;
+        self.dummy_sim.mode = DummySimMode::Dummy;
+        self.dummy_sim.dummy_level = 85;
+        self.dummy_target_seq = self.dummy_target_seq.wrapping_add(1);
+        self.dummy_target_pending_key = None;
+        self.dummy_target_result = None;
         self.dummy_sim.reset();
     }
 
@@ -1807,24 +1895,22 @@ impl TliDesktopApp {
         self.dummy_sim.mode = mode;
         match mode {
             DummySimMode::Dragon => {
-                let is_lv85 = (self.sandbox_bd.baseline.enemy_resistance_pct - 60.0).abs() < 0.5
-                    && (self.sandbox_bd.baseline.enemy_armor_mit_pct - 80.0).abs() < 0.5;
-                self.dummy_sim.dummy_level = 85;
-                if !is_lv85 {
-                    self.sandbox_bd.baseline.enemy_resistance_pct = 60.0;
-                    self.sandbox_bd.baseline.enemy_armor_mit_pct = 80.0;
-                    self.sandbox_bd.baseline.enemy_non_phys_armor_eff = 0.6;
-                    self.trigger_recalculate_async(ctx, true);
-                    self.status_message =
-                        "已切換至首領征伐·邪龍模式（對齊 Lv.85 基準：抗 60% · 甲 80%），背景同步重算 DPS 中…".to_string();
-                } else {
-                    self.status_message =
-                        "已切換至首領征伐·邪龍（金色浩劫·奧達克 · 3 分鐘衝層模擬）".to_string();
-                }
+                // 保留無敵二號先前選過的 dummy_level，邪龍本身固定直用主構築 Lv.85 基準（零重算）
+                self.status_message =
+                    "已切換至首領征伐·邪龍（金色浩劫·奧達克 · Lv.85 基準 · 3 分鐘衝層模擬）".to_string();
             }
             DummySimMode::Dummy => {
                 if self.dummy_sim.speed_mult > 5.0 {
                     self.dummy_sim.speed_mult = 5.0;
+                }
+                if self.dummy_sim.dummy_level != 85 {
+                    let cache_hit = matches!(
+                        &self.dummy_target_result,
+                        Some((lv, h, _)) if *lv == self.dummy_sim.dummy_level && *h == self.last_calc_hash
+                    );
+                    if !cache_hit {
+                        self.request_dummy_target_recalc(ctx);
+                    }
                 }
             }
         }
@@ -1836,7 +1922,19 @@ impl TliDesktopApp {
     /// 供視覺驗證截圖穩定推進指定模擬秒數
     fn advance_dummy_sim_for_preview(&mut self, sim_secs: f64) {
         let diff_arc = Arc::clone(&self.cached_diff);
-        let res = &diff_arc.sandbox_result;
+        let dummy_override_arc = if self.dummy_sim.mode == DummySimMode::Dummy
+            && self.dummy_sim.dummy_level != 85
+        {
+            self.dummy_target_result
+                .as_ref()
+                .filter(|(lv, h, _)| *lv == self.dummy_sim.dummy_level && *h == self.last_calc_hash)
+                .map(|(_, _, r)| Arc::clone(r))
+        } else {
+            None
+        };
+        let res = dummy_override_arc
+            .as_deref()
+            .unwrap_or(&diff_arc.sandbox_result);
         let b = &res.buckets;
         let panel_dps = res.estimated_dps;
         let effective_hits_per_sec = if res.avg_hit > 1e-9 && panel_dps > 0.0 {
@@ -1912,6 +2010,12 @@ impl TliDesktopApp {
                     self.last_calc_hash = calc_hash;
                     self.last_seen_hash = calc_hash;
                     self.cached_prompt_summary = None;
+                    self.dummy_target_pending_key = None;
+                    if let Some((_, h, _)) = &self.dummy_target_result {
+                        if *h != calc_hash {
+                            self.dummy_target_result = None;
+                        }
+                    }
                     let cur_hash = compute_build_hash(
                         &self.baseline_bd,
                         &self.sandbox_bd,
@@ -1925,7 +2029,7 @@ impl TliDesktopApp {
                         self.dirty_since.get_or_insert_with(Instant::now);
                     }
                     self.status_message = format!(
-                        "計算完成！當前估算 DPS：{}（已自動暫存）",
+                        "計算完成！當前估算 DPS（Lv.85）：{}（已自動暫存）",
                         format_dps_human(self.cached_diff.sandbox_dps)
                     );
                 }
@@ -1936,6 +2040,20 @@ impl TliDesktopApp {
                     self.cached_gains = gains;
                     self.cached_prompt_summary = None;
                     self.bg_calc_running = false;
+                }
+                BgCalcMsg::DummyTarget {
+                    seq,
+                    level,
+                    calc_hash,
+                    result,
+                } => {
+                    if seq != self.dummy_target_seq {
+                        continue;
+                    }
+                    self.dummy_target_pending_key = None;
+                    if level == self.dummy_sim.dummy_level && calc_hash == self.last_calc_hash {
+                        self.dummy_target_result = Some((level, calc_hash, Arc::new(result)));
+                    }
                 }
             }
         }
@@ -2052,6 +2170,10 @@ impl TliDesktopApp {
     /// 供自動化測試切換停靠式打樁面板
     pub fn set_dummy_dock_open(&mut self, open: bool) {
         if open {
+            self.dummy_sim.mode = DummySimMode::Dummy;
+            self.dummy_sim.dummy_level = 85;
+            self.dummy_target_pending_key = None;
+            self.dummy_target_result = None;
             self.dummy_sim.dock_open = true;
             self.dummy_sim.running = true;
             self.dummy_sim.reset();
@@ -2064,6 +2186,39 @@ impl TliDesktopApp {
     pub fn set_dummy_mode_for_test(&mut self, ctx: &egui::Context, mode: DummySimMode) {
         self.dummy_sim.dock_open = true;
         self.switch_dummy_mode(ctx, mode);
+    }
+
+    /// 供自動化測試同步切換無敵二號獨立木樁等級（不改寫主構築 Lv.85）
+    pub fn set_dummy_level_for_test(&mut self, level: u8) {
+        let (lv, _, _, _) = dummy_preset_for_level(level);
+        self.dummy_sim.dummy_level = lv;
+        self.dummy_target_pending_key = None;
+        if lv == 85 {
+            self.dummy_target_result = None;
+        } else {
+            let res = self.compute_dummy_target_result_sync(lv);
+            self.dummy_target_result = Some((lv, self.last_calc_hash, Arc::new(res)));
+        }
+        self.dummy_sim.reset();
+    }
+
+    pub fn dummy_level_for_test(&self) -> u8 {
+        self.dummy_sim.dummy_level
+    }
+
+    pub fn sandbox_dps_for_test(&self) -> f64 {
+        self.cached_diff.sandbox_dps
+    }
+
+    pub fn dummy_target_dps_for_test(&self) -> f64 {
+        if self.dummy_sim.mode == DummySimMode::Dummy && self.dummy_sim.dummy_level != 85 {
+            if let Some((lv, h, r)) = &self.dummy_target_result {
+                if *lv == self.dummy_sim.dummy_level && *h == self.last_calc_hash {
+                    return r.estimated_dps;
+                }
+            }
+        }
+        self.cached_diff.sandbox_result.estimated_dps
     }
 
     #[allow(dead_code)]
@@ -2422,7 +2577,7 @@ impl TliDesktopApp {
 
                             ui.separator();
 
-                            // Live Estimated DPS + Training Dummy Button
+                            // Live Estimated DPS + Lv.85 Benchmark Tag + Training Dummy Button
                             ui.colored_label(
                                 EMBER_ORANGE,
                                 egui::RichText::new(format_dps_human(diff.sandbox_dps))
@@ -2430,6 +2585,20 @@ impl TliDesktopApp {
                                     .strong(),
                             );
                             ui.colored_label(TEXT_LIGHT, egui::RichText::new("DPS").size(scaled_size(ui, 15.0)).strong());
+                            let hud_badge_h = (24.0 * self.font_scale.max(1.0)).clamp(24.0, 30.0);
+                            pill_badge(
+                                ui,
+                                "Lv.85",
+                                scaled_size(ui, 11.0),
+                                EMBER_GOLD,
+                                egui::Color32::from_rgb(33, 27, 18),
+                                egui::Stroke::new(1.1_f32, BRONZE_BORDER),
+                                egui::Rounding::same(5.0),
+                                7.5,
+                                hud_badge_h,
+                                None,
+                            )
+                            .on_hover_text("終局目標基準：Lv.85（敵人抗性 60% · 護甲減傷 80% · 非物理護甲 48%，對齊幽邃／首領征伐·邪龍）；模擬打樁內切換低等木樁不會影響此數值");
 
                             let custom_active_lines: Vec<&str> = self
                                 .sandbox_bd
@@ -2440,23 +2609,18 @@ impl TliDesktopApp {
                                 .collect();
                             if !custom_active_lines.is_empty() {
                                 ui.add_space(6.0);
-                                let badge_resp = egui::Frame::none()
-                                    .fill(egui::Color32::from_rgb(68, 42, 16))
-                                    .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(217, 119, 6)))
-                                    .rounding(egui::Rounding::same(5.0))
-                                    .inner_margin(egui::Margin::symmetric(6.0, 2.0))
-                                    .show(ui, |ui| {
-                                        ui.colored_label(
-                                            egui::Color32::from_rgb(255, 196, 61),
-                                            egui::RichText::new(format!(
-                                                "⚠ 含自訂詞條 ({})",
-                                                custom_active_lines.len()
-                                            ))
-                                            .size(scaled_size(ui, 11.5))
-                                            .strong(),
-                                        )
-                                    })
-                                    .response;
+                                let badge_resp = pill_badge(
+                                    ui,
+                                    &format!("⚠ 含自訂詞條 ({})", custom_active_lines.len()),
+                                    scaled_size(ui, 11.0),
+                                    egui::Color32::from_rgb(255, 196, 61),
+                                    egui::Color32::from_rgb(68, 42, 16),
+                                    egui::Stroke::new(1.1_f32, egui::Color32::from_rgb(217, 119, 6)),
+                                    egui::Rounding::same(5.0),
+                                    7.5,
+                                    hud_badge_h,
+                                    None,
+                                );
                                 let preview = custom_active_lines
                                     .iter()
                                     .take(8)
@@ -2495,17 +2659,19 @@ impl TliDesktopApp {
                                         "於左側＋中間欄開啟「無敵二號 · 模擬打樁」（0 秒自動開打），右側全程保留數值與計算面板（F5 亦可快速重算）",
                                     )
                                 };
-                            if crate::ui_icons::button(
+                            let hud_btn_h = (28.0 * self.font_scale.max(1.0)).clamp(28.0, 36.0);
+                            if crate::ui_icons::button_fixed_height(
                                 ui,
                                 dummy_icon,
                                 dummy_text,
-                                14.5,
-                                scaled_size(ui, 13.0),
+                                14.0,
+                                scaled_size(ui, 12.5),
                                 egui::Color32::from_rgb(255, 248, 248),
                                 dummy_fill,
-                                egui::Stroke::new(1.5_f32, dummy_stroke),
-                                egui::Rounding::same(6.0),
-                                egui::vec2(10.0, 5.0),
+                                egui::Stroke::new(1.3_f32, dummy_stroke),
+                                egui::Rounding::same(5.0),
+                                10.0,
+                                hud_btn_h,
                                 true,
                             )
                             .on_hover_text(dummy_tip)
@@ -2572,17 +2738,24 @@ impl TliDesktopApp {
                                                 Ok(mut loaded) => {
                                                     loaded.sync_main_skill_from_active_slot0();
                                                     let rule_warnings = loaded.sanitize_and_validate();
+                                                    let calibrated_lv85 = loaded.enforce_endgame_lv85_target();
                                                     self.sandbox_bd = loaded.clone();
                                                     self.baseline_bd = loaded;
                                                     self.trigger_recalculate_now();
+                                                    let lv85_note = if calibrated_lv85 {
+                                                        "（舊檔敵人防禦已自動校準為 Lv.85 終局基準：抗 60% · 甲 80%）"
+                                                    } else {
+                                                        ""
+                                                    };
                                                     if rule_warnings.is_empty() {
                                                         self.status_message =
-                                                            format!("已匯入 BD：{}", path.display());
+                                                            format!("已匯入 BD：{}{}", path.display(), lv85_note);
                                                     } else {
                                                         self.status_message = format!(
-                                                            "已匯入 BD（偵測並修正/停用 {} 項違規：{}）",
+                                                            "已匯入 BD（偵測並修正/停用 {} 項違規：{}）{}",
                                                             rule_warnings.len(),
-                                                            rule_warnings[0]
+                                                            rule_warnings[0],
+                                                            lv85_note
                                                         );
                                                     }
                                                 }
@@ -5805,30 +5978,21 @@ impl TliDesktopApp {
                 });
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
-                    ui.weak("抗性:");
-                    ui.add(
-                        egui::DragValue::new(&mut self.sandbox_bd.baseline.enemy_resistance_pct)
-                            .speed(1.0)
-                            .range(-50.0..=90.0)
-                            .suffix("%"),
-                    );
-                    ui.weak("護甲:");
-                    ui.add(
-                        egui::DragValue::new(&mut self.sandbox_bd.baseline.enemy_armor_mit_pct)
-                            .speed(1.0)
-                            .range(0.0..=90.0)
-                            .suffix("%"),
-                    );
-                    for &(lv, _, res_v, arm_v) in DUMMY_LEVEL_PRESETS {
-                        let cur = (self.sandbox_bd.baseline.enemy_resistance_pct - res_v).abs() < 0.1
-                            && (self.sandbox_bd.baseline.enemy_armor_mit_pct - arm_v).abs() < 0.1;
-                        if ui.selectable_label(cur, format!("Lv.{}", lv)).clicked() {
-                            self.sandbox_bd.baseline.enemy_resistance_pct = res_v;
-                            self.sandbox_bd.baseline.enemy_armor_mit_pct = arm_v;
-                            self.sandbox_bd.baseline.enemy_non_phys_armor_eff = 0.6;
-                            self.dummy_sim.dummy_level = lv;
-                        }
-                    }
+                    ui.weak("終局基準:");
+                    let badge_h = (22.0 * self.font_scale.max(1.0)).clamp(22.0, 28.0);
+                    pill_badge(
+                        ui,
+                        "Lv.85 · 抗性 60% · 護甲 80%（非物理 48%）",
+                        scaled_size(ui, 10.8),
+                        EMBER_GOLD,
+                        egui::Color32::from_rgb(30, 26, 18),
+                        egui::Stroke::new(1.0_f32, BRONZE_BORDER),
+                        egui::Rounding::same(5.0),
+                        7.5,
+                        badge_h,
+                        Some((ui.available_width() - 4.0).max(120.0)),
+                    )
+                    .on_hover_text("主面板與 AI 診斷統一鎖定 Lv.85 幽邃／首領征伐·邪龍基準；若要測試 Lv.40–75 木樁請至上方「模擬打樁」內獨立切換，絕不影響此基準");
                 });
             });
 
@@ -9968,10 +10132,32 @@ impl TliDesktopApp {
         panel_h: f32,
     ) {
         let mut close = false;
+        let is_dragon = self.dummy_sim.mode == DummySimMode::Dragon;
+
+        // 無敵二號選用非 Lv.85 時，於背景確保獨立木樁目標快取與最新構築同步（絕不改動主構築）
+        if !is_dragon && self.dummy_sim.dummy_level != 85 {
+            let cache_hit = matches!(
+                &self.dummy_target_result,
+                Some((lv, h, _)) if *lv == self.dummy_sim.dummy_level && *h == self.last_calc_hash
+            );
+            if !cache_hit {
+                self.request_dummy_target_recalc(ctx);
+            }
+        }
 
         // Pull current calculated DPS stats via Arc (zero deep-clone per frame) & advance simulation
         let diff_arc = Arc::clone(&self.cached_diff);
-        let res = &diff_arc.sandbox_result;
+        let lv85_res = &diff_arc.sandbox_result;
+        let lv85_panel_dps = lv85_res.estimated_dps;
+        let dummy_override_arc = if !is_dragon && self.dummy_sim.dummy_level != 85 {
+            self.dummy_target_result
+                .as_ref()
+                .filter(|(lv, h, _)| *lv == self.dummy_sim.dummy_level && *h == self.last_calc_hash)
+                .map(|(_, _, r)| Arc::clone(r))
+        } else {
+            None
+        };
+        let res = dummy_override_arc.as_deref().unwrap_or(lv85_res);
         let b = &res.buckets;
         let panel_dps = res.estimated_dps;
 
@@ -10015,11 +10201,21 @@ impl TliDesktopApp {
         let cycle_avg = self.dummy_sim.cycle_avg_dps();
         let peak_5s = self.dummy_sim.peak_5s_dps();
         let avg_5s = self.dummy_sim.avg_5s_dps();
-        let is_dragon = self.dummy_sim.mode == DummySimMode::Dragon;
-        let est_input_dps = if self.dummy_sim.elapsed_sec >= 1.0 && cycle_avg > 0.0 {
-            cycle_avg
+        // 邪龍預估永遠以 Lv.85 終局基準 DPS 換算（無敵二號低等木樁僅套用即時爬坡／斷藍折減比例，絕不虛胖）
+        let est_input_dps = if is_dragon {
+            if self.dummy_sim.elapsed_sec >= 1.0 && cycle_avg > 0.0 {
+                cycle_avg
+            } else {
+                lv85_panel_dps
+            }
         } else {
-            panel_dps
+            let ramp_sustain_ratio =
+                if self.dummy_sim.elapsed_sec >= 1.0 && panel_dps > 1e-9 && cycle_avg > 0.0 {
+                    (cycle_avg / panel_dps).clamp(0.0, 5.0)
+                } else {
+                    1.0
+                };
+            lv85_panel_dps * ramp_sustain_ratio
         };
         let dragon_est = estimate_dragon_summary(est_input_dps);
         let dragon_prog = dragon_progress_from_total_damage(self.dummy_sim.total_damage);
@@ -10039,123 +10235,205 @@ impl TliDesktopApp {
             ui.set_min_height(inner_h);
             ui.set_max_height(inner_h);
 
-            // 1. Header（左側雙模式切換＋防禦膠囊，右側等級選單／邪龍基準標記＋關閉鈕）
-            let right_ctrl_w = (inner_w * 0.36).clamp(155.0, 250.0);
-            let title_w = (inner_w - right_ctrl_w - 8.0).max(150.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                ui.allocate_ui_with_layout(
-                    egui::vec2(title_w, 26.0),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.set_max_width(title_w);
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        let draw_mode_btn = |ui: &mut egui::Ui, label: &str, active: bool| {
-                            let btn = egui::Button::new(
-                                egui::RichText::new(label)
-                                    .size(scaled_size(ui, 12.2))
-                                    .color(if active { EMBER_GOLD } else { TEXT_MUTED })
-                                    .strong(),
-                            )
-                            .fill(if active {
-                                egui::Color32::from_rgb(48, 34, 16)
-                            } else {
-                                egui::Color32::from_rgb(20, 26, 38)
-                            })
-                            .stroke(egui::Stroke::new(
-                                1.1_f32,
-                                if active { EMBER_GOLD } else { STEEL_DARK },
-                            ))
-                            .rounding(egui::Rounding::same(5.0));
-                            ui.add(btn)
-                        };
-                        if draw_mode_btn(ui, "🔥 無敵二號", !is_dragon).clicked() && is_dragon {
-                            switch_to_mode = Some(DummySimMode::Dummy);
-                        }
-                        if draw_mode_btn(ui, "★ 首領征伐·邪龍", is_dragon).clicked() && !is_dragon {
-                            switch_to_mode = Some(DummySimMode::Dragon);
-                        }
-                        egui::Frame::none()
-                            .fill(egui::Color32::from_rgb(24, 32, 46))
-                            .stroke(egui::Stroke::new(1.0_f32, STEEL_BORDER))
-                            .rounding(egui::Rounding::same(4.0))
-                            .inner_margin(egui::Margin::symmetric(5.0, 1.5))
-                            .show(ui, |ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(format!(
-                                            "Lv.{}·抗{:.0}%·甲{:.0}%",
-                                            self.dummy_sim.dummy_level,
-                                            self.sandbox_bd.baseline.enemy_resistance_pct,
-                                            self.sandbox_bd.baseline.enemy_armor_mit_pct,
-                                        ))
-                                        .size(scaled_size(ui, 9.8))
-                                        .color(TEXT_MUTED),
-                                    )
-                                    .truncate(),
-                                );
-                            });
-                    },
+            // 1. Header（全列統一高度 hdr_h、深鐵藍／古銅金風格，左側雙模式切換＋防禦膠囊，右側貼齊面板右緣）
+            let hdr_h = (28.0 * self.font_scale.max(1.0)).clamp(28.0, 36.0);
+            let right_ctrl_w = (inner_w * 0.34).clamp(160.0, 240.0);
+            let left_w = (inner_w - right_ctrl_w - 8.0).max(160.0);
+            let (hdr_rect, _) = ui.allocate_exact_size(
+                egui::vec2(inner_w, hdr_h),
+                egui::Sense::hover(),
+            );
+
+            // 左側區：無敵二號 / 首領征伐·邪龍 / 防禦資訊膠囊
+            let left_rect = egui::Rect::from_min_size(hdr_rect.min, egui::vec2(left_w, hdr_h));
+            {
+                let mut left_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(left_rect)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 );
-                ui.allocate_ui_with_layout(
-                    egui::vec2(right_ctrl_w, 26.0),
-                    egui::Layout::right_to_left(egui::Align::Center),
-                    |ui| {
-                        ui.set_max_width(right_ctrl_w);
-                        if ui.button("✖").on_hover_text("關閉打樁面板 (Esc)").clicked() {
-                            close = true;
-                        }
-                        if is_dragon {
-                            egui::Frame::none()
-                                .fill(egui::Color32::from_rgb(33, 27, 18))
-                                .stroke(egui::Stroke::new(1.0_f32, BRONZE_BORDER))
-                                .rounding(egui::Rounding::same(4.0))
-                                .inner_margin(egui::Margin::symmetric(6.0, 2.0))
-                                .show(ui, |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new("金色浩劫·奧達克")
-                                                .size(scaled_size(ui, 10.6))
-                                                .color(EMBER_GOLD)
-                                                .strong(),
-                                        )
-                                        .truncate(),
-                                    );
-                                });
+                left_ui.spacing_mut().item_spacing.x = 6.0;
+
+                let draw_mode_btn = |ui: &mut egui::Ui,
+                                     icon: crate::ui_icons::IconKind,
+                                     label: &str,
+                                     active: bool| {
+                    crate::ui_icons::button_fixed_height(
+                        ui,
+                        icon,
+                        label,
+                        13.0,
+                        scaled_size(ui, 11.8),
+                        if active { EMBER_GOLD } else { TEXT_MUTED },
+                        if active {
+                            egui::Color32::from_rgb(48, 34, 16)
                         } else {
-                            let cur_label = format!("Lv.{} 木樁", self.dummy_sim.dummy_level);
-                            let combo_w = (right_ctrl_w - 40.0).clamp(96.0, 185.0);
-                            let mut selected_preset: Option<(u8, f64, f64)> = None;
-                            egui::ComboBox::from_id_salt("dummy_level_selector")
-                                .width(combo_w)
-                                .selected_text(cur_label)
-                                .show_ui(ui, |ui| {
-                                    for &(lv, lbl, res_pct, armor_pct) in DUMMY_LEVEL_PRESETS {
-                                        let is_sel = self.dummy_sim.dummy_level == lv;
-                                        if ui.selectable_label(is_sel, lbl).clicked() {
-                                            selected_preset = Some((lv, res_pct, armor_pct));
-                                        }
-                                    }
-                                });
-                            if let Some((lv, res_pct, armor_pct)) = selected_preset {
-                                self.dummy_sim.dummy_level = lv;
-                                self.sandbox_bd.baseline.enemy_resistance_pct = res_pct;
-                                self.sandbox_bd.baseline.enemy_armor_mit_pct = armor_pct;
-                                self.sandbox_bd.baseline.enemy_non_phys_armor_eff = 0.6;
-                                self.trigger_recalculate_async(ctx, true);
-                                self.dummy_sim.reset();
-                                self.status_message = format!(
-                                    "已切換至 Lv.{} 木樁（抗性 {:.0}% · 護甲 {:.0}% · 非物理護甲減傷 {:.0}%），背景同步重算 DPS 中…",
-                                    lv,
-                                    res_pct,
-                                    armor_pct,
-                                    armor_pct * 0.6
-                                );
-                            }
-                        }
-                    },
+                            egui::Color32::from_rgb(20, 26, 38)
+                        },
+                        egui::Stroke::new(
+                            1.1_f32,
+                            if active { EMBER_GOLD } else { STEEL_BORDER },
+                        ),
+                        egui::Rounding::same(5.0),
+                        9.0,
+                        hdr_h,
+                        true,
+                    )
+                };
+                if draw_mode_btn(&mut left_ui, crate::ui_icons::IconKind::Flame, "無敵二號", !is_dragon)
+                    .clicked()
+                    && is_dragon
+                {
+                    switch_to_mode = Some(DummySimMode::Dummy);
+                }
+                if draw_mode_btn(&mut left_ui, crate::ui_icons::IconKind::Star, "首領征伐·邪龍", is_dragon)
+                    .clicked()
+                    && !is_dragon
+                {
+                    switch_to_mode = Some(DummySimMode::Dragon);
+                }
+
+                let (cap_lv, _, cap_res, cap_arm) = if is_dragon {
+                    dummy_preset_for_level(85)
+                } else {
+                    dummy_preset_for_level(self.dummy_sim.dummy_level)
+                };
+                let is_independent_low_lv = !is_dragon && cap_lv != 85;
+                let rem_w = left_ui.available_width().max(48.0);
+                let cap_font_sz = scaled_size(&left_ui, 10.6);
+                pill_badge(
+                    &mut left_ui,
+                    &format!("Lv.{}·抗{:.0}%·甲{:.0}%", cap_lv, cap_res, cap_arm),
+                    cap_font_sz,
+                    if is_independent_low_lv { ARCANE_CYAN } else { TEXT_MUTED },
+                    egui::Color32::from_rgb(20, 26, 38),
+                    egui::Stroke::new(
+                        1.1_f32,
+                        if is_independent_low_lv { ARCANE_CYAN } else { STEEL_BORDER },
+                    ),
+                    egui::Rounding::same(5.0),
+                    8.0,
+                    hdr_h,
+                    Some(rem_w),
+                )
+                .on_hover_text(if is_independent_low_lv {
+                    "獨立木樁目標：僅影響本面板打樁傷害，不會改變上方與右側的 Lv.85 終局預估 DPS"
+                } else {
+                    "已對齊 Lv.85 終局基準（抗性 60% · 護甲減傷 80% · 非物理護甲 48%）"
+                });
+            }
+
+            // 右側區：精準貼齊面板右緣（關閉鈕＋木樁等級下拉／邪龍首領膠囊）
+            let right_rect = egui::Rect::from_min_size(
+                egui::pos2(hdr_rect.right() - right_ctrl_w, hdr_rect.top()),
+                egui::vec2(right_ctrl_w, hdr_h),
+            );
+            {
+                let mut right_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(right_rect)
+                        .layout(egui::Layout::right_to_left(egui::Align::Center)),
                 );
-            });
+                right_ui.spacing_mut().item_spacing.x = 6.0;
+
+                if crate::ui_icons::icon_square_button(
+                    &mut right_ui,
+                    crate::ui_icons::IconKind::Cross,
+                    11.5,
+                    hdr_h,
+                    TEXT_MUTED,
+                    egui::Color32::from_rgb(20, 26, 38),
+                    egui::Stroke::new(1.1_f32, STEEL_BORDER),
+                    egui::Color32::WHITE,
+                    egui::Color32::from_rgb(172, 34, 44),
+                    egui::Stroke::new(1.1_f32, egui::Color32::from_rgb(255, 118, 124)),
+                    egui::Rounding::same(5.0),
+                )
+                .on_hover_text("關閉打樁面板 (Esc)")
+                .clicked()
+                {
+                    close = true;
+                }
+
+                if is_dragon {
+                    let boss_max_w = (right_ctrl_w - hdr_h - 8.0).max(80.0);
+                    let boss_font_sz = scaled_size(&right_ui, 11.0);
+                    pill_badge(
+                        &mut right_ui,
+                        "金色浩劫·奧達克",
+                        boss_font_sz,
+                        EMBER_GOLD,
+                        egui::Color32::from_rgb(33, 27, 18),
+                        egui::Stroke::new(1.1_f32, BRONZE_BORDER),
+                        egui::Rounding::same(5.0),
+                        9.0,
+                        hdr_h,
+                        Some(boss_max_w),
+                    );
+                } else {
+                    let cur_label = format!("Lv.{} 木樁", self.dummy_sim.dummy_level);
+                    let combo_w = (right_ctrl_w - hdr_h - 10.0).clamp(96.0, 156.0);
+                    let mut selected_preset: Option<(u8, f64, f64)> = None;
+                    right_ui.scope(|ui| {
+                        let st = ui.style_mut();
+                        st.spacing.interact_size.y = hdr_h;
+                        st.spacing.button_padding = egui::vec2(8.0, 0.0);
+                        st.visuals.widgets.inactive.weak_bg_fill =
+                            egui::Color32::from_rgb(20, 26, 38);
+                        st.visuals.widgets.inactive.bg_fill =
+                            egui::Color32::from_rgb(20, 26, 38);
+                        st.visuals.widgets.inactive.bg_stroke =
+                            egui::Stroke::new(1.1_f32, STEEL_BORDER);
+                        st.visuals.widgets.inactive.rounding = egui::Rounding::same(5.0);
+                        st.visuals.widgets.inactive.fg_stroke =
+                            egui::Stroke::new(1.0_f32, TEXT_LIGHT);
+                        st.visuals.widgets.hovered.weak_bg_fill =
+                            egui::Color32::from_rgb(28, 36, 52);
+                        st.visuals.widgets.hovered.bg_fill =
+                            egui::Color32::from_rgb(28, 36, 52);
+                        st.visuals.widgets.hovered.bg_stroke =
+                            egui::Stroke::new(1.1_f32, EMBER_GOLD);
+                        st.visuals.widgets.hovered.rounding = egui::Rounding::same(5.0);
+                        st.visuals.widgets.open.weak_bg_fill =
+                            egui::Color32::from_rgb(32, 42, 60);
+                        st.visuals.widgets.open.bg_fill =
+                            egui::Color32::from_rgb(32, 42, 60);
+                        st.visuals.widgets.open.bg_stroke =
+                            egui::Stroke::new(1.1_f32, EMBER_GOLD);
+                        st.visuals.widgets.open.rounding = egui::Rounding::same(5.0);
+
+                        egui::ComboBox::from_id_salt("dummy_level_selector")
+                            .width(combo_w)
+                            .selected_text(
+                                egui::RichText::new(cur_label)
+                                    .size(scaled_size(ui, 11.4))
+                                    .color(TEXT_LIGHT),
+                            )
+                            .show_ui(ui, |ui| {
+                                for &(lv, lbl, res_pct, armor_pct) in DUMMY_LEVEL_PRESETS {
+                                    let is_sel = self.dummy_sim.dummy_level == lv;
+                                    if ui.selectable_label(is_sel, lbl).clicked() {
+                                        selected_preset = Some((lv, res_pct, armor_pct));
+                                    }
+                                }
+                            });
+                    });
+                    if let Some((lv, res_pct, armor_pct)) = selected_preset {
+                        self.dummy_sim.dummy_level = lv;
+                        self.dummy_target_pending_key = None;
+                        self.request_dummy_target_recalc(ctx);
+                        self.dummy_sim.reset();
+                        self.status_message = if lv == 85 {
+                            "已切換無敵二號至 Lv.85 木樁（抗性 60% · 護甲 80%，對齊終局基準）".to_string()
+                        } else {
+                            format!(
+                                "已切換無敵二號至 Lv.{} 木樁（抗性 {:.0}% · 護甲 {:.0}%，獨立計算，不影響上方 Lv.85 預估 DPS）",
+                                lv, res_pct, armor_pct
+                            )
+                        };
+                    }
+                }
+            }
 
             // 1b. 若右側條件或構築有變更，顯示提示條與一鍵同步按鈕（維持手動 F5 規範）
             if self.calc_pending {
@@ -10360,18 +10638,8 @@ impl TliDesktopApp {
                                             .color(TEXT_MUTED),
                                         )
                                         .truncate(),
-                                    );
-                                    if self.dummy_sim.dummy_level != 85 {
-                                        ui.add(
-                                            egui::Label::new(
-                                                egui::RichText::new("建議切 Lv.85")
-                                                    .size(scaled_size(ui, 9.8))
-                                                    .color(EMBER_ORANGE)
-                                                    .strong(),
-                                            )
-                                            .truncate(),
-                                        );
-                                    }
+                                    )
+                                    .on_hover_text("固定以 Lv.85 終局基準 DPS（含即時資源爬坡／斷藍折減）換算，不受無敵二號低等木樁影響");
                                 },
                             );
                             ui.allocate_ui_with_layout(
@@ -12282,9 +12550,12 @@ impl TliDesktopApp {
                 if ui.button("🔄 重置整個 BD 為預設範例").clicked() {
                     let mut fresh = BuildContext::default();
                     fresh.sync_main_skill_from_active_slot0();
+                    fresh.enforce_endgame_lv85_target();
                     self.sandbox_bd = fresh.clone();
                     self.baseline_bd = fresh;
-                    self.status_message = "已重置為預設範例 BD。".to_string();
+                    self.dummy_target_pending_key = None;
+                    self.dummy_target_result = None;
+                    self.status_message = "已重置為預設範例 BD（Lv.85 終局基準）。".to_string();
                 }
                 let _ = provider;
             });
