@@ -1501,6 +1501,7 @@ pub struct BaselineBuckets {
     pub crit_damage_pct: f64,
     pub increased_speed_pct: f64,
     pub penetration_pct: f64,
+    #[serde(default = "default_enemy_resistance_pct")]
     pub enemy_resistance_pct: f64,
     #[serde(default = "default_enemy_armor_mit_pct")]
     pub enemy_armor_mit_pct: f64,
@@ -1510,16 +1511,25 @@ pub struct BaselineBuckets {
     pub double_damage_chance_pct: f64,
 }
 
+/// 終局目標防禦基準（對齊 Lv.85 幽邃以上／首領征伐·邪龍）
+pub const ENDGAME_ENEMY_RESISTANCE_PCT: f64 = 60.0;
+pub const ENDGAME_ENEMY_ARMOR_MIT_PCT: f64 = 80.0;
+pub const ENDGAME_ENEMY_NON_PHYS_ARMOR_EFF: f64 = 0.6;
+
+fn default_enemy_resistance_pct() -> f64 {
+    ENDGAME_ENEMY_RESISTANCE_PCT
+}
+
 fn default_enemy_armor_mit_pct() -> f64 {
-    60.0
+    ENDGAME_ENEMY_ARMOR_MIT_PCT
 }
 
 fn default_enemy_non_phys_armor_eff() -> f64 {
-    0.6
+    ENDGAME_ENEMY_NON_PHYS_ARMOR_EFF
 }
 
 impl BaselineBuckets {
-    /// 全新空白傷害桶（歸零，預設 Lv.75 木樁基準：抗性 40%、護甲減傷 60%、非物理護甲有效率 60%）
+    /// 全新空白傷害桶（歸零，預設 Lv.85 終局基準：抗性 60%、護甲減傷 80%、非物理護甲有效率 60%）
     pub fn blank() -> Self {
         Self {
             flat_damage_min: 0.0,
@@ -1531,11 +1541,24 @@ impl BaselineBuckets {
             crit_damage_pct: 150.0,
             increased_speed_pct: 0.0,
             penetration_pct: 0.0,
-            enemy_resistance_pct: 40.0,
-            enemy_armor_mit_pct: 60.0,
-            enemy_non_phys_armor_eff: 0.6,
+            enemy_resistance_pct: ENDGAME_ENEMY_RESISTANCE_PCT,
+            enemy_armor_mit_pct: ENDGAME_ENEMY_ARMOR_MIT_PCT,
+            enemy_non_phys_armor_eff: ENDGAME_ENEMY_NON_PHYS_ARMOR_EFF,
             double_damage_chance_pct: 0.0,
         }
+    }
+
+    /// 強制對齊終局 Lv.85 敵人防禦基準（抗性 60% · 護甲減傷 80% · 非物理護甲有效率 60%）；若有改動回傳 true
+    pub fn enforce_endgame_lv85_target(&mut self) -> bool {
+        let changed = (self.enemy_resistance_pct - ENDGAME_ENEMY_RESISTANCE_PCT).abs() > 0.01
+            || (self.enemy_armor_mit_pct - ENDGAME_ENEMY_ARMOR_MIT_PCT).abs() > 0.01
+            || (self.enemy_non_phys_armor_eff - ENDGAME_ENEMY_NON_PHYS_ARMOR_EFF).abs() > 0.001;
+        if changed {
+            self.enemy_resistance_pct = ENDGAME_ENEMY_RESISTANCE_PCT;
+            self.enemy_armor_mit_pct = ENDGAME_ENEMY_ARMOR_MIT_PCT;
+            self.enemy_non_phys_armor_eff = ENDGAME_ENEMY_NON_PHYS_ARMOR_EFF;
+        }
+        changed
     }
 }
 
@@ -1551,9 +1574,9 @@ impl Default for BaselineBuckets {
             crit_damage_pct: 150.0,
             increased_speed_pct: 20.0,
             penetration_pct: 0.0,
-            enemy_resistance_pct: 40.0,
-            enemy_armor_mit_pct: 60.0,
-            enemy_non_phys_armor_eff: 0.6,
+            enemy_resistance_pct: ENDGAME_ENEMY_RESISTANCE_PCT,
+            enemy_armor_mit_pct: ENDGAME_ENEMY_ARMOR_MIT_PCT,
+            enemy_non_phys_armor_eff: ENDGAME_ENEMY_NON_PHYS_ARMOR_EFF,
             double_damage_chance_pct: 0.0,
         }
     }
@@ -1771,6 +1794,11 @@ impl BuildContext {
                 self.main_skill.support_names.push(gem.name.clone());
             }
         }
+    }
+
+    /// 強制對齊終局 Lv.85 敵人防禦基準；若有調整回傳 true
+    pub fn enforce_endgame_lv85_target(&mut self) -> bool {
+        self.baseline.enforce_endgame_lv85_target()
     }
 
     /// 建立完全空白的新角色構築（供新用戶首次開啟與一鍵重置使用）

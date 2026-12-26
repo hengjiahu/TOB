@@ -528,6 +528,156 @@ fn test_ui_regression_dragon_mode_no_overflow_and_controls() {
 }
 
 #[test]
+fn test_ui_regression_lv85_lock_and_independent_dummy_levels() {
+    use tli_assistant::app::DummySimMode;
+
+    fn collect_text_shapes<'a>(
+        shapes: &'a [egui::epaint::ClippedShape],
+        out: &mut Vec<(String, egui::Rect)>,
+    ) {
+        for cs in shapes {
+            match &cs.shape {
+                egui::Shape::Text(ts) => {
+                    out.push((ts.galley.text().to_string(), ts.visual_bounding_rect()));
+                }
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        if let egui::Shape::Text(ts) = s {
+                            out.push((ts.galley.text().to_string(), ts.visual_bounding_rect()));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let ctx = egui::Context::default();
+    let mut app = TliDesktopApp::new_for_ctx(&ctx);
+    *app.sandbox_bd_mut() = tli_assistant::models::BuildContext::default();
+    app.sandbox_bd_mut().active_skills[0].name = "裂變火球".to_string();
+    app.sandbox_bd_mut().active_skills[0].level = 20;
+    app.sandbox_bd_mut().active_skills[0].enabled = true;
+    app.sandbox_bd_mut().main_skill.base_flat_min = 640.0;
+    app.sandbox_bd_mut().main_skill.base_flat_max = 960.0;
+    app.sandbox_bd_mut().custom_mods_text = "+100% 元素抗性穿透\n+32% 護甲減傷穿透".to_string();
+    app.recalculate_for_test();
+
+    let lv85_dps = app.sandbox_dps_for_test();
+    assert!(lv85_dps > 0.0, "Lv.85 基準 DPS 必須大於 0");
+    assert!((app.sandbox_bd_mut().baseline.enemy_resistance_pct - 60.0).abs() < 1e-6);
+    assert!((app.sandbox_bd_mut().baseline.enemy_armor_mit_pct - 80.0).abs() < 1e-6);
+
+    // 1. 開啟打樁面板預設 Lv.85
+    app.set_dummy_dock_open(true);
+    assert_eq!(app.dummy_level_for_test(), 85);
+    assert!((app.dummy_target_dps_for_test() - lv85_dps).abs() < 1e-4);
+
+    // 2. 切到 Lv.40 木樁：打樁目標 DPS 顯著上升，但主面板 Lv.85 DPS 與 sandbox_bd 完全不受影響
+    app.set_dummy_level_for_test(40);
+    assert_eq!(app.dummy_level_for_test(), 40);
+    let lv40_dummy_dps = app.dummy_target_dps_for_test();
+    assert!(
+        lv40_dummy_dps > lv85_dps * 1.5,
+        "Lv.40 獨立木樁 DPS ({:.1}) 應顯著高於 Lv.85 基準 ({:.1})",
+        lv40_dummy_dps,
+        lv85_dps
+    );
+    assert!(
+        (app.sandbox_dps_for_test() - lv85_dps).abs() < 1e-6,
+        "切換無敵二號至 Lv.40 絕不可改變上方預估 DPS"
+    );
+    assert!((app.sandbox_bd_mut().baseline.enemy_resistance_pct - 60.0).abs() < 1e-6);
+    assert!((app.sandbox_bd_mut().baseline.enemy_armor_mit_pct - 80.0).abs() < 1e-6);
+
+    // 3. 開啟期間從無敵二號(Lv.40) → 邪龍 → 切回無敵二號，保留剛才選的 Lv.40，且主構築與邪龍始終為 Lv.85
+    app.set_dummy_mode_for_test(&ctx, DummySimMode::Dragon);
+    assert_eq!(app.dummy_level_for_test(), 40);
+    assert!((app.dummy_target_dps_for_test() - lv85_dps).abs() < 1e-6);
+    assert!((app.sandbox_dps_for_test() - lv85_dps).abs() < 1e-6);
+
+    app.set_dummy_mode_for_test(&ctx, DummySimMode::Dummy);
+    assert_eq!(app.dummy_level_for_test(), 40);
+    assert!((app.dummy_target_dps_for_test() - lv40_dummy_dps).abs() < 1e-4);
+
+    // 4. 多解析度與縮放檢查：Dummy(Lv.40) + 右側 Formula 頁籤（顯示唯讀 Lv.85 基準、無「建議切 Lv.85」警告、標頭全列 Y 軸齊平且右側貼齊右緣）
+    app.set_right_tab_formula_for_test();
+    for &(w, h) in &[(1180.0_f32, 720.0_f32), (1480.0, 880.0), (1920.0, 1080.0)] {
+        for &scale in &[1.0_f32, 1.25, 1.40] {
+            app.set_font_scale(&ctx, scale);
+            let _ = run_headless_frame(&ctx, &mut app, w, h);
+            let (used, out) = run_headless_frame(&ctx, &mut app, w, h);
+            assert!(
+                used.right() <= w + 4.0 && used.bottom() <= h + 4.0,
+                "Lv.40 Dummy + Formula overflow at {}x{} scale={}: used={:?}",
+                w, h, scale, used
+            );
+            let mut texts = Vec::new();
+            collect_text_shapes(&out.shapes, &mut texts);
+            assert!(
+                texts.iter().any(|(t, _)| t.contains("Lv.85 · 抗性 60% · 護甲 80%")),
+                "右側計算頁籤應顯示唯讀 Lv.85 終局基準 at {}x{} scale={}",
+                w, h, scale
+            );
+            assert!(
+                !texts.iter().any(|(t, _)| t.contains("建議切 Lv.85")),
+                "無敵二號預估邪龍列不應再顯示「建議切 Lv.85」警告"
+            );
+
+            // 幾何對齊與防撐高斷言：頂部 Lv.85 膠囊垂直中心貼近 DPS 且高度不撐爆
+            if let (Some((_, r_dps)), Some((_, r_lv85))) = (
+                texts.iter().find(|(t, _)| t == "DPS"),
+                texts.iter().find(|(t, _)| t == "Lv.85"),
+            ) {
+                assert!(
+                    (r_lv85.center().y - r_dps.center().y).abs() <= 8.0,
+                    "頂部 Lv.85 應與 DPS 垂直對齊 at {}x{} scale={}: dps={:?}, lv85={:?}",
+                    w, h, scale, r_dps, r_lv85
+                );
+                assert!(
+                    r_lv85.height() < 36.0,
+                    "頂部 Lv.85 膠囊不可縱向撐爆 at {}x{} scale={}: rect={:?}",
+                    w, h, scale, r_lv85
+                );
+            }
+
+            // 打樁標頭列：無敵二號 / 首領征伐·邪龍 / 防禦膠囊三者 Y 軸中心齊平（偏差 <= 2.5px）
+            if let (Some((_, r_d)), Some((_, r_dr)), Some((_, r_cap))) = (
+                texts.iter().find(|(t, _)| t == "無敵二號"),
+                texts.iter().find(|(t, _)| t == "首領征伐·邪龍"),
+                texts.iter().find(|(t, _)| t.contains("Lv.40·抗0%")),
+            ) {
+                assert!(
+                    (r_d.center().y - r_dr.center().y).abs() <= 2.5
+                        && (r_d.center().y - r_cap.center().y).abs() <= 2.5,
+                    "打樁標頭左側元件 Y 軸未齊平 at {}x{} scale={}: dummy={:?}, dragon={:?}, cap={:?}",
+                    w, h, scale, r_d, r_dr, r_cap
+                );
+            }
+
+            // 打樁標頭右側木樁選單應貼近面板右緣（不再飄在面板中段）
+            if let (Some((_, r_right_panel)), Some((_, r_combo))) = (
+                texts.iter().find(|(t, _)| t.contains("數值與計算面板")),
+                texts.iter().find(|(t, _)| t == "Lv.40 木樁"),
+            ) {
+                assert!(
+                    r_combo.right() > r_right_panel.left() * 0.60,
+                    "打樁標頭右側下拉選單未貼近面板右緣 at {}x{} scale={}: combo={:?}, right_panel={:?}",
+                    w, h, scale, r_combo, r_right_panel
+                );
+            }
+        }
+    }
+
+    // 5. 關閉打樁面板並重開，木樁等級重設回 Lv.85
+    app.set_dummy_dock_open(false);
+    assert_eq!(app.dummy_level_for_test(), 85);
+    app.set_dummy_dock_open(true);
+    assert_eq!(app.dummy_level_for_test(), 85);
+    assert!((app.dummy_target_dps_for_test() - lv85_dps).abs() < 1e-6);
+}
+
+#[test]
 fn test_ui_regression_audit_split_buckets_weights_subengines_and_honest_slate_status() {
     use tli_assistant::models::{EquipmentItem, GearKind, GearSlot};
 
